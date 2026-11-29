@@ -294,7 +294,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 <!-- progress:start -->
 <!-- Generated from docs/milestones.json and the integration catalog by npm run progress:write. Edit those, not this block. -->
 
-**Roadmap:** 24 of 81 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
+**Roadmap:** 25 of 81 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
 
 **Integrations:** 103 of the 253 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
 
@@ -307,7 +307,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 | Website and demo | Jewelers can see what KaratOS does for their business before they talk to us. | ██████░░░░ 60% | Nov 2026 |
 | AI reasoning | Claude explains each recommendation in plain language and learns from the owner's decisions. | ███████░░░ 67% | Jan 2027 |
 | Self-serve AI dashboards | Owners ask a question and get a dashboard, without a developer. | ███░░░░░░░ 33% | Mar 2027 |
-| Self-hosted and managed plans | Run it in your own accounts on Core, or let us host it on Managed. | ███░░░░░░░ 33% | Mar 2027 |
+| Self-hosted and managed plans | Run it in your own accounts on Core, or let us host it on Managed. | ███████░░░ 67% | Mar 2027 |
 | Integrations, next wave | Jewelry POS, CRM, messaging, marketing and diamond feeds join the catalog. | ░░░░░░░░░░ 0% (19 of 19 built, 0 checked live) | Dec 2026 |
 | Marketplaces, ads and office tools | Sales channels, ad spend and the files and tasks a team already keeps, in one place. | ░░░░░░░░░░ 0% (17 of 17 built, 0 checked live) | Dec 2026 |
 | Shipping, payables and insurance | Packages, bills and care plans tracked next to the sale they belong to. | ░░░░░░░░░░ 0% (4 of 6 built, 0 checked live) | Jan 2027 |
@@ -353,7 +353,17 @@ Sign up with the pilot form on the [KaratOS website](https://karatos.app/), or o
 
 **Just looking?** Open the [live demo](https://karatos.app/demo/): Example Street Jewelers, a made-up store running on the real connectors and the real brain. See [docs/demo.md](docs/demo.md).
 
-**Running it yourself?** You need Node 22 or later.
+**Running it on your own machine?** With Docker and Compose v2, one command builds the image, writes the instance's settings with fresh secrets (never printed, `chmod 600`) and starts Postgres with pgvector and the instance:
+
+```bash
+scripts/install.sh --name "Example Jewelers" --org example-jewelers
+scripts/install.sh upgrade   # back up, pull, rebuild, apply new migrations
+scripts/install.sh backup    # dump Postgres to deploy/self-hosted/backups/
+```
+
+Running it again never changes a secret. See [self-hosted install](docs/deployment/self-hosted.md) for connecting systems, HTTPS and restoring a backup.
+
+**Developing it?** You need Node 22 or later.
 
 ```bash
 npm ci                       # install exactly what the lockfile pins
