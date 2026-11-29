@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fchmodSync, fstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -343,7 +343,26 @@ describe("writeSelfHostEnv", () => {
       now: over.now ?? new Date("2026-11-29T12:00:00Z"),
       log: (line) => log.push(line),
     });
-  const mode = (path: string) => statSync(path).mode & 0o777;
+  /** A file's text, mode and inode, all read through one open handle, so they describe the same file. */
+  const inspect = (path: string) => {
+    const fd = openSync(path, "r");
+    try {
+      const stat = fstatSync(fd);
+      return { text: readFileSync(fd, "utf8"), mode: stat.mode & 0o777, ino: stat.ino };
+    } finally {
+      closeSync(fd);
+    }
+  };
+  /** Loosens a file's mode through one open handle and returns its inode. */
+  const loosen = (path: string, to: number) => {
+    const fd = openSync(path, "r");
+    try {
+      fchmodSync(fd, to);
+      return fstatSync(fd).ino;
+    } finally {
+      closeSync(fd);
+    }
+  };
 
   it("writes both files readable only by their owner, logs names and never values, and keeps them on a second run", () => {
     const dir = mkdtempSync(join(tmpdir(), "self-host-"));
@@ -352,10 +371,8 @@ describe("writeSelfHostEnv", () => {
     const env = run(dir, log);
     const instancePath = join(dir, "instance.env");
     const postgresPath = join(dir, "postgres.env");
-    expect(readFileSync(instancePath, "utf8")).toBe(env.instance);
-    expect(readFileSync(postgresPath, "utf8")).toBe(env.postgres);
-    expect(mode(instancePath)).toBe(0o600);
-    expect(mode(postgresPath)).toBe(0o600);
+    expect(inspect(instancePath)).toMatchObject({ text: env.instance, mode: 0o600 });
+    expect(inspect(postgresPath)).toMatchObject({ text: env.postgres, mode: 0o600 });
     expect(readdirSync(dir).sort()).toEqual(["instance.env", "postgres.env"]);
     expect(log).toEqual([
       "postgres.env: added POSTGRES_USER, POSTGRES_DB, POSTGRES_PASSWORD",
@@ -367,30 +384,31 @@ describe("writeSelfHostEnv", () => {
     expect(secrets).toHaveLength(OWN.length + 2);
     for (const value of secrets) expect(log.join("\n")).not.toContain(value);
 
-    const inodes = [statSync(instancePath).ino, statSync(postgresPath).ino];
     // Loosened by hand, then the installer runs again: the same bytes, in the same files, made private again.
-    chmodSync(instancePath, 0o644);
-    chmodSync(postgresPath, 0o640);
+    const inodes = [loosen(instancePath, 0o644), loosen(postgresPath, 0o640)];
     const again: string[] = [];
     run(dir, again, { now: new Date("2027-03-01T00:00:00Z") });
-    expect(readFileSync(instancePath, "utf8")).toBe(env.instance);
-    expect(readFileSync(postgresPath, "utf8")).toBe(env.postgres);
-    expect(mode(instancePath)).toBe(0o600);
-    expect(mode(postgresPath)).toBe(0o600);
-    expect([statSync(instancePath).ino, statSync(postgresPath).ino]).toEqual(inodes);
+    expect(inspect(instancePath)).toEqual({ text: env.instance, mode: 0o600, ino: inodes[0] });
+    expect(inspect(postgresPath)).toEqual({ text: env.postgres, mode: 0o600, ino: inodes[1] });
     expect(again).toEqual(["postgres.env: nothing to add, every value kept", "instance.env: nothing to add, every value kept"]);
   });
 
   it("makes a temporary file left behind by an interrupted run private before it becomes the env file", () => {
     const dir = mkdtempSync(join(tmpdir(), "self-host-"));
     dirs.push(dir);
-    for (const name of ["instance.env.tmp", "postgres.env.tmp"]) writeFileSync(join(dir, name), "half a file\n", { mode: 0o644 });
-    chmodSync(join(dir, "instance.env.tmp"), 0o644);
-    chmodSync(join(dir, "postgres.env.tmp"), 0o644);
+    for (const name of ["instance.env.tmp", "postgres.env.tmp"]) {
+      // Through one handle, so the mode is 644 whatever the process's umask.
+      const fd = openSync(join(dir, name), "w");
+      try {
+        writeFileSync(fd, "half a file\n");
+        fchmodSync(fd, 0o644);
+      } finally {
+        closeSync(fd);
+      }
+    }
     const env = run(dir, []);
-    expect(readFileSync(join(dir, "instance.env"), "utf8")).toBe(env.instance);
-    expect(mode(join(dir, "instance.env"))).toBe(0o600);
-    expect(mode(join(dir, "postgres.env"))).toBe(0o600);
+    expect(inspect(join(dir, "instance.env"))).toMatchObject({ text: env.instance, mode: 0o600 });
+    expect(inspect(join(dir, "postgres.env"))).toMatchObject({ text: env.postgres, mode: 0o600 });
     expect(readdirSync(dir).sort()).toEqual(["instance.env", "postgres.env"]);
   });
 
@@ -399,7 +417,7 @@ describe("writeSelfHostEnv", () => {
     dirs.push(dir);
     writeFileSync(join(dir, "instance.env"), "SUPABASE_DB_URL=postgresql://brain:x@postgres:5432/brain\n", { mode: 0o600 });
     expect(() => run(dir, [])).toThrow(/^postgres\.env has no POSTGRES_PASSWORD/);
-    expect(existsSync(join(dir, "postgres.env"))).toBe(false);
+    expect(readdirSync(dir)).toEqual(["instance.env"]);
 
     writeFileSync(join(dir, "postgres.env"), "POSTGRES_PASSWORD=" + "d".repeat(64) + "\n");
     writeFileSync(join(dir, "instance.env"), "INSTANCE_NAME=A\nORGANIZATION_ID=a-b\nINSTANCE_API_KEY=tiny\n# SUPPORT_API_KEY=\n");
