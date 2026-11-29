@@ -2,6 +2,7 @@ export * from "./app.js";
 export * from "./config.js";
 export * from "./documentation.js";
 export * from "./doc-search.js";
+export * from "./file-search.js";
 export * from "./brain.js";
 export * from "./claude.js";
 export * from "./sync.js";

@@ -26,7 +26,7 @@ The index lives in Postgres and survives a restart: search answers from what the
 
 ## Postgres and pgvector
 
-Migration `20261128000002_doc_search.sql` adds `doc_chunks`, one row per passage, beside the registry. Each vector is always kept as `real[]`, which any Postgres can store.
+Migration `20261128000002_doc_search.sql` adds `doc_chunks`, one row per passage, beside the registry. Migration `20261129000001_file_search.sql` gives each registry row and passage a `corpus` (`docs` or `files`), each registry row the `details` a file's result carries, and each corpus its own HNSW index. Each vector is always kept as `real[]`, which any Postgres can store.
 
 Where the [pgvector](https://github.com/pgvector/pgvector) extension is available, as on Supabase, the migration turns it on, keeps each vector in a pgvector column too, and builds an HNSW index for the built-in embedder, so the nearest passages are found without reading them all. Where it isn't, as on a plain Postgres without the extension, the migration leaves it out and search works out cosine similarity in SQL over the `real[]` vectors. The store checks which it has when it first searches. Both ways give the same ranking; the tests run both, on PGlite with and without its pgvector extension, and check that the query the store runs can use the HNSW index.
 
@@ -60,6 +60,8 @@ For `?q=how do I connect Shopify&limit=1`, the answer looks like this (the versi
 ```
 
 A missing or empty `q`, one over 500 characters, or a `limit` that isn't a whole number from 1 to 20 gets 400. An instance without documentation search answers 503.
+
+`corpus` picks what is searched: `docs` (the default) for the documentation, `files` for the business's own files, or `all` for both, closest first. Every result names its `corpus`. See [business file search](file-search.md) for the files and what each result carries.
 
 `GET /v1/support/status` reports `docSearch`: the embedder, whether a sync is running, and the last sync's times, outcome and counts (documents, passages, how many were embedded and how many kept their vectors), with any error scrubbed like other support errors.
 

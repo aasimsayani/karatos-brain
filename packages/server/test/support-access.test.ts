@@ -12,6 +12,7 @@ import {
   SUPPORT_KEY_REFUSAL,
   type BrainAppOptions,
   type DocSearchStatus,
+  type FileSearchStatus,
   type SupportStatusOptions,
   type SyncStatus,
 } from "../src/index.js";
@@ -30,6 +31,18 @@ const DOC_SEARCH_STATUS: DocSearchStatus = {
   embedder: "local-hash-v1",
   syncing: false,
   lastSync: { outcome: "succeeded", startedAt: "2026-11-12T13:00:01.000Z", finishedAt: "2026-11-12T13:00:02.000Z", result: { documents: 3, unchanged: 1, saved: 2, removed: 0, chunks: 9, embedded: 4, reused: 5 }, error: null },
+};
+const FILE_SEARCH_STATUS: FileSearchStatus = {
+  embedder: "local-hash-v1",
+  syncing: false,
+  exclusions: 1,
+  lastSync: {
+    outcome: "succeeded",
+    startedAt: "2026-11-12T13:00:03.000Z",
+    finishedAt: "2026-11-12T13:00:04.000Z",
+    counts: { events: 12, cleared: 0, files: 4, bySystem: { dropbox: 3, notion: 1 }, saved: 4, unchanged: 0, dropped: 0, held: 0, removed: 1, excluded: 2, skipped: 3, passages: 4, embedded: 4, reused: 0 },
+    error: null,
+  },
 };
 const STARTED = new Date("2026-11-12T13:00:00Z");
 
@@ -71,6 +84,7 @@ function appOptions(memory: InMemoryStore, overrides: Partial<BrainAppOptions> =
       consecutiveFailures: 0,
     }),
     docSearch: () => (DOC_SEARCH_STATUS),
+    fileSearch: () => FILE_SEARCH_STATUS,
     diagnostics: inMemoryDiagnostics(memory, ["0001_core_schema.sql", "0002_ingestion.sql"]),
     now: () => NOW,
   };
@@ -119,6 +133,23 @@ describe("support access: which routes the support key reaches", () => {
     expect(table().length).toBeGreaterThan(SUPPORT_ROUTES.length);
     // Documentation search reads docs, not business data, but stays with the instance key like every route that isn't diagnostic.
     expect(table().find((r) => r.name === "GET /v1/docs/search")).toMatchObject({ access: "instance" });
+    // The same route searches the business's own files with ?corpus=files or all: business data, so never the support key.
+    const search = brainRoutes(appOptions(new InMemoryStore())).filter((r) => r.pattern.test("/v1/docs/search"));
+    expect(search.map((r) => [r.method, r.access])).toEqual([["GET", "instance"]]);
+  });
+
+  it("turns the support key down on a search of the business's files, before searching", async () => {
+    const searched: string[] = [];
+    const files = { embedder: "local-hash-v1", search: async (q: string) => (searched.push(q), []) };
+    const { call } = await start({ files, docs: { embedder: "local-hash-v1", search: async (q: string) => (searched.push(q), []) } });
+    for (const corpus of ["files", "all", "docs"]) {
+      const res = await call(`/v1/docs/search?q=payroll&corpus=${corpus}`, { auth: SUPPORT_KEY });
+      expect(res.status, corpus).toBe(403);
+      expect(await res.json()).toEqual({ error: SUPPORT_KEY_REFUSAL });
+    }
+    expect(searched).toEqual([]);
+    expect((await call("/v1/docs/search?q=payroll&corpus=files", { auth: INSTANCE_KEY })).status).toBe(200);
+    expect(searched).toEqual(["payroll"]);
   });
 
   it("reaches /healthz and each diagnostic route", async () => {
@@ -352,6 +383,7 @@ describe("GET /v1/support/status", () => {
         consecutiveFailures: 0,
       },
       docSearch: DOC_SEARCH_STATUS,
+      fileSearch: FILE_SEARCH_STATUS,
       deadLetters: { total: 4, bySource: { shopify: 2, other: 1, unknown: 1 }, byReason: { validation_failed: 3, other: 1 } },
       events: {
         days: 14,

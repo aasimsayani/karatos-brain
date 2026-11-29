@@ -1,4 +1,4 @@
-import type { DocSearchHit, Feedback, Recommendation, StoredEvent } from "@karatos/core";
+import type { DocSearchHit, Feedback, FileSearchHit, Recommendation, StoredEvent } from "@karatos/core";
 import { dollars } from "./department.js";
 import {
   addDays,
@@ -40,7 +40,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "sales" | "payouts" | "stock" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs";
+export type AskIntent = "sales" | "payouts" | "stock" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -63,6 +63,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "open_recommendations", example: "What's waiting on me?", answers: "open recommendations, highest dollar impact first" },
   { intent: "sync_health", example: "Is everything syncing?", answers: "connectors that failed, went stale, haven't run or aren't syncing" },
   { intent: "docs", example: "How do I connect Shopify?", answers: "how to set up and use KaratOS and the systems it connects, from the documentation this instance has" },
+  { intent: "files", example: "Find the document about appraisal pricing", answers: "the business's own files, pages and tables its file connectors bring in, by name, folder and Sheets cells" },
 ];
 
 /**
@@ -78,6 +79,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   open_recommendations: [],
   sync_health: [],
   docs: [],
+  files: [],
 };
 
 /**
@@ -158,6 +160,26 @@ const HOW_TO = /^(?:(?:hi|hey|ok|okay|so|please) )?(?:how (?:do|can|should|would
 
 /** True when a question asks how to do or find something. */
 export const isHowTo = (normalized: string) => HOW_TO.test(normalized);
+
+/** Words that name a file of the business's own. */
+const FILE_NOUN = /\b(?:files?|documents?|doc|spreadsheets?|sheets?|pdfs?|presentations?|decks?|slides?|folders?|databases?|tables?|notes?|contracts?|templates?|forms?|policies|policy|invoices?)\b/;
+/** Asking to find something: "find…", "look for…", "which file…", "do we have a…", "is there a…". */
+const FIND = /^(?:(?:hi|hey|ok|okay|so|please) )?(?:(?:can|could|would) you )?(?:please )?(?:find|search for|search|look up|look for|locate|pull up|show me|get me|open|fetch|which|do (?:we|i) have|is there|are there)\b/;
+
+/** True when a question asks to find one of the business's own files: a finding word up front and a file word anywhere. */
+export const isFileFind = (normalized: string) => FIND.test(normalized) && FILE_NOUN.test(normalized);
+
+/** Words of a file question that say how it is asked, not what the file is about. Left out of the search. */
+const FILE_ASKING_WORDS = new Set(
+  "hi hey ok okay so please can could would you find search look up for locate pull show me get open fetch which do we have is there are the a an any our my some file files document documents doc about on regarding called named titled".split(" "),
+);
+
+/** What a file question searches by: its words, less the ones that only ask. Never empty when the question has a word of its own. */
+export function fileSearchText(question: string): string {
+  const words = normalizeQuestion(question.slice(0, ASK_MAX_QUESTION_CHARS)).split(" ").filter(Boolean);
+  const kept = words.filter((w) => !FILE_ASKING_WORDS.has(w));
+  return (kept.length ? kept : words).join(" ");
+}
 
 function intentOf(text: string): AskIntent | null {
   return INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
@@ -279,6 +301,8 @@ export function normalizeQuestion(question: string): string {
 export function routeQuestion(question: string, clock: AskClock): AskRoute {
   if (!isTimeZone(clock.timeZone)) throw new RangeError("timeZone must be an IANA time zone, such as America/New_York");
   const text = normalizeQuestion(question.slice(0, ASK_MAX_QUESTION_CHARS));
+  // "Find the … file about …" is answered from the business's files whatever period it names: the period is part of what to look for.
+  if (isFileFind(text)) return { kind: "intent", intent: "files" };
   const period = periodOf(text, clock);
   if (period === null && isHowTo(text)) return { kind: "intent", intent: "docs" };
   const intent = intentOf(text);
@@ -316,6 +340,8 @@ export interface AskData {
   sync?: BriefSyncInput;
   /** For docs: the passages documentation search found, closest first. Absent when the instance has no documentation search. */
   docs?: { passages: readonly DocSearchHit[] };
+  /** For files: the business files file search found, closest first. Absent when the instance has no file search. */
+  files?: { hits: readonly FileSearchHit[] };
 }
 
 /** One number in an answer, with the events and systems it was counted from. */
@@ -353,6 +379,8 @@ export interface AskAnswer {
   sync?: SyncSection;
   /** For docs: the passages the answer quotes, each with where it came from and how close it is. */
   passages?: DocSearchHit[];
+  /** For files: the files the answer lists, each with its system, link, folder and modified time. */
+  files?: FileSearchHit[];
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   notes: string[];
@@ -598,6 +626,42 @@ function answerDocs(question: string, data: AskData): AskAnswer {
   return { ...answer, passages: [...passages], text: ["From the documentation this instance has, closest first:", ...lines].join("\n") };
 }
 
+// Business files ---------------------------------------------------------------
+
+/** How many files a files answer lists. */
+export const ASK_FILES_SHOWN = 5;
+/**
+ * A file is listed only when it scores at least this share of the closest
+ * file's score: the built-in embedder hashes words, so a short file name can
+ * share a position with an unrelated word, and such a file scores far below
+ * a real match.
+ */
+export const ASK_FILES_MIN_SHARE = 0.5;
+
+const SYSTEM_LABELS: Record<string, string> = {
+  google_workspace: "Google Drive",
+  dropbox: "Dropbox",
+  microsoft_onedrive: "OneDrive or SharePoint",
+  notion: "Notion",
+  airtable: "Airtable",
+};
+
+function answerFiles(question: string, data: AskData): AskAnswer {
+  const answer = base(question, data, "files", "answered");
+  if (!data.files) return { ...answer, status: "no_data", text: "File search isn't set up on this instance, so I can't look for the business's files." };
+  const best = data.files.hits[0]?.score ?? 0;
+  const files = data.files.hits.filter((f) => f.score >= best * ASK_FILES_MIN_SHARE).slice(0, ASK_FILES_SHOWN);
+  const note = "File search matches names, folders and the Sheets ranges the instance reads; it doesn't read inside other files yet.";
+  if (!files.length) {
+    return { ...answer, status: "no_data", files: [], notes: [note], text: [`I couldn't find a file like that among the files this instance has from its file connectors.`, note].join("\n") };
+  }
+  const lines = files.map((f) => {
+    const where = [`${f.kind} in ${SYSTEM_LABELS[f.system] ?? f.system}`, ...(f.folder ? [`in ${f.folder}`] : []), ...(f.modifiedAt ? [`modified ${f.modifiedAt.slice(0, 10)}`] : [])].join(", ");
+    return `- ${f.title} (${where})${f.link ? `: ${f.link}` : ""} [${f.fileId}]`;
+  });
+  return { ...answer, files: [...files], notes: [note], text: ["From the business's files, closest first:", ...lines, note].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 /** Answers a routed question from the data the server read for it. Pure: the same input always gives the same answer. */
@@ -611,6 +675,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
   if (intent === "sales") return answerSales(question, period!, data);
   if (intent === "sync_health") return answerSync(question, data, period);
   if (intent === "docs") return answerDocs(question, data);
+  if (intent === "files") return answerFiles(question, data);
   const answer = answerFindings(question, intent, data, period);
   return period ? { ...answer, period } : answer;
 }

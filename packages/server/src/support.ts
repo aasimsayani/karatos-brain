@@ -2,6 +2,7 @@ import type { InMemoryStore, IntegrationStatus } from "@karatos/core";
 import type { SqlClient } from "@karatos/store-postgres";
 import { describeStoreHours, type StoreHours } from "@karatos/retail";
 import type { DocSearchStatus } from "./doc-search.js";
+import type { FileSearchStatus } from "./file-search.js";
 import type { SupportReasoningStatus } from "./reasoning.js";
 import type { SkippedIntegration, SyncStatus } from "./sync.js";
 
@@ -170,6 +171,8 @@ export interface SupportStatusOptions {
   reasoning?: () => SupportReasoningStatus;
   /** Documentation search: its embedder and last index sync. Absent: the status reports docSearch as null. */
   docSearch?: () => DocSearchStatus;
+  /** Business file search: its embedder and last index sync, as times and counts only. Absent: the status reports fileSearch as null. */
+  fileSearch?: () => FileSearchStatus;
   diagnostics: SupportDiagnostics;
   now?: () => Date;
 }
@@ -214,6 +217,11 @@ export interface SupportStatus {
   reasoning: SupportReasoningStatus | null;
   /** Documentation search: the embedder, whether the index is syncing, and the last sync's times, outcome and counts. Null when not reported. */
   docSearch: DocSearchStatus | null;
+  /**
+   * Business file search: the embedder, whether the index is syncing, how many exclusions are set, and the last
+   * sync's times, outcome and counts. Never a file's name, id, folder or text. Null when not reported.
+   */
+  fileSearch: FileSearchStatus | null;
   deadLetters: { total: number; bySource: Record<string, number>; byReason: Record<string, number> };
   events: { days: number; since: string; total: number; byDay: EventDayCount[] };
 }
@@ -299,6 +307,7 @@ export async function supportStatus(
     }),
     reasoning: options.reasoning?.() ?? null,
     docSearch: options.docSearch?.() ?? null,
+    fileSearch: options.fileSearch?.() ?? null,
     deadLetters: { total: deadLetters.reduce((n, d) => n + d.count, 0), bySource, byReason },
     events: { days, since: since.toISOString(), total: byDay.reduce((n, e) => n + e.count, 0), byDay },
   };

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DEFAULT_CLAUDE_TOKEN_CAP, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS } from "@karatos/core";
+import { DEFAULT_CLAUDE_TOKEN_CAP, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileSearchExclusions } from "@karatos/core";
 import { BENCH_METAL_LOSS_SHARE, parseDailyHours, parseLaborRates, parseStageLimits, type BenchSettings, type ProductionSettings } from "@karatos/manufacturing";
 import { DEFAULT_BRIEF_TIME_ZONE, DEFAULT_STORE_HOURS, isTimeZone, parseClosedDates, parseStoreHours, REPLY_BUSINESS_HOURS, type StoreHours } from "@karatos/retail";
 import { INSTANCE_DEPARTMENTS } from "./brain.js";
@@ -136,6 +136,11 @@ export const InstanceConfigSchema = z
   BENCH_LABOR_RATE: z.string().default("").transform(readWith(parseLaborRates)),
   /** Hours of bench work a jeweler does in a working day, 0.5 to 24, written the same way. Empty is 6. */
   BENCH_DAILY_HOURS: z.string().default("").transform(readWith(parseDailyHours)),
+  /**
+   * Business files left out of file search: comma-separated sources ("dropbox"), source and folder
+   * ("google_workspace:HR"), or any source's folder ("*:Payroll"). Empty leaves nothing out. See docs/file-search.md.
+   */
+  FILE_SEARCH_EXCLUDE: z.string().default("").transform(readWith(parseFileSearchExclusions)),
   /** Optional https address the daily brief is posted to. Off when unset. A secret: such addresses carry tokens. */
   BRIEF_WEBHOOK_URL: z.url({ protocol: /^https$/ }).optional(),
   })

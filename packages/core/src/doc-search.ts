@@ -21,6 +21,12 @@ export interface SearchableDocument extends RegisteredDocument {
   source: string;
   /** The document's text, as Markdown or plain text. */
   text: string;
+  /**
+   * Facts about the document that aren't searched but come back with each
+   * passage found, such as a business file's system, link and modified
+   * time. Absent or empty for the documentation.
+   */
+  details?: Readonly<Record<string, string>>;
 }
 
 /** One passage of a document. */
@@ -261,6 +267,8 @@ export interface IndexedDocument {
   title: string;
   version: string;
   source: string;
+  /** The document's details, when it has any (see SearchableDocument). */
+  details?: Record<string, string>;
 }
 
 /** A passage with its vector, ready to store. */
@@ -279,6 +287,8 @@ export interface DocSearchHit {
   text: string;
   /** Cosine similarity to the query, from -1 to 1; higher is closer. */
   score: number;
+  /** The document's details, when it has any. */
+  details?: Record<string, string>;
 }
 
 export interface DocSearchQuery {
@@ -301,6 +311,20 @@ export interface DocChunkStore {
   search(organizationId: string, query: DocSearchQuery): Promise<DocSearchHit[]>;
 }
 
+/** A document's details with their keys in order, or undefined when there are none. */
+export function documentDetails(details: Readonly<Record<string, string>> | undefined): Record<string, string> | undefined {
+  const keys = Object.keys(details ?? {}).sort();
+  return keys.length ? Object.fromEntries(keys.map((k) => [k, details![k]!])) : undefined;
+}
+
+const sameDetails = (a: Readonly<Record<string, string>> | undefined, b: Readonly<Record<string, string>> | undefined) =>
+  JSON.stringify(documentDetails(a) ?? {}) === JSON.stringify(documentDetails(b) ?? {});
+
+function copyDocument(document: IndexedDocument): IndexedDocument {
+  const details = documentDetails(document.details);
+  return { id: document.id, title: document.title, version: document.version, source: document.source, ...(details ? { details } : {}) };
+}
+
 /** Keeps passages in memory and ranks them by cosine similarity. */
 export class InMemoryDocChunkStore implements DocChunkStore {
   private readonly orgs = new Map<string, Map<string, { document: IndexedDocument; chunks: EmbeddedDocChunk[] }>>();
@@ -311,7 +335,7 @@ export class InMemoryDocChunkStore implements DocChunkStore {
   }
 
   async documents(organizationId: string) {
-    return [...this.docsOf(organizationId).values()].map((v) => ({ ...v.document }));
+    return [...this.docsOf(organizationId).values()].map((v) => copyDocument(v.document));
   }
 
   async chunks(organizationId: string, documentId: string) {
@@ -319,7 +343,7 @@ export class InMemoryDocChunkStore implements DocChunkStore {
   }
 
   async save(organizationId: string, document: IndexedDocument, chunks: readonly EmbeddedDocChunk[]) {
-    this.docsOf(organizationId).set(document.id, { document: { ...document }, chunks: chunks.map((c) => ({ ...c, embedding: [...c.embedding] })) });
+    this.docsOf(organizationId).set(document.id, { document: copyDocument(document), chunks: chunks.map((c) => ({ ...c, embedding: [...c.embedding] })) });
   }
 
   async remove(organizationId: string, documentId: string) {
@@ -331,7 +355,16 @@ export class InMemoryDocChunkStore implements DocChunkStore {
     for (const { document, chunks } of this.docsOf(organizationId).values()) {
       for (const c of chunks) {
         if (c.embedder !== query.embedder) continue;
-        hits.push({ documentId: document.id, title: document.title, source: document.source, version: document.version, heading: c.heading, text: c.text, score: cosineSimilarity(c.embedding, query.vector) });
+        hits.push({
+          documentId: document.id,
+          title: document.title,
+          source: document.source,
+          version: document.version,
+          heading: c.heading,
+          text: c.text,
+          score: cosineSimilarity(c.embedding, query.vector),
+          ...(document.details ? { details: { ...document.details } } : {}),
+        });
       }
     }
     return hits.sort((a, b) => b.score - a.score).slice(0, query.limit);
@@ -370,12 +403,28 @@ function checkVectors(embedder: Embedder, vectors: number[][], count: number): v
 const sameChunks = (a: readonly EmbeddedDocChunk[], b: readonly DocChunk[], embedder: string) =>
   a.length === b.length && a.every((c, i) => c.embedder === embedder && c.contentHash === b[i]!.contentHash && c.heading === b[i]!.heading && c.text === b[i]!.text);
 
+export interface DocIndexSyncOptions {
+  /**
+   * Asked about each document the index holds that isn't given: true keeps
+   * it as it is, false (and the default) removes it. Business files whose
+   * raw data retention has cleared keep their passages this way.
+   */
+  keep?: (document: IndexedDocument) => boolean;
+}
+
 export interface DocumentIndexOptions {
   store: DocChunkStore;
   organizationId: string;
   /** Defaults to the built-in HashingEmbedder. */
   embedder?: Embedder;
   maxChunkChars?: number;
+  /**
+   * Which hits a search shows once: "text" (the default) shows a passage
+   * copied word for word into two documents once; "document" shows each
+   * document once, by its closest passage, as file search does, since two
+   * files can share a name.
+   */
+  distinct?: "text" | "document";
   now?: () => Date;
 }
 
@@ -396,7 +445,7 @@ export class DocumentIndex {
    * that document, by this embedder, keeps its vector; only the rest are
    * embedded. Documents not given are removed.
    */
-  async sync(documents: readonly SearchableDocument[]): Promise<DocIndexSyncResult> {
+  async sync(documents: readonly SearchableDocument[], options: DocIndexSyncOptions = {}): Promise<DocIndexSyncResult> {
     const { store, organizationId } = this.options;
     const at = (this.options.now ?? (() => new Date()))().toISOString();
     const ids = new Set<string>();
@@ -413,8 +462,16 @@ export class DocumentIndex {
       result.chunks += chunks.length;
       const before = indexed.get(doc.id);
       const stored = before ? await store.chunks(organizationId, doc.id) : [];
-      const meta: IndexedDocument = { id: doc.id, title: doc.title, version: doc.version, source: doc.source };
-      if (before && before.title === meta.title && before.version === meta.version && before.source === meta.source && sameChunks(stored, chunks, this.embedder.id)) {
+      const details = documentDetails(doc.details);
+      const meta: IndexedDocument = { id: doc.id, title: doc.title, version: doc.version, source: doc.source, ...(details ? { details } : {}) };
+      if (
+        before &&
+        before.title === meta.title &&
+        before.version === meta.version &&
+        before.source === meta.source &&
+        sameDetails(before.details, meta.details) &&
+        sameChunks(stored, chunks, this.embedder.id)
+      ) {
         result.unchanged++;
         result.reused += chunks.length;
         continue;
@@ -433,8 +490,8 @@ export class DocumentIndex {
       result.saved++;
     }
 
-    for (const id of indexed.keys()) {
-      if (ids.has(id)) continue;
+    for (const [id, document] of indexed) {
+      if (ids.has(id) || options.keep?.(document)) continue;
       await store.remove(organizationId, id, at);
       result.removed++;
     }
@@ -449,12 +506,15 @@ export class DocumentIndex {
     const [vector] = await this.embedder.embed([text]);
     checkVectors(this.embedder, vector ? [vector] : [], 1);
     if (vector!.every((v) => v === 0)) return [];
-    // Twice as many as asked, since a passage copied into two documents (a page and a generated list of pages) is shown once.
-    const hits = await this.options.store.search(this.options.organizationId, { embedder: this.embedder.id, vector: vector!, limit: n * 2 });
+    // More than asked, since a passage copied into two documents (a page and a generated list of pages), or a second
+    // passage of a document already shown, is shown once.
+    const byDocument = this.options.distinct === "document";
+    const hits = await this.options.store.search(this.options.organizationId, { embedder: this.embedder.id, vector: vector!, limit: n * (byDocument ? 4 : 2) });
     const seen = new Set<string>();
+    const distinct = (h: DocSearchHit) => (byDocument ? h.documentId : h.text);
     return hits
       // NaN, from a passage with no direction, is never at least the minimum, so it is left out too.
-      .filter((h) => h.score >= DOC_SEARCH_MIN_SCORE && !seen.has(h.text) && seen.add(h.text))
+      .filter((h) => h.score >= DOC_SEARCH_MIN_SCORE && !seen.has(distinct(h)) && seen.add(distinct(h)))
       .slice(0, n)
       .map((h) => ({ ...h, score: Math.round(h.score * 10_000) / 10_000 }));
   }

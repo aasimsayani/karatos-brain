@@ -77,7 +77,8 @@
       "items": [
         { "name": "Claude-powered reasoner with provenance and confidence", "done": true },
         { "name": "Owner feedback tunes future recommendations", "done": true },
-        { "name": "Semantic search over the business's documents", "done": false }
+        { "name": "Semantic search over the business's documents", "done": true },
+        { "name": "Search inside the business's files, through a read-only content fetch", "done": false }
       ]
     },
     {

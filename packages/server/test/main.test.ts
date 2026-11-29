@@ -78,6 +78,7 @@ describe("main: the running instance", () => {
       AWAITING_REPLY_HOURS: "3",
       BENCH_STAGE_LIMIT_DAYS: "casting=1",
       BENCH_METAL_LOSS_PERCENT: "5",
+      FILE_SEARCH_EXCLUDE: "dropbox, google_workspace:HR",
     });
     await import("../src/main.js");
 
@@ -153,5 +154,11 @@ describe("main: the running instance", () => {
       const stripe = (await status()).integrations.find((i) => i.id === "stripe");
       expect(stripe?.lastSync).toMatchObject({ mode: "historical", outcome: "failed", error: "Error: vendor unreachable" });
     });
+    // Business file search synced at startup, with the exclusions from FILE_SEARCH_EXCLUDE; no file connector has brought anything in.
+    await vi.waitFor(async () => {
+      expect((await status()).fileSearch).toMatchObject({ embedder: "local-hash-v1", exclusions: 2, lastSync: { outcome: "succeeded", counts: { files: 0, events: 0 } } });
+    });
+    const files = await fetch(`http://127.0.0.1:${port}/v1/docs/search?q=handbook&corpus=files`, { headers: instance });
+    expect(await files.json()).toEqual({ query: "handbook", corpus: "files", embedder: "local-hash-v1", results: [] });
   });
 });
