@@ -166,3 +166,5 @@ The support key gets 403 on every endpoint below except `/healthz`, `GET /v1/int
 ## Choosing a host
 
 The image runs anywhere that runs Docker containers. Pick the host once, and use it for every client so the runbook stays the same. Railway, Fly.io and Google Cloud Run all work: each gives a secret store, HTTPS and health checks.
+
+To run an instance on a machine you own instead, with its own Postgres and no host account, `scripts/install.sh` does it in one command; see [self-hosted install](self-hosted.md).

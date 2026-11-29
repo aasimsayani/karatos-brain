@@ -68,5 +68,6 @@ This is a rebuild of the original Brain A work (v0.1.0 to v0.1.9, April 2026). T
 
 ## Later
 - Self-serve AI dashboards in the Brain Console
-- One-command self-hosted install, and a managed hosting plan
+- [x] One-command self-hosted install ([self-hosted.md](deployment/self-hosted.md))
+- A managed hosting plan, with upgrades and backups run for the business
 - Meta, WhatsApp and Instagram, once the Facebook account is recovered
