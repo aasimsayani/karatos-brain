@@ -294,7 +294,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 <!-- progress:start -->
 <!-- Generated from docs/milestones.json and the integration catalog by npm run progress:write. Edit those, not this block. -->
 
-**Roadmap:** 24 of 81 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
+**Roadmap:** 25 of 82 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
 
 **Integrations:** 103 of the 253 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
 
@@ -305,7 +305,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 | Core integrations | Connects what most jewelers already run: online store, POS, payments, bank and books. | █░░░░░░░░░ 14% (6 of 6 built, 0 checked live) | Nov 2026 |
 | Client instances | Each business gets its own isolated instance, in accounts it owns. | █████████░ 86% | Dec 2026 |
 | Website and demo | Jewelers can see what KaratOS does for their business before they talk to us. | ██████░░░░ 60% | Nov 2026 |
-| AI reasoning | Claude explains each recommendation in plain language and learns from the owner's decisions. | ███████░░░ 67% | Jan 2027 |
+| AI reasoning | Claude explains each recommendation in plain language and learns from the owner's decisions. | ████████░░ 75% | Jan 2027 |
 | Self-serve AI dashboards | Owners ask a question and get a dashboard, without a developer. | ███░░░░░░░ 33% | Mar 2027 |
 | Self-hosted and managed plans | Run it in your own accounts on Core, or let us host it on Managed. | ███░░░░░░░ 33% | Mar 2027 |
 | Integrations, next wave | Jewelry POS, CRM, messaging, marketing and diamond feeds join the catalog. | ░░░░░░░░░░ 0% (19 of 19 built, 0 checked live) | Dec 2026 |
@@ -385,14 +385,14 @@ On the Core plan, the database, the container and every credential sit in accoun
 | `GET /v1/feedback` | How the owner has treated each rule's recommendations, and how that ranks the next run. See [the feedback loop](docs/feedback-loop.md) |
 | `GET /v1/brief` | The daily brief: yesterday's sales against the same day last week, anything unusual and what is waiting, each figure citing its events. See [the daily brief](docs/daily-brief.md) |
 | `POST /v1/ask`, `GET /v1/ask?q=` | Ask a question in plain words, such as "what sold this week?" or "which payouts are late?", and get an answer from synced data only, each number citing its events. See [asking the instance](docs/ask.md) |
-| `GET /v1/docs/search?q=` | Search the docs and the integration catalog by meaning, such as "where is the UPS tracking numbers file set", and get the closest passages with their source, heading, version and score. "How do I" and "where is" questions to `/v1/ask` use it too. See [documentation search](docs/doc-search.md) |
+| `GET /v1/docs/search?q=` | Search the docs and the integration catalog by meaning, such as "where is the UPS tracking numbers file set", and get the closest passages with their source, heading, version and score. "How do I" and "where is" questions to `/v1/ask` use it too. See [documentation search](docs/doc-search.md). With `&corpus=files` it searches the business's own files from its file connectors instead (Drive and Sheets, Dropbox, OneDrive and SharePoint, Notion, Airtable), each with its system, link, folder and modified time, and "find the … file" questions to `/v1/ask` use that. See [business file search](docs/file-search.md) |
 | `POST /v1/verify` | Check what has synced against each source system's own totals for a period: sale counts and gross for Shopify and Square, charges for Stripe, refunds for all three, new profiles for Klaviyo, with the ids of any record on one side only. See [verifying synced numbers](docs/verify-sync.md) |
 | `POST /v1/sessions`, `GET /v1/sessions/:id` | Reasoning sessions: the notes, linked recommendations and evidence, and tasks around one question, kept across restarts. See [sessions and tasks](docs/sessions-and-tasks.md) |
 | `POST /v1/tasks`, `POST /v1/tasks/claim`, `POST /v1/tasks/:id/run` | Agent tasks: an outside agent queues, claims under a lease that runs out, and runs or reports one of the instance's read-only operations, never a vendor write. See [sessions and tasks](docs/sessions-and-tasks.md) |
 | `GET /v1/entities/:kind/:id` | One canonical entity |
 | `GET /v1/signals` | The latest signals, filtered by kind, such as each bank balance or open invoice |
 | `GET /v1/integrations` | Each catalog integration and whether this instance has its settings, by name only |
-| `GET /v1/support/status` | Health, sync status, the documentation index's last sync and record counts for whoever supports the instance, with no business records |
+| `GET /v1/support/status` | Health, sync status, the documentation and file indexes' last syncs (counts only) and record counts for whoever supports the instance, with no business records |
 
 </details>
 

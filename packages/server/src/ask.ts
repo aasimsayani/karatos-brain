@@ -1,9 +1,11 @@
-import type { DocSearchHit, StoredEvent } from "@karatos/core";
+import type { DocSearchHit, FileSearchHit, StoredEvent } from "@karatos/core";
 import {
   answerQuestion,
   ASK_DOC_PASSAGES,
   ASK_EVENT_TYPES,
+  ASK_FILES_SHOWN,
   ASK_MAX_EVENTS,
+  fileSearchText,
   BRIEF_OPEN_LOOKBACK_DAYS,
   BRIEF_SALE_TYPES,
   openFindingsFor,
@@ -22,6 +24,8 @@ import type { BriefSources } from "./brief.js";
 /** What answering needs: the brief's sources, and documentation search when the instance has it. */
 export interface AskSources extends BriefSources {
   docs?: { search(query: string, limit?: number): Promise<DocSearchHit[]> };
+  /** Search over the business's own files, when the instance has it. */
+  files?: { search(query: string, limit?: number): Promise<FileSearchHit[]> };
 }
 
 /** Most events whose system is looked up to cite the findings in one answer. */
@@ -47,6 +51,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
 
   const { intent, period } = route;
   // "How do I…" and "where is…" are answered from the documentation, when the instance can search it.
+  // "Find the … file about …" is answered from the business's files, searched by what the question says the file is about.
+  if (intent === "files") {
+    return answerQuestion(question, route, { ...data, ...(sources.files ? { files: { hits: await sources.files.search(fileSearchText(question), ASK_FILES_SHOWN) } } : {}) });
+  }
   if (intent === "docs") return answerQuestion(question, route, { ...data, ...(sources.docs ? { docs: { passages: await sources.docs.search(question, ASK_DOC_PASSAGES) } } : {}) });
   // Anything up to the end of the day under way counts as synced; an event dated later than that is left out.
   const end = new Date(now.getTime() + 86_400_000).toISOString();

@@ -215,7 +215,9 @@ describe("GET /v1/docs/search", () => {
     expect(res.body.query).toBe("where is the UPS client secret set");
     expect(res.body.embedder).toBe("local-hash-v1");
     const results = res.body.results as Record<string, unknown>[];
+    expect(res.body.corpus).toBe("docs");
     expect(results[0]).toEqual({
+      corpus: "docs",
       documentId: "docs/integrations/ups.md",
       title: "UPS tracking",
       source: "docs/integrations/ups.md",
@@ -252,7 +254,7 @@ describe("GET /v1/docs/search", () => {
   it("asks the search for five passages unless told otherwise, and for the trimmed query", async () => {
     const asked: [string, number | undefined][] = [];
     const { call } = await start({ embedder: "stub", search: async (q, limit) => (asked.push([q, limit]), []) });
-    expect((await call("/v1/docs/search?q=%20ups%20")).body).toEqual({ query: "ups", embedder: "stub", results: [] });
+    expect((await call("/v1/docs/search?q=%20ups%20")).body).toEqual({ query: "ups", corpus: "docs", embedder: "stub", results: [] });
     await call("/v1/docs/search?q=ups&limit=7");
     expect(asked).toEqual([["ups", 5], ["ups", 7]]);
   });

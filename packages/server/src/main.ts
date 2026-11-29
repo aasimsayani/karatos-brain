@@ -10,6 +10,7 @@ import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { instanceBenchSettings, instanceProductionSettings, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
+import { createFileSearch, ranFileConnector } from "./file-search.js";
 import { StaticDocumentationSource } from "./documentation.js";
 import { createRetentionRunner } from "./retention.js";
 import { createReasoningRunner, readLastRun, reasonNow } from "./reasoning.js";
@@ -85,6 +86,21 @@ const docSearch = createDocSearch({
   documents: () => instanceDocuments(docsDir),
 });
 
+// Business file search: what the file connectors (Google Drive and Sheets, Dropbox, OneDrive and SharePoint, Notion,
+// Airtable) have already brought in, indexed as a second corpus in the same tables, less FILE_SEARCH_EXCLUDE. Synced at
+// startup and after each sync round that ran a file connector; reads no vendor itself. See docs/file-search.md.
+const fileSearch = createFileSearch({
+  index: new DocumentIndex({ store: new PostgresDocChunkStore(pool, "files"), organizationId: config.ORGANIZATION_ID, distinct: "document" }),
+  memory,
+  organizationId: config.ORGANIZATION_ID,
+  exclusions: config.FILE_SEARCH_EXCLUDE,
+});
+const syncFiles = () =>
+  fileSearch.sync().then(
+    (c) => console.log(`file index: ${c.files} files, ${c.passages} passages, ${c.embedded} embedded, ${c.dropped} dropped, ${c.excluded} excluded`),
+    (error: unknown) => console.error(`file index sync failed: ${(error as Error).message}`),
+  );
+
 // Each turned-on connector that has its settings syncs on a schedule. Skipped ones are named with what they're missing, never with values.
 const { connectors, skipped } = scheduledConnectors(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID });
 for (const { id, reason } of skipped) console.log(`sync ${id} skipped: ${reason}`);
@@ -94,7 +110,10 @@ const sync = createSyncRunner({
   memory,
   organizationId: config.ORGANIZATION_ID,
   intervalMs: config.SYNC_INTERVAL_MINUTES * 60_000,
-  ...(scheduledReasoning ? { afterRound: (outcomes) => void scheduledReasoning.afterSync(outcomes) } : {}),
+  afterRound: (outcomes) => {
+    if (scheduledReasoning) void scheduledReasoning.afterSync(outcomes);
+    if (ranFileConnector(outcomes.map((o) => o.id))) void syncFiles();
+  },
 });
 
 // What the daily brief knows about syncing: which connectors run, how each last went, which are turned on but not
@@ -119,6 +138,8 @@ const server = createServer(
     work: { store: new PostgresWorkStore(pool) },
     // GET /v1/docs/search, and "how do I" questions to /v1/ask. Searches what is indexed, even while a sync runs.
     docs: docSearch,
+    // GET /v1/docs/search?corpus=files, and "find the … file" questions to /v1/ask. Instance key only.
+    files: fileSearch,
     support: {
       instanceName: config.INSTANCE_NAME,
       version,
@@ -131,6 +152,7 @@ const server = createServer(
       syncStatus: () => sync.latest(),
       reasoning: () => reasoning.supportStatus(),
       docSearch: () => docSearch.status(),
+      fileSearch: () => fileSearch.status(),
       diagnostics: postgresDiagnostics(pool),
     },
   }),
@@ -144,6 +166,7 @@ void docSearch.sync().then(
   (r) => console.log(`documentation index: ${r.documents} documents, ${r.chunks} passages, ${r.embedded} embedded, ${r.removed} removed`),
   (error: unknown) => console.error(`documentation index sync failed: ${(error as Error).message}`),
 );
+void syncFiles();
 
 // Slim copy: raw vendor data older than RAW_RETENTION_DAYS is cleared once a day. Facts, signals and source references stay.
 const retention = createRetentionRunner({ store: memory, organizationId: config.ORGANIZATION_ID, retentionDays: config.RAW_RETENTION_DAYS });

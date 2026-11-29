@@ -5,6 +5,7 @@ import { DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS,
 import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
+import type { FileSearch } from "./file-search.js";
 import { HttpError, idFrom, readJson } from "./http.js";
 import { SIGNAL_KIND, VerifyBody } from "./inputs.js";
 
@@ -50,6 +51,13 @@ export interface BrainAppOptions {
    * ask says documentation search isn't set up.
    */
   docs?: Pick<DocSearch, "search" | "embedder">;
+  /**
+   * Search over the business's own files, for GET /v1/docs/search?corpus=files
+   * (or all) and for "find the … file about …" questions to /v1/ask. Without
+   * it those answer 503 and ask says file search isn't set up. Instance key
+   * only, like every business-data route.
+   */
+  files?: Pick<FileSearch, "search" | "embedder">;
 }
 
 export interface BrainBriefOptions {
@@ -356,7 +364,7 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     [
       "GET",
       /^\/v1\/docs\/search$/,
-      async (_req, _params, url) => [200, await ops.searchDocs(url.searchParams.get("q"), url.searchParams.get("limit"))],
+      async (_req, _params, url) => [200, await ops.searchDocs(url.searchParams.get("q"), url.searchParams.get("limit"), url.searchParams.get("corpus"))],
     ],
     [
       "POST",
@@ -406,6 +414,9 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
  * None writes to a vendor's system; reason records recommendations in the
  * instance's own store, as POST /v1/reason always has.
  */
+/** What GET /v1/docs/search can search: the documentation, the business's own files, or both. */
+export const SEARCH_CORPORA = ["docs", "files", "all"] as const;
+
 export function brainOperations(options: BrainAppOptions) {
   const timeZone = () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE;
   const now = () => (options.brief?.now ?? (() => new Date()))();
@@ -416,6 +427,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.brief?.now ? { now: options.brief.now } : {}),
     ...(options.brief?.sync ? { sync: options.brief.sync } : {}),
     ...(options.docs ? { docs: options.docs } : {}),
+    ...(options.files ? { files: options.files } : {}),
   });
   return {
     async reason(): Promise<Required<ReasonPass>> {
@@ -459,9 +471,18 @@ export function brainOperations(options: BrainAppOptions) {
       return { brief };
     },
     ask: async (question: unknown) => ({ answer: await readAnswer(askSources(), questionFrom(question)) }),
-    /** The passages closest to a query, with where each came from and its score. Read-only. */
-    async searchDocs(q: string | null, rawLimit: string | null) {
-      if (!options.docs) throw new HttpError(503, "documentation search isn't set up on this instance");
+    /**
+     * The passages closest to a query, with where each came from and its score. Read-only. `corpus` picks
+     * the documentation (docs, the default), the business's own files (files), or both (all).
+     */
+    async searchDocs(q: string | null, rawLimit: string | null, rawCorpus: string | null = null) {
+      const corpus = rawCorpus ?? "docs";
+      if (!(SEARCH_CORPORA as readonly string[]).includes(corpus)) throw new HttpError(400, `corpus must be one of ${SEARCH_CORPORA.join(", ")}`);
+      const docs = corpus === "files" ? undefined : options.docs;
+      const files = corpus === "docs" ? undefined : options.files;
+      if (corpus === "docs" && !docs) throw new HttpError(503, "documentation search isn't set up on this instance");
+      if (corpus === "files" && !files) throw new HttpError(503, "file search isn't set up on this instance");
+      if (!docs && !files) throw new HttpError(503, "neither documentation search nor file search is set up on this instance");
       if (q === null) throw new HttpError(400, "search with ?q=, such as ?q=where+is+the+ups+tracking+file+set");
       const query = q.trim();
       if (!query) throw new HttpError(400, "q can't be empty");
@@ -470,7 +491,12 @@ export function brainOperations(options: BrainAppOptions) {
       if (!/^\d+$/.test(rawLimit ?? "5") || limit < 1 || limit > DOC_SEARCH_MAX_RESULTS) {
         throw new HttpError(400, `limit must be a whole number from 1 to ${DOC_SEARCH_MAX_RESULTS}`);
       }
-      return { query, embedder: options.docs.embedder, results: await options.docs.search(query, limit) };
+      const [docHits, fileHits] = await Promise.all([docs ? docs.search(query, limit) : [], files ? files.search(query, limit) : []]);
+      const results = [...docHits.map((h) => ({ corpus: "docs" as const, ...h })), ...fileHits]
+        // Closest first across both corpora; a tie keeps the documentation first, as listed.
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit);
+      return { query, corpus, embedder: (docs ?? files)!.embedder, results };
     },
     async verify({ system, from, to, toleranceCents }: z.infer<typeof VerifyBody>) {
       if (!options.verify) throw new HttpError(503, "sync verification isn't set up on this instance");

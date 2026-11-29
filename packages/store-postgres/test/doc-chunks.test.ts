@@ -72,7 +72,7 @@ describe("documentation search migration", () => {
     const { rows: ext } = await client.query<{ extname: string }>("select extname from pg_extension where extname = 'vector'");
     expect(ext).toEqual([{ extname: "vector" }]);
     const { rows: index } = await client.query<{ indexdef: string }>("select indexdef from pg_indexes where indexname = 'doc_chunks_local_hash_hnsw'");
-    expect(index[0]?.indexdef).toMatch(/USING hnsw \(\(\(embedding_vector\)::vector\(1024\)\) vector_cosine_ops\) WHERE \(embedder = 'local-hash-v1'::text\)/);
+    expect(index[0]?.indexdef).toMatch(/USING hnsw \(\(\(embedding_vector\)::vector\(1024\)\) vector_cosine_ops\) WHERE \(\(embedder = 'local-hash-v1'::text\) AND \(corpus = 'docs'::text\)\)/);
     expect(await new PostgresDocChunkStore(client).usesPgvector()).toBe(true);
   });
 
@@ -80,7 +80,7 @@ describe("documentation search migration", () => {
     const client = await database(false);
     expect((await client.query("select extname from pg_extension where extname = 'vector'")).rows).toEqual([]);
     const { rows } = await client.query<{ column_name: string }>("select column_name from information_schema.columns where table_name = 'doc_chunks' order by ordinal_position");
-    expect(rows.map((r) => r.column_name)).toEqual(["organization_id", "document_id", "ordinal", "heading", "body", "content_hash", "embedder", "dimensions", "embedding", "embedded_at"]);
+    expect(rows.map((r) => r.column_name)).toEqual(["organization_id", "document_id", "ordinal", "heading", "body", "content_hash", "embedder", "dimensions", "embedding", "embedded_at", "corpus"]);
     expect(await new PostgresDocChunkStore(client).usesPgvector()).toBe(false);
   });
 
