@@ -117,9 +117,19 @@ jobs:
           IMAGE: karatos-brain:ci
           DB_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
 
+  self-hosted-install:
+    # The one-command install from a fresh checkout: Postgres with pgvector, the migrations in order and the instance,
+    # then a second run that must change no secret and keep the data, an upgrade that applies a new migration, and a backup.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/install-test.sh
+
   publish-image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, instance-smoke-test]
+    needs: [check, instance-smoke-test, self-hosted-install]
     runs-on: ubuntu-latest
     permissions:
       contents: read
