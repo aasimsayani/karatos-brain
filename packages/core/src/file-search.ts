@@ -1,5 +1,6 @@
 import { documentDetails, textVersion, type DocSearchHit, type IndexedDocument, type SearchableDocument } from "./doc-search.js";
 import type { StoredEvent } from "./retention.js";
+import { contentLines, FILE_CONTENT_EXTENSIONS, FILE_CONTENT_MAX_CHARS, isFileContentSource, type FileContentCandidate, type FileContentFormat } from "./file-content.js";
 
 /**
  * Searching the business's own files: what its read-only file connectors
@@ -17,8 +18,11 @@ import type { StoredEvent } from "./retention.js";
  * - Airtable: each table's name, its base's name and its fields' names.
  *   Records' free text is never read by the connector.
  *
- * Reading a file's contents would need a new read-only content fetch from
- * each vendor; see docs/file-search.md.
+ * Where the owner turns content on (FILE_CONTENT_FETCH), the text inside
+ * Dropbox and OneDrive text files and PDFs, and Notion pages' blocks, is
+ * read by a separate, read-only fetch (see file-content.ts) and handed in
+ * here as `contents`, keyed by document id. Google Drive and Airtable stay
+ * metadata-only. See docs/file-search.md.
  */
 
 /** The connectors whose events are indexed. */
@@ -27,6 +31,8 @@ export type FileSearchSource = (typeof FILE_SEARCH_SOURCES)[number];
 
 /** The event types read. */
 export const FILE_SEARCH_EVENT_TYPES = ["document.file_updated", "document.file_removed", "document.sheet_range_read", "work.board_updated"] as const;
+/** Also read when Notion content is on: Notion's pages, whose blocks are the text read. Other sources' items are passed over. */
+export const FILE_CONTENT_EVENT_TYPES = [...FILE_SEARCH_EVENT_TYPES, "work.item_updated"] as const;
 
 /** File kinds indexed. Images, design files, folders and files of no known kind are binaries or containers and are left out. */
 export const FILE_SEARCH_KINDS = ["document", "spreadsheet", "presentation", "pdf"] as const;
@@ -51,6 +57,7 @@ const KIND_LABELS: Record<string, string> = {
   spreadsheet: "Spreadsheet",
   presentation: "Presentation",
   pdf: "PDF",
+  page: "Page",
   database: "Database",
   table: "Table",
 };
@@ -125,6 +132,18 @@ interface FileState {
   container?: string;
   containerName?: string;
   columns?: string[];
+  /** What says its content changed (a content hash, revision or edit time), for a file whose text can be read. */
+  contentVersion?: string;
+  sizeBytes?: number;
+  /** Its system says it can't be downloaded (a Dropbox file that isn't, a OneDrive package). */
+  undownloadable?: boolean;
+}
+
+/** A file's text, read, as handed to fileDocuments. */
+export interface FileText {
+  text: string;
+  truncated: boolean;
+  format: FileContentFormat;
 }
 
 interface FolderState {
@@ -137,6 +156,8 @@ export interface FileCorpus {
   documents: SearchableDocument[];
   /** Every document id the events say anything readable about, kept, removed or excluded. Others are held as they were indexed. */
   seen: Set<string>;
+  /** Files whose text could be read: kept, not excluded, of a text format, from a connector that can read content. */
+  candidates: FileContentCandidate[];
   counts: {
     /** Readable events read. */
     events: number;
@@ -177,7 +198,7 @@ export function fileLink(source: string, ref: string, container?: string): strin
     return id && DRIVE_ID.test(id) ? `https://drive.google.com/open?id=${id}` : undefined;
   }
   if (source === "notion") {
-    const id = tail("notion:database:", container);
+    const id = tail("notion:page:", ref) ?? tail("notion:database:", container);
     return id && NOTION_UUID.test(id) ? `https://www.notion.so/${id.replace(/-/g, "")}` : undefined;
   }
   if (source === "airtable") {
@@ -201,14 +222,14 @@ function cellText(value: unknown): string {
  * retention cleared is passed over: the file it was about keeps what the
  * index already holds for it (see keepIndexedFile).
  */
-export function fileDocuments(events: readonly StoredEvent[], exclusions: readonly FileExclusion[] = []): FileCorpus {
+export function fileDocuments(events: readonly StoredEvent[], exclusions: readonly FileExclusion[] = [], contents?: ReadonlyMap<string, FileText>): FileCorpus {
   const counts: FileCorpus["counts"] = { events: 0, cleared: 0, removed: 0, excluded: 0, skipped: 0 };
   const files = new Map<string, FileState>();
   const folders = new Map<string, FolderState>();
   const pathOwner = new Map<string, string>();
   const sheets = new Map<string, Map<string, { values: unknown[]; truncated: boolean }>>();
 
-  const readable = events.filter((e) => isSource(e.source) && (FILE_SEARCH_EVENT_TYPES as readonly string[]).includes(e.type));
+  const readable = events.filter((e) => isSource(e.source) && ((FILE_SEARCH_EVENT_TYPES as readonly string[]).includes(e.type) || (e.type === "work.item_updated" && e.source === "notion")));
   for (const event of [...readable].sort(byArrival)) {
     if (event.payloadClearedAt !== null) {
       counts.cleared++;
@@ -234,6 +255,11 @@ export function fileDocuments(events: readonly StoredEvent[], exclusions: readon
       if (pathRef) pathOwner.set(key(source, pathRef), ref);
       const extension = str(p.extension);
       const modifiedAt = str(p.modifiedAt);
+      // Dropbox's content hash, OneDrive's QuickXorHash, else a revision or the modified time: what says the bytes changed.
+      const hash = str(p.contentHash) ?? str(p.quickXorHash);
+      const revision = str(p.revision);
+      const contentVersion = hash ? `hash:${hash}` : revision ? `rev:${revision}` : modifiedAt ? `time:${modifiedAt}` : undefined;
+      const sizeBytes = typeof p.sizeBytes === "number" && Number.isSafeInteger(p.sizeBytes) && p.sizeBytes >= 0 ? p.sizeBytes : undefined;
       files.set(key(source, ref), {
         source,
         ref,
@@ -244,6 +270,9 @@ export function fileDocuments(events: readonly StoredEvent[], exclusions: readon
         ...(modifiedAt ? { modifiedAt } : {}),
         ...(parent ? { parent } : {}),
         ...(pathRef ? { pathRef } : {}),
+        ...(contentVersion ? { contentVersion } : {}),
+        ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+        ...(p.downloadable === false || p.package === true ? { undownloadable: true } : {}),
       });
     } else if (event.type === "document.file_removed") {
       // Dropbox reports a deletion by path only: it removes the file last seen at that path, and any folder there.
@@ -261,6 +290,20 @@ export function fileDocuments(events: readonly StoredEvent[], exclusions: readon
       let ranges = sheets.get(key(source, ref));
       if (!ranges) sheets.set(key(source, ref), (ranges = new Map()));
       ranges.set(range, { values: p.values, truncated: p.truncated === true });
+    } else if (event.type === "work.item_updated") {
+      // A Notion page: its text is its blocks, read only when Notion content is on. Its title is never read.
+      const ref = str(p.itemId);
+      if (!ref?.startsWith("notion:page:")) continue;
+      const board = str(p.boardId);
+      const modifiedAt = str(p.updatedAt);
+      files.set(key(source, ref), {
+        source,
+        ref,
+        removed: p.state === "deleted",
+        kind: "page",
+        ...(board ? { container: board } : {}),
+        ...(modifiedAt ? { modifiedAt, contentVersion: `time:${modifiedAt}` } : {}),
+      });
     } else if (source === "notion" || source === "airtable") {
       const ref = str(p.boardId);
       if (!ref) continue;
@@ -284,26 +327,41 @@ export function fileDocuments(events: readonly StoredEvent[], exclusions: readon
 
   const seen = new Set<string>();
   const documents: SearchableDocument[] = [];
+  const candidates: FileContentCandidate[] = [];
   for (const file of files.values()) {
     const id = fileDocumentId(file.source, file.ref);
     seen.add(id);
-    if (file.removed) {
+    // A Notion page goes with its database: a database moved to the trash takes its pages with it.
+    const board = file.kind === "page" && file.container ? files.get(key(file.source, file.container)) : undefined;
+    if (file.removed || board?.removed) {
       counts.removed++;
       continue;
     }
     const chain = folderChain(folders, file);
-    const folderNames = file.containerName ? [file.containerName] : chain.names;
+    // Airtable's folder is the base; a Notion page's is its database.
+    const containerName = file.containerName ?? (board?.name ? flat(board.name) : undefined);
+    const folderNames = containerName ? [containerName] : chain.names;
     if (isExcluded(exclusions, file.source, folderNames, chain.refs)) {
       counts.excluded++;
       continue;
     }
     const ranges = file.source === "google_workspace" ? sheets.get(key(file.source, file.ref)) : undefined;
-    const indexedKind = file.kind === "database" || file.kind === "table" || (FILE_SEARCH_KINDS as readonly string[]).includes(file.kind ?? "");
-    if (!indexedKind || (!file.name && !ranges?.size)) {
+    const indexedKind = file.kind === "database" || file.kind === "table" || file.kind === "page" || (FILE_SEARCH_KINDS as readonly string[]).includes(file.kind ?? "");
+    if (!indexedKind) {
       counts.skipped++;
       continue;
     }
-    documents.push(fileDocument(file, folderNames, chain.refs, ranges));
+    const format = contentFormat(file);
+    if (format && isFileContentSource(file.source) && file.contentVersion) {
+      candidates.push({ documentId: id, source: file.source, ref: file.ref, format, version: file.contentVersion, ...(file.sizeBytes !== undefined ? { sizeBytes: file.sizeBytes } : {}) });
+    }
+    const content = format ? contents?.get(id) : undefined;
+    // A Notion page has nothing to be found by but its text; a file whose name was withheld, nothing but its text or Sheets cells.
+    if (file.kind === "page" ? !content?.text.trim() : !file.name && !ranges?.size && !content?.text.trim()) {
+      if (file.kind !== "page") counts.skipped++;
+      continue;
+    }
+    documents.push(fileDocument(file, folderNames, chain.refs, ranges, content));
   }
   // Sheets ranges read with no Drive file seen for them: the spreadsheet isn't in the folders the connector reads, but its ranges are the owner's choice.
   for (const [k, ranges] of sheets) {
@@ -319,7 +377,17 @@ export function fileDocuments(events: readonly StoredEvent[], exclusions: readon
     documents.push(fileDocument(file, [], [], ranges));
   }
   documents.sort((a, b) => a.id.localeCompare(b.id));
-  return { documents, seen, counts };
+  candidates.sort((a, b) => a.documentId.localeCompare(b.documentId));
+  return { documents, seen, candidates, counts };
+}
+
+/** How a file's text is read, or undefined when it isn't: Notion pages as blocks, and text files and PDFs by their extension. */
+function contentFormat(file: FileState): FileContentFormat | undefined {
+  // Pages only come from Notion: other trackers' items are passed over when read.
+  if (file.kind === "page") return "notion_blocks";
+  if (file.undownloadable || !file.extension) return undefined;
+  const ext = file.extension.toLowerCase();
+  return Object.hasOwn(FILE_CONTENT_EXTENSIONS, ext) ? FILE_CONTENT_EXTENSIONS[ext] : undefined;
 }
 
 /** The folders above a file, outermost first, as names and references. Stops at a loop or past the depth limit. */
@@ -337,10 +405,19 @@ function folderChain(folders: Map<string, FolderState>, file: FileState): { name
   return { names: names.reverse(), refs: refs.reverse() };
 }
 
-function fileDocument(file: FileState, folderNames: readonly string[], folderRefs: readonly string[], ranges: Map<string, { values: unknown[]; truncated: boolean }> | undefined): SearchableDocument {
+function fileDocument(
+  file: FileState,
+  folderNames: readonly string[],
+  folderRefs: readonly string[],
+  ranges: Map<string, { values: unknown[]; truncated: boolean }> | undefined,
+  content?: FileText,
+): SearchableDocument {
   const system = SYSTEM_NAMES[file.source];
   const kind = file.kind ?? "file";
-  const title = file.name ? flat(file.name) : `Untitled ${(KIND_LABELS[kind] ?? kind).toLowerCase()}`;
+  const body = content ? contentLines(content.text, content.format) : [];
+  // A Notion page's title is never read, so it goes by its first line of text.
+  const firstLine = kind === "page" ? body.find((l) => l !== "")?.replace(/^### /, "").slice(0, 80).trim() : undefined;
+  const title = file.name ? flat(file.name) : firstLine || `Untitled ${(KIND_LABELS[kind] ?? kind).toLowerCase()}`;
   const folder = folderNames.join(" / ");
   const describe = [
     `${KIND_LABELS[kind] ?? kind} in ${system}${folder ? `, in ${folder}` : ""}.`,
@@ -364,13 +441,26 @@ function fileDocument(file: FileState, folderNames: readonly string[], folderRef
     }
     if (cut) truncated = true;
   }
+  if (body.length) {
+    lines.push("", "## Contents", "");
+    let used = 0;
+    for (const line of body) {
+      if (used + line.length + 1 > FILE_CONTENT_MAX_CHARS) {
+        truncated = true;
+        break;
+      }
+      lines.push(line);
+      used += line.length + 1;
+    }
+  }
+  if (content?.truncated) truncated = true;
 
   const link = fileLink(file.source, file.ref, file.container);
   const details = documentDetails({
     system: file.source,
     fileId: file.ref,
     kind,
-    content: ranges?.size ? "sheet_ranges" : "metadata",
+    content: body.length ? "file_text" : ranges?.size ? "sheet_ranges" : "metadata",
     ...(link ? { link } : {}),
     ...(file.modifiedAt ? { modifiedAt: file.modifiedAt } : {}),
     ...(folder ? { folder } : {}),
@@ -412,7 +502,7 @@ export interface FileSearchHit {
   modifiedAt: string | null;
   /** The folders above it, outermost first, joined with " / "; null when unknown. */
   folder: string | null;
-  /** "metadata" when only its name, kind and folder are indexed; "sheet_ranges" when Sheets cells are too. */
+  /** "metadata" when only its name, kind and folder are indexed; "sheet_ranges" when Sheets cells are too; "file_text" when the text inside it is. */
   content: string;
   heading: string;
   text: string;

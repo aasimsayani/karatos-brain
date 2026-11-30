@@ -3,8 +3,11 @@ import { checkDocMock, docMockFetch, type DocMock, type DocMockFetch, type DocMo
 
 /**
  * Microsoft's client credentials sign-in and Microsoft Graph's driveItem
- * delta (v1.0), built from the Microsoft identity platform and Graph
- * reference pages. Data is synthetic. Every change goes into a log, so a
+ * delta and content download (v1.0), built from the Microsoft identity
+ * platform and Graph reference pages. A download answers 302 with a
+ * short-lived, pre-authenticated address on SharePoint, which a separate
+ * mock serves without a token, as the driveItem page describes for
+ * `@microsoft.graph.downloadUrl`. Data is synthetic. Every change goes into a log, so a
  * delta token carries on with exactly what changed after the listing,
  * deletions included, as Graph's does. The sign-in checks the tenant,
  * client id, secret and scope, and gives a JWT whose roles claim lists the
@@ -15,6 +18,8 @@ const GRAPH = "https://graph.microsoft.com/v1.0";
 const DRIVE_ITEM = "https://learn.microsoft.com/en-us/graph/api/resources/driveitem";
 const DELTA = "https://learn.microsoft.com/en-us/graph/api/driveitem-delta";
 const CLIENT_CREDENTIALS = "https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-client-creds-grant-flow";
+/** Where the mock's pre-authenticated downloads live: a SharePoint host, as Graph's are. Only ever mocked. */
+export const MICROSOFT_MOCK_DOWNLOAD = "https://karatos-test.sharepoint.com";
 
 export interface MicrosoftOneDriveMockFile {
   /** The path below the library's root, such as `Statements/2026-10.csv`. */
@@ -40,11 +45,17 @@ export interface MicrosoftOneDriveMockData {
   retryAfter?: string | undefined;
   /** When true, Graph answers 403 as it does before the read role is granted on the site. */
   notGranted?: boolean | undefined;
+  /** How many of the next content downloads answer 429, with Retry-After `retryAfter` (default 1). */
+  downloadsRateLimited?: number | undefined;
+  /** Sends downloads to this address instead of SharePoint, to show the client won't follow it. */
+  downloadHost?: string | undefined;
 }
 
 export interface MicrosoftOneDriveMock {
   login: DocMock;
   graph: DocMock;
+  /** The pre-authenticated download addresses Graph redirects a content request to. */
+  download: DocMock;
   fetch: DocMockFetch;
   /** Adds or replaces a file or folder, as an upload, edit or new folder would. */
   put(file: MicrosoftOneDriveMockFile): void;
@@ -269,15 +280,72 @@ export function microsoftOneDriveDocMock(data: MicrosoftOneDriveMockData): Micro
     ],
   });
 
+  // Download links handed out, by their one-time code: the item id they serve and whether they were used.
+  const links = new Map<string, { id: string; used: boolean }>();
+  const download = checkDocMock({
+    integration: "microsoft_onedrive",
+    baseUrl: MICROSOFT_MOCK_DOWNLOAD,
+    source: { url: DRIVE_ITEM, title: "driveItem resource type", retrievedOn: "2026-11-30", version: "v1.0" },
+    assumptions: [
+      "GET /drives/{drive}/items/{item}/content answers 302 Found with a Location on SharePoint that is pre-authenticated and short-lived, and the download needs no Authorization header",
+      "The SharePoint download serves the file's bytes with a Content-Length, and can answer 429 with Retry-After as whole seconds",
+    ],
+    routes: [
+      {
+        method: "GET",
+        path: "/download/{code}",
+        documentedAt: DRIVE_ITEM,
+        respond(request, params) {
+          // Pre-authenticated: a bearer token here would mean the app's token was sent off Graph.
+          if (request.headers.get("authorization") !== null) return graphError(400, "invalidRequest", "The download address takes no Authorization header.");
+          const link = links.get(params.code ?? "");
+          if (!link || link.used || request.url.searchParams.get("tempauth") !== params.code) return graphError(401, "unauthenticated", "The download address has expired.");
+          if (data.downloadsRateLimited) {
+            data.downloadsRateLimited--;
+            return graphError(429, "activityLimitReached", "The request has been throttled", { "Retry-After": data.retryAfter ?? "1" });
+          }
+          link.used = true;
+          const item = [...items.values()].find((i) => i.id === link.id);
+          if (!item) return graphError(404, "itemNotFound", "The resource could not be found.");
+          return { status: 200, text: item.content, headers: { "content-type": "application/octet-stream", "content-length": String(Buffer.byteLength(item.content, "utf8")) } };
+        },
+      },
+    ],
+  });
+  graph.routes.push({
+    method: "GET",
+    path: "/drives/{drive}/items/{item}/content",
+    documentedAt: DRIVE_ITEM,
+    respond(request, params) {
+      if (!tokens.has(request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "")) return graphError(401, "InvalidAuthenticationToken", "Access token has expired or is not yet valid.");
+      if (data.rateLimited) {
+        data.rateLimited--;
+        return graphError(429, "activityLimitReached", "The request has been throttled", { "Retry-After": data.retryAfter ?? "1" });
+      }
+      if (params.drive !== data.driveId) return graphError(404, "itemNotFound", "The resource could not be found.");
+      if (data.notGranted) return graphError(403, "accessDenied", "Either scp or roles claim need to be present in the token.");
+      if ([...request.url.searchParams.keys()].length) return graphError(400, "invalidRequest", "Invalid request");
+      const item = [...items.values()].find((i) => i.id === params.item);
+      if (!item) return graphError(404, "itemNotFound", "The resource could not be found.");
+      if (item.folder) return graphError(400, "invalidRequest", "The item is a folder.");
+      const code = createHash("sha256").update(`${item.id}:${links.size}`).digest("hex").slice(0, 24);
+      links.set(code, { id: item.id, used: false });
+      return { status: 302, headers: { Location: `${data.downloadHost ?? MICROSOFT_MOCK_DOWNLOAD}/download/${code}?tempauth=${code}` } };
+    },
+  });
+  checkDocMock(graph);
+
   const loginFetch = docMockFetch(login);
   const graphFetch = docMockFetch(graph);
+  const downloadFetch = docMockFetch(download);
   const calls: { method: string; url: string }[] = [];
   const fetch = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       // Routed by exact origin, so a look-alike host goes to the Graph mock and is refused there.
-      const toLogin = new URL(input instanceof Request ? input.url : String(input)).origin === LOGIN;
-      const response = await (toLogin ? loginFetch : graphFetch)(input, init);
-      calls.push(...(toLogin ? loginFetch.calls : graphFetch.calls).slice(-1));
+      const origin = new URL(input instanceof Request ? input.url : String(input)).origin;
+      const target = origin === LOGIN ? loginFetch : origin === MICROSOFT_MOCK_DOWNLOAD ? downloadFetch : graphFetch;
+      const response = await target(input, init);
+      calls.push(...target.calls.slice(-1));
       return response;
     },
     { calls },
@@ -286,6 +354,7 @@ export function microsoftOneDriveDocMock(data: MicrosoftOneDriveMockData): Micro
   return {
     login,
     graph,
+    download,
     fetch,
     put,
     move,
@@ -300,10 +369,10 @@ export function microsoftOneDriveDocMock(data: MicrosoftOneDriveMockData): Micro
 
 export default {
   integration: "microsoft_onedrive",
-  covers: "Microsoft's client credentials sign-in and Microsoft Graph's driveItem delta (v1.0)",
+  covers: "Microsoft's client credentials sign-in and Microsoft Graph's driveItem delta and content download (v1.0)",
   watchPages: [CLIENT_CREDENTIALS, DRIVE_ITEM, DELTA],
   docMocks: () => {
     const mock = microsoftOneDriveDocMock({ tenantId: "", clientId: "", clientSecret: "", driveId: "", roles: null, files: [] });
-    return [mock.login, mock.graph];
+    return [mock.login, mock.graph, mock.download];
   },
 } satisfies DocMockModule;

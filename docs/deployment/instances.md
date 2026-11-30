@@ -82,11 +82,12 @@ The instance checks all three when it starts and won't start with one it can't r
 
 ## File search exclusions
 
-[Business file search](../file-search.md) indexes the files the file connectors already bring in, inside the instance. `FILE_SEARCH_EXCLUDE` leaves some out, so they are never searchable. A bad entry stops the instance from starting, naming the entry's position.
+[Business file search](../file-search.md) indexes the files the file connectors already bring in, inside the instance. `FILE_SEARCH_EXCLUDE` leaves some out, so they are never searchable. A bad entry stops the instance from starting, naming the entry's position. `FILE_CONTENT_FETCH` also reads the text inside Dropbox and OneDrive text files and PDFs, and Notion pages, read-only and with the access those connectors already hold; the text stays in the instance's Postgres. It is off unless set, since it reads text the connectors never read before. Google Drive and Airtable stay names only: reading inside Drive files would need a broader scope the connector doesn't ask for. See [reading what is inside files](../file-search.md#reading-what-is-inside-files).
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `FILE_SEARCH_EXCLUDE` | none | Comma-separated sources (`dropbox`), a source's folder by name or reference (`google_workspace:HR`), or any source's folder (`*:Payroll`). Sources: `google_workspace`, `dropbox`, `microsoft_onedrive`, `notion`, `airtable` |
+| `FILE_CONTENT_FETCH` | `off` | `off`, `on` for every connector that can, or comma-separated `dropbox`, `microsoft_onedrive`, `notion`. Each needs its connector's settings; one without them is logged as skipped, naming what it lacks. Excluded files are never read |
 
 ## Bench limits
 

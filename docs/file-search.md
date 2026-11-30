@@ -2,23 +2,50 @@
 
 An instance can search the business's own files: the documents, spreadsheets, pages and tables its read-only file connectors already bring in. Ask `GET /v1/docs/search?q=consignment agreement&corpus=files`, or ask `/v1/ask` "Find the document about appraisal pricing", and it answers with the closest files, each with the system it lives in, its id, a link where one can be built, its folder and when it was last changed.
 
-File search runs inside the instance on what is already stored there. It calls no vendor, asks for no new scope, and writes nothing anywhere. It uses the same passages, embedder and Postgres tables as [documentation search](doc-search.md), as a second corpus: a documentation search never returns a business file, and a file search never returns a page of the docs.
+File search runs inside the instance. By default it works only on what the connectors already stored and calls no vendor. With `FILE_CONTENT_FETCH` on, it also reads the text inside the files of Dropbox, OneDrive and SharePoint, and Notion, with read-only requests and the access each connector already holds (see [reading what is inside files](#reading-what-is-inside-files)). It asks for no new scope and writes nothing anywhere. It uses the same passages, embedder and Postgres tables as [documentation search](doc-search.md), as a second corpus: a documentation search never returns a business file, and a file search never returns a page of the docs.
 
 ## What it searches
 
 Each file connector already keeps a record of every file it reads. File search indexes those records, one document per file, as each file was last seen. What a connector keeps is what can be found:
 
-| Connector | What is indexed | Link |
-| --- | --- | --- |
-| Google Drive and Sheets (`google_workspace`) | Each file's name, kind and folders. For the Sheets ranges listed in the connector's settings, every cell's text and numbers, one line per row | `https://drive.google.com/open?id=…` |
-| Dropbox (`dropbox`) | Each file's name, kind, extension and folders | None: the connector keeps a hash of each path, never the path |
-| OneDrive and SharePoint (`microsoft_onedrive`) | Each file's name, kind, extension and folders | None: the connector doesn't ask Graph for web addresses |
-| Notion (`notion`) | Each database's name and its properties' names | The database's `notion.so` page |
-| Airtable (`airtable`) | Each table's name, its base's name (shown as its folder) and its fields' names | `https://airtable.com/<base>/<table>` |
+| Connector | What is indexed | With `FILE_CONTENT_FETCH` on | Link |
+| --- | --- | --- | --- |
+| Google Drive and Sheets (`google_workspace`) | Each file's name, kind and folders. For the Sheets ranges listed in the connector's settings, every cell's text and numbers, one line per row | Nothing more: names only, see below | `https://drive.google.com/open?id=…` |
+| Dropbox (`dropbox`) | Each file's name, kind, extension and folders | The text of `.txt`, `.md`, `.csv` and `.pdf` files | None: the connector keeps a hash of each path, never the path |
+| OneDrive and SharePoint (`microsoft_onedrive`) | Each file's name, kind, extension and folders | The text of `.txt`, `.md`, `.csv` and `.pdf` files | None: the connector doesn't ask Graph for web addresses |
+| Notion (`notion`) | Each database's name and its properties' names | Each page's text blocks, a document of its own | The database's or page's `notion.so` page |
+| Airtable (`airtable`) | Each table's name, its base's name (shown as its folder) and its fields' names | Nothing more: names only, see below | `https://airtable.com/<base>/<table>` |
 
 Documents, spreadsheets, presentations and PDFs are indexed, with Notion databases and Airtable tables. Images, design files (CAD, 3D, layered artwork), folders and files of no known kind are left out: they are binaries or containers, with nothing to read but a name. A file whose name the connector was told to drop (`fileNames: "drop"`) and that has no Sheets text has nothing to be found by, so it is left out too. Boards from work trackers that aren't file connectors (monday.com, Asana, Trello) are not indexed.
 
-The text of a file is only indexed where its connector already reads it, which today is Google Sheets ranges. Reading what is inside a Word document, a PDF or a Notion page would need a new read-only content fetch from each vendor (Drive's `files.export`, Dropbox's `files/download`, Graph's `/content`, Notion's block children), each with its own scope review; none is added here. Notion page titles and text, and Airtable records' free text, are never read by their connectors, so they can't be searched.
+Without `FILE_CONTENT_FETCH`, the text of a file is only indexed where its connector already reads it, which is Google Sheets ranges. Notion page titles and Airtable records' free text are never read, so they can't be searched.
+
+## Reading what is inside files
+
+`FILE_CONTENT_FETCH` turns on reading the text inside files, for search only. It is `off` by default: it reads text the connectors never read before (a Notion page's body, a contract's terms), so the owner chooses it. `on` turns it on for every connector that can, or name them: `dropbox`, `microsoft_onedrive`, `notion`, comma-separated. Naming `google_workspace`, `airtable` or anything else stops the instance from starting, with the entry's position named, never its text.
+
+Each connector reads with the access it already holds, and only reads:
+
+| Connector | What is read | Request | Access it uses |
+| --- | --- | --- | --- |
+| Dropbox | Text (`.txt`), Markdown (`.md`), CSV (`.csv`) and PDF (`.pdf`) files | `POST https://content.dropboxapi.com/2/files/download` by the file's id (Dropbox's download is a POST, but it only reads), each checked against Dropbox's content hash | `files.content.read`, which the app is already approved with for file imports ([Dropbox](integrations/dropbox.md)) |
+| OneDrive and SharePoint | The same four formats | `GET /drives/{drive}/items/{item}/content`, then a GET of the pre-authenticated SharePoint address Graph redirects to, sent without the app's token. A redirect anywhere but an `https` `*.sharepoint.com` address is turned down | The `read` role the app already has on its one site ([OneDrive and SharePoint](integrations/microsoft_onedrive.md)) |
+| Notion | The text blocks of each page in the shared databases: paragraphs, headings, list items, to-dos, toggles, quotes, callouts, code, table rows, and the titles of child pages | `GET https://api.notion.com/v1/blocks/{page}/children`, and the children of blocks that have them, three levels down | The Read content capability the connection already has ([Notion](integrations/notion.md)) |
+
+The other two stay metadata-only, and no scope is added to change that:
+
+- **Google Drive and Sheets.** Drive is read with `drive.metadata.readonly`, which can't download or export a file. Exporting a Google Doc as text or a Sheet as CSV (`files.export`), or downloading any other file, needs `drive.readonly`, which reads every file the account can see; the connector doesn't ask for it, and asking for it would mean reconnecting with a broader restricted scope. The Sheets ranges the owner lists are already indexed through `spreadsheets.readonly`.
+- **Airtable.** It holds tables, not files. Its tables are indexed by their schema, and the connector never asks for text fields.
+
+Word documents, Excel workbooks, presentations and images are never read, whichever connector holds them: only plain text, Markdown, CSV and PDF are. PDFs are read with the same reader the statement imports use ([`pdfLines`](../packages/connectors/src/files/pdf.ts)), which runs no code from a file. A CSV is read row by row, cells joined with ` | `; one that doesn't parse is read as plain text. A Notion page's title is never read, so a page is found by its text and titled by its first line, in its database's name as its folder. A page is indexed only once its text is read.
+
+**What is read and when.** Each sync of the index works out which files can be read: kept in their system, not excluded, of one of the formats above, and with a version that says when their bytes change (Dropbox's content hash, OneDrive's QuickXorHash, or a Notion page's last edit time). A file read before at the same version isn't read again, even after a restart: the text read is kept in the instance's Postgres (`file_contents`, per organization under row-level security), with the version it was read at. So each sync reads only new and changed files, and only the passages whose text changed are embedded again.
+
+**Limits.** Per file: 10 MB (a file Dropbox or Graph reports larger isn't downloaded; a download that runs past it is stopped) and 50,000 characters of text, past which the text is cut and the file marked `truncated`; for Notion, 1,000 blocks or 50 requests a page. Per sync: 200 files and 100 MB; the rest are read on the next sync, keeping the text read before until then. A PDF of more than 300 pages isn't read.
+
+**Failures.** A read that fails is dead-lettered (reason `file content fetch failed`, with the file's reference, version and attempt, never its text) and tried again on the next sync, three times for one version; then it is left until the file changes. Until a newer read succeeds, a file keeps the last text read. A file over the size limit is indexed by its name, and isn't tried again until it changes. A vendor still rate-limiting after the client's own retries (429), or unavailable (503), isn't a failure: that connector's remaining files wait for the next sync.
+
+**Leaving it.** A file's text is deleted from `file_contents`, and its passages from the index, when the file is removed in its system, an exclusion covers it, or content is turned off for its connector. Exclusions apply before anything is read: an excluded file's text is never fetched. A file whose events raw data retention cleared keeps its text, as it keeps its passages.
 
 ## Keeping it current
 
@@ -40,7 +67,7 @@ The index syncs when the instance starts and after each sync round in which a fi
 | `microsoft_onedrive:onedrive:item:01ABC…` | Every file of that connector under the folder with that reference |
 | `*:Payroll` | Every file of any connector under a folder named `Payroll` |
 
-For Airtable, the folder is the base's name. Notion databases have no folder, so only a whole-source entry reaches them. A source must be one of `google_workspace`, `dropbox`, `microsoft_onedrive`, `notion` or `airtable`; a folder is 1 to 255 characters with no control characters. A bad entry stops the instance from starting, with the setting and the entry's position named, never its text. A change takes effect at the next sync: files it now covers are dropped from the index, and files it no longer covers come back.
+For Airtable, the folder is the base's name. Notion databases have no folder, so only a whole-source entry reaches them; a Notion page's folder is its database's name, so `notion:Repairs` leaves the pages of the Repairs database out. A source must be one of `google_workspace`, `dropbox`, `microsoft_onedrive`, `notion` or `airtable`; a folder is 1 to 255 characters with no control characters. A bad entry stops the instance from starting, with the setting and the entry's position named, never its text. A change takes effect at the next sync: files it now covers are dropped from the index, and files it no longer covers come back.
 
 ## Searching
 
@@ -73,7 +100,7 @@ For `?q=consignment agreement&corpus=files&limit=1`:
 }
 ```
 
-`content` is `metadata` when only the name, kind and folder are indexed, and `sheet_ranges` when Sheets cells are too. Each file appears once, by its closest passage, even when two files share a name. A `corpus` other than the three gets 400; `files` on an instance without file search, or `all` with neither search, gets 503.
+`content` is `metadata` when only the name, kind and folder are indexed, `sheet_ranges` when Sheets cells are too, and `file_text` when the text inside the file is. A passage found in a file's text has the heading `<file> > Contents`, followed by the file's own heading where it has one. Each file appears once, by its closest passage, even when two files share a name. A `corpus` other than the three gets 400; `files` on an instance without file search, or `all` with neither search, gets 503.
 
 `/v1/ask` answers a question that starts with a finding word ("find", "search for", "look up", "locate", "pull up", "show me", "open", "which", "do we have", "is there", and the like, after a greeting or "can you") and names a file ("file", "document", "doc", "spreadsheet", "sheet", "PDF", "presentation", "deck", "slides", "folder", "database", "table", "notes", "contract", "template", "form", "policy", "invoice"). It searches by the rest of the question, without the asking words, and lists up to five files closest first, each with its kind, system, folder, modified day, link and reference, leaving out any that score under half the closest. See [asking the instance](ask.md).
 
@@ -83,12 +110,15 @@ The index holds the business's own data, so it stays in the instance:
 
 - It is kept per organization, in the instance's Postgres, under the same row-level security as the rest of its data.
 - Searching it needs the instance key; the support key is turned away on every corpus.
-- `GET /v1/support/status` reports `fileSearch` as counts only: the embedder, whether a sync is running, how many exclusions are set, and the last sync's times, outcome and counts (events read and cleared, files indexed in all and by connector, saved, unchanged, dropped, held, removed, excluded, skipped, passages, embedded, reused). Never a file's name, id, folder or text. A failed sync reports a fixed sentence; the error itself is only in the instance's log.
+- File text is read only with `FILE_CONTENT_FETCH` on, kept only in the instance's Postgres, and answered only to the instance key's searches: never to the support key, and never in logs or dead letters.
+- `GET /v1/support/status` reports `fileSearch` as counts only: the embedder, whether a sync is running, how many exclusions are set, which connectors' content is read, and the last sync's times, outcome and counts (events read and cleared, files indexed in all and by connector, saved, unchanged, dropped, held, removed, excluded, skipped, passages, embedded, reused, and for content: files that can be read, read, unchanged, too large, failed, given up, deferred, dropped and bytes). Never a file's name, id, folder or text. A failed sync reports a fixed sentence; the error itself is only in the instance's log.
 - Nothing is redacted from what is indexed: a file's name is searchable exactly as its connector kept it. To keep files out of search, exclude them.
 
 ## Limits
 
 - The built-in embedder matches words, not meanings: "agreement" doesn't find "contract". It hashes words into 1,024 positions, so a short file name can now and then score a little against an unrelated word; `/v1/ask` drops files scoring under half the closest for that reason.
-- A sync reads at most 500,000 file events; past that it fails rather than index part of the files.
+- A sync reads at most 500,000 file events; past that it fails rather than index part of the files. With Notion content on, every work tracker's item events are read too (and all but Notion's passed over), so a large Airtable or monday.com history counts toward that.
 - Sheets text is cut at 20,000 characters per spreadsheet, and the file's details say `truncated`.
 - An Airtable table deleted in Airtable sends no event, so it stays indexed until its base is excluded.
+- Notion doesn't report a deleted page to a query, so a page deleted outright (not moved to the trash) keeps its text in search until its database is excluded or Notion content is turned off.
+- Scanned PDFs with no text layer have no text to read; they are indexed by name.

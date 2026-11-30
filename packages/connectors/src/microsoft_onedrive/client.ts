@@ -1,10 +1,13 @@
 /**
  * A small client for Microsoft Graph (v1.0): one drive's change feed, the
  * `driveItem: delta` of its root. It signs in as the app itself, with the
- * client credentials grant, and sends only two requests:
+ * client credentials grant, and sends only these requests:
  *
  * - `POST https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token`;
- * - `GET https://graph.microsoft.com/v1.0/drives/{drive}/root/delta`.
+ * - `GET https://graph.microsoft.com/v1.0/drives/{drive}/root/delta`;
+ * - for file search's content fetch only, `GET /drives/{drive}/items/{item}/content`,
+ *   and the GET of the pre-authenticated SharePoint download address Graph
+ *   redirects it to, sent without the app's token.
  *
  * The app is meant to have `Sites.Selected` (or `Lists.SelectedOperations.Selected`)
  * with the `read` role granted on the one site or library to read, so it can
@@ -86,6 +89,66 @@ export interface MicrosoftDeltaPage {
 export interface MicrosoftClient {
   /** One page of the drive's root delta: from the start when `token` is null. */
   delta(driveId: string, token: string | null): Promise<MicrosoftDeltaPage>;
+  /** A file's bytes, for file search's content fetch: at most `maxBytes`, or a MicrosoftTooLargeError. */
+  content(driveId: string, itemId: string, maxBytes: number): Promise<Uint8Array>;
+}
+
+/** A file over the size asked for; nothing past the limit is read. */
+export class MicrosoftTooLargeError extends MicrosoftApiError {
+  constructor(readonly limit: number) {
+    super(`the file is larger than ${limit} bytes, so it isn't read`, 200);
+    this.name = "MicrosoftTooLargeError";
+  }
+}
+
+/** Item ids as delta gives them. */
+export const MICROSOFT_ITEM_ID = /^[A-Za-z0-9!_-]{1,200}$/;
+
+/**
+ * Whether a download address Graph redirected to may be fetched: https on
+ * SharePoint (where OneDrive for Business and SharePoint libraries live), on
+ * the default port, with no user name or password in it.
+ */
+export function microsoftDownloadUrl(location: string | null): URL | undefined {
+  if (location === null || location.length > 8192) return undefined;
+  let url: URL;
+  try {
+    url = new URL(location);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" || url.port !== "" || url.username || url.password) return undefined;
+  return url.hostname.endsWith(".sharepoint.com") && url.hostname.length > ".sharepoint.com".length ? url : undefined;
+}
+
+/** A response's body, read up to `max` bytes; a longer one throws MicrosoftTooLargeError without reading the rest. */
+export async function readCapped(response: Response, max: number): Promise<Uint8Array> {
+  const length = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(length) && length > max) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new MicrosoftTooLargeError(max);
+  }
+  if (!response.body) return new Uint8Array(0);
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new MicrosoftTooLargeError(max);
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -177,10 +240,15 @@ export function microsoftClient(options: MicrosoftClientOptions): MicrosoftClien
     return token.value;
   }
 
-  async function get(url: URL, what: string): Promise<Record<string, unknown>> {
+  /** One signed-in GET to Graph, with one fresh sign-in on a 401 and 429s and 503s waited out. Answers 200, or 302 when `redirect` is set. */
+  async function send(url: URL, what: string, redirect: boolean): Promise<Response> {
     let refreshed = false;
     for (let attempt = 0; ; attempt++) {
-      const response = await fetch(url, { method: "GET", headers: { Authorization: `Bearer ${await signIn()}`, Accept: "application/json" } });
+      const response = await fetch(url, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${await signIn()}`, Accept: redirect ? "*/*" : "application/json" },
+        ...(redirect ? { redirect: "manual" as const } : {}),
+      });
       if (response.status === 401 && !refreshed) {
         refreshed = true;
         token = null;
@@ -192,19 +260,22 @@ export function microsoftClient(options: MicrosoftClientOptions): MicrosoftClien
         await sleep(1000 * (wait !== undefined ? Math.min(Math.max(wait, 1), MAX_RETRY_AFTER_S) : 2 ** attempt));
         continue;
       }
+      if (response.status === 200 || (redirect && response.status === 302)) return response;
       const reply: unknown = await response.json().catch(() => undefined);
       const raw = isObject(reply) && isObject(reply.error) ? reply.error.code : undefined;
       const code = typeof raw === "string" && /^[A-Za-z]{1,80}$/.test(raw) ? raw : undefined;
-      if (response.status === 200) {
-        if (!isObject(reply)) throw new MicrosoftApiError(`Microsoft Graph answered ${what} with a body that isn't a JSON object`, 200);
-        return reply;
-      }
       if (response.status === 410) throw new MicrosoftResyncError(code);
       if (response.status === 401) throw new MicrosoftApiError("Microsoft Graph turned down the app's token twice", 401, code);
       if (response.status === 403) throw new MicrosoftApiError(`the app isn't allowed to read ${what}: grant it the read role on the site or library`, 403, code);
       if (response.status === 404) throw new MicrosoftApiError(`Microsoft Graph couldn't find ${what}: check MICROSOFT_ONEDRIVE_DRIVE_ID`, 404, code);
       throw new MicrosoftApiError(`Microsoft Graph answered HTTP ${response.status} for ${what}`, response.status, code);
     }
+  }
+
+  async function get(url: URL, what: string): Promise<Record<string, unknown>> {
+    const reply: unknown = await (await send(url, what, false)).json().catch(() => undefined);
+    if (!isObject(reply)) throw new MicrosoftApiError(`Microsoft Graph answered ${what} with a body that isn't a JSON object`, 200);
+    return reply;
   }
 
   return {
@@ -223,6 +294,28 @@ export function microsoftClient(options: MicrosoftClientOptions): MicrosoftClien
       const delta = deltaLink === undefined ? null : microsoftDeltaToken(deltaLink, driveId);
       if (next === undefined || delta === undefined) throw new MicrosoftApiError("Microsoft Graph sent a paging link that isn't this drive's delta", 200);
       return { items: (reply.value as unknown[]).filter(isObject), next, delta };
+    },
+    async content(driveId, itemId, maxBytes) {
+      if (!MICROSOFT_DRIVE_ID.test(driveId)) throw new MicrosoftConfigError("MICROSOFT_ONEDRIVE_DRIVE_ID is not a drive id");
+      if (!MICROSOFT_ITEM_ID.test(itemId)) throw new MicrosoftApiError("the item id isn't in the expected shape", 0);
+      const first = await send(new URL(`${MICROSOFT_GRAPH}/drives/${driveId}/items/${itemId}/content`), "the file", true);
+      if (first.status === 200) return readCapped(first, maxBytes);
+      // Graph answers 302 with a short-lived, pre-authenticated address. It is fetched only on SharePoint, and never with the app's token.
+      const target = microsoftDownloadUrl(first.headers.get("location"));
+      if (!target) throw new MicrosoftApiError("Microsoft Graph sent the file's download to an address that isn't SharePoint", 302);
+      for (let attempt = 0; ; attempt++) {
+        const response = await fetch(target, { method: "GET", headers: { Accept: "*/*" }, redirect: "error" });
+        if ((response.status === 429 || response.status === 503) && attempt < retries) {
+          const wait = retryAfter(response.headers.get("retry-after"));
+          await sleep(1000 * (wait !== undefined ? Math.min(Math.max(wait, 1), MAX_RETRY_AFTER_S) : 2 ** attempt));
+          continue;
+        }
+        if (response.status !== 200) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new MicrosoftApiError(`SharePoint answered HTTP ${response.status} for the file's download`, response.status);
+        }
+        return readCapped(response, maxBytes);
+      }
     },
   };
 }

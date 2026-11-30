@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { DocumentIndex, integrationStatuses } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresMemoryStore, PostgresWorkStore } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresWorkStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
@@ -11,6 +11,7 @@ import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
 import { instanceBenchSettings, instanceProductionSettings, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
+import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
 import { StaticDocumentationSource } from "./documentation.js";
 import { createRetentionRunner } from "./retention.js";
@@ -89,12 +90,17 @@ const docSearch = createDocSearch({
 
 // Business file search: what the file connectors (Google Drive and Sheets, Dropbox, OneDrive and SharePoint, Notion,
 // Airtable) have already brought in, indexed as a second corpus in the same tables, less FILE_SEARCH_EXCLUDE. Synced at
-// startup and after each sync round that ran a file connector; reads no vendor itself. See docs/file-search.md.
+// startup and after each sync round that ran a file connector. With FILE_CONTENT_FETCH on for Dropbox, OneDrive or
+// Notion, it also reads the text inside their text files, PDFs and pages, read-only and with the access each connector
+// already holds; the text stays in this instance's Postgres. Off by default. See docs/file-search.md.
+const fileContent = instanceFileContentFetchers(config.FILE_CONTENT_FETCH, process.env);
+for (const { source, reason } of fileContent.skipped) console.log(`file content for ${source} skipped: ${reason}`);
 const fileSearch = createFileSearch({
   index: new DocumentIndex({ store: new PostgresDocChunkStore(pool, "files"), organizationId: config.ORGANIZATION_ID, distinct: "document" }),
   memory,
   organizationId: config.ORGANIZATION_ID,
   exclusions: config.FILE_SEARCH_EXCLUDE,
+  content: { sources: config.FILE_CONTENT_FETCH, fetchers: fileContent.fetchers, store: new PostgresFileContentStore(pool) },
 });
 const syncFiles = () =>
   fileSearch.sync().then(

@@ -815,6 +815,7 @@ describe("the Notion connector", () => {
     const late = { object: "page", id: PAGE.memo2, last_edited_time: "2026-10-02T00:00:00.000Z", properties: {} };
     const early = { object: "page", id: PAGE.memo1, last_edited_time: "2026-10-01T00:00:00.000Z", properties: {} };
     const client = {
+      blockChildren: async () => ({ data: [], next: null }),
       dataSources: async () => ({ data: [], next: null }),
       dataSource: async () => source,
       pages: async (_id: string, _p: readonly string[], _from: string, cursor?: string | null) => (cursor ? { data: [], next: null, complete: true } : { data: [late, early], next: "cursor-2", complete: true }),
@@ -827,6 +828,7 @@ describe("the Notion connector", () => {
   it("keeps at most 1,000 data sources, so the checkpoint stays bounded", async () => {
     const many = Array.from({ length: 1001 }, (_, i) => ({ object: "data_source", id: uid("e", i.toString().padStart(4, "f")) }));
     const client = {
+      blockChildren: async () => ({ data: [], next: null }),
       dataSources: async () => ({ data: many, next: null }),
       dataSource: async (id: string) => ({ object: "data_source", id, properties: {} }),
       pages: async () => {

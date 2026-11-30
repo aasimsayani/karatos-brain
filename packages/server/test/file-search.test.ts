@@ -113,7 +113,7 @@ describe("createFileSearch", () => {
     const memory = new InMemoryStore();
     await business(memory);
     const search = fileSearch(memory, { exclude: "google_workspace:payroll" });
-    expect(search.status()).toEqual({ embedder: "local-hash-v1", syncing: false, exclusions: 1, lastSync: null });
+    expect(search.status()).toEqual({ embedder: "local-hash-v1", syncing: false, exclusions: 1, content: [], lastSync: null });
     const pending = search.sync();
     expect(search.status().syncing).toBe(true);
     const counts = await pending;
@@ -132,6 +132,7 @@ describe("createFileSearch", () => {
       passages: 5,
       embedded: 5,
       reused: 0,
+      content: null,
     });
     expect(search.status()).toMatchObject({ syncing: false, lastSync: { outcome: "succeeded", counts, error: null, startedAt: "2026-11-28T12:00:01.000Z", finishedAt: "2026-11-28T12:00:02.000Z" } });
     const [deal] = await search.search("consignment agreement");

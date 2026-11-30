@@ -19,6 +19,7 @@ Kept for as long as the instance runs:
 | Audit trails | `audit_log`, `write_audit` | Who changed what |
 | Every event row, minus its raw payload once cleared | `events` | See below |
 | Every retention run | `retention_runs` | So the owner can see the purge ran and what it cleared |
+| Business file search's passages, and the text read from files where `FILE_CONTENT_FETCH` is on | `doc_chunks`, `documentation_registry`, `file_contents` | What file search finds. Kept while the file is indexed, and deleted when it is removed in its system, excluded, or its connector's content is turned off. See [file search](../file-search.md#reading-what-is-inside-files) |
 
 ## What is cleared
 

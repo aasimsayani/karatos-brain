@@ -1,9 +1,11 @@
 /**
  * A small client for Notion's API: the data sources (database tables) a
  * connection can see, each one's properties, and its pages. It sends only
- * three requests, to Notion's fixed address, with bodies it builds itself:
- * a search for data sources, a data source's schema, and a query of its
- * pages. Search and query are POSTs in Notion's API, but both only read.
+ * four requests, to Notion's fixed address, with bodies it builds itself:
+ * a search for data sources, a data source's schema, a query of its pages,
+ * and, for file search's content fetch only, a page's blocks (`GET
+ * /blocks/{id}/children`). Search and query are POSTs in Notion's API, but
+ * both only read; the rest are GETs.
  *
  * Every query names the properties it wants with filter_properties, by id.
  * Notion returns every property when none are named, so a query naming none
@@ -87,6 +89,8 @@ export interface NotionClient {
   dataSource(id: string): Promise<Record<string, unknown>>;
   /** One page of a data source's pages edited at or after `from`, oldest edit first, with only the named properties. */
   pages(id: string, properties: readonly string[], from: string, cursor?: string | null): Promise<NotionQueryPage>;
+  /** One page of a block's children (a page is a block), for file search's content fetch. */
+  blockChildren(id: string, cursor?: string | null): Promise<NotionPage>;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -178,6 +182,11 @@ export function notionClient(options: NotionClientOptions): NotionClient {
       });
       const status = isObject(reply.request_status) ? reply.request_status.type : undefined;
       return { data, next: page.next, complete: status !== "incomplete" };
+    },
+    async blockChildren(block, cursor) {
+      checkCursor(cursor, "a page's blocks");
+      const query: [string, string][] = [["page_size", String(NOTION_PAGE_SIZE)], ...(cursor ? [["start_cursor", cursor] as [string, string]] : [])];
+      return list(await send("GET", `/blocks/${id(block, "block")}/children`, query, undefined, "a page's blocks"), "a page's blocks");
     },
   };
 }

@@ -40,6 +40,10 @@ const LOGIN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token
 const DELTA_URL = `https://graph.microsoft.com/v1.0/drives/${DRIVE}/root/delta`;
 const STATE = "c".repeat(32);
 const noSleep = async () => {};
+/** The connector never reads content; file search does, through its own fetcher. */
+const noContent = async (): Promise<Uint8Array> => {
+  throw new Error("the connector must not read file content");
+};
 
 const FILES: MicrosoftOneDriveMockFile[] = [
   { path: "Statements" },
@@ -715,7 +719,7 @@ describe("the OneDrive connector", () => {
     expect(cursorOf(relisted)).toMatchObject({ pass: "incremental", phase: "changes", done: true, since: SINCE });
 
     let resyncs = 0;
-    const always: MicrosoftClient = {
+    const always: MicrosoftClient = { content: noContent,
       delta: async (_drive, token) => {
         if (token === null) return { items: [], next: "n1", delta: null };
         resyncs++;
@@ -729,7 +733,7 @@ describe("the OneDrive connector", () => {
     const since = "2022-01-01T00:00:00.000Z";
     const seen: (string | null)[] = [];
     let once = true;
-    const flaky: MicrosoftClient = {
+    const flaky: MicrosoftClient = { content: noContent,
       delta: async (_d, token) => {
         seen.push(token);
         if (token !== null && once) {
@@ -745,7 +749,7 @@ describe("the OneDrive connector", () => {
     expect(cursorOf(kept)).toEqual({ pass: "incremental", drive: DRIVE, phase: "changes", token: "d2", done: true, since });
     // Any other error goes straight to runSync.
     let calls = 0;
-    const failing: MicrosoftClient = { delta: async () => (calls++, Promise.reject(new MicrosoftApiError("busy", 503))) };
+    const failing: MicrosoftClient = { content: noContent, delta: async () => (calls++, Promise.reject(new MicrosoftApiError("busy", 503))) };
     const broken = microsoftOneDriveConnector({ tenantId: TENANT, clientId: CLIENT, clientSecret: SECRET, driveId: DRIVE, client: failing, now: () => NOW });
     await expect(batches(broken.incrementalSync({ organizationId: TEST_ORG, cursor: null }))).rejects.toThrow("busy");
     expect(calls).toBe(1);
@@ -753,7 +757,7 @@ describe("the OneDrive connector", () => {
 
   it("stops a delta that never ends", async () => {
     let n = 0;
-    const endless: MicrosoftClient = { delta: async () => ({ items: [], next: `n${++n}`, delta: null }) };
+    const endless: MicrosoftClient = { content: noContent, delta: async () => ({ items: [], next: `n${++n}`, delta: null }) };
     const c = microsoftOneDriveConnector({ tenantId: TENANT, clientId: CLIENT, clientSecret: SECRET, driveId: DRIVE, client: endless, now: () => NOW });
     await expect(batches(c.historicalImport({ organizationId: TEST_ORG, cursor: null }))).rejects.toThrow("OneDrive's delta kept paging past the most one sync reads");
     expect(n).toBe(100_000);
@@ -765,7 +769,7 @@ describe("the OneDrive connector", () => {
       { items: [gone], next: "p2", delta: null },
       { items: [gone], next: null, delta: "d3" },
     ];
-    const fake: MicrosoftClient = { delta: async (_d, token) => pages[token === null ? 0 : 1]! };
+    const fake: MicrosoftClient = { content: noContent, delta: async (_d, token) => pages[token === null ? 0 : 1]! };
     const c = microsoftOneDriveConnector({ tenantId: TENANT, clientId: CLIENT, clientSecret: SECRET, driveId: DRIVE, client: fake, now: () => NOW });
     const out = await batches(c.historicalImport({ organizationId: TEST_ORG, cursor: null }));
     const keys = out.flatMap((b) => b.events).map((e) => e.idempotencyKey);
