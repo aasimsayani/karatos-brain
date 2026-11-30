@@ -17,6 +17,10 @@ export * from "./department.js";
 export * from "./brief.js";
 export * from "./ask.js";
 export * from "./verify.js";
+export * from "./views.js";
+export * from "./view-eval.js";
+export * from "./view-parse.js";
+export * from "./view-compose.js";
 export {
   DEFAULT_PAYOUT_SCHEDULE_DAYS,
   money,
