@@ -230,7 +230,7 @@ describe("OneDrive and SharePoint content", () => {
     const [first] = await candidates(mock);
     const fetcher = microsoftOneDriveContentFetcher({ ...APP, driveId: DRIVE, fetch: mock.fetch, sleep: noSleep });
     await expect(fetcher.fetch(first!, LIMITS)).rejects.toThrow("isn't SharePoint");
-    expect(mock.fetch.calls.some((c) => c.url.startsWith("https://downloads.example.test"))).toBe(false);
+    expect(mock.fetch.calls.some((c) => new URL(c.url).hostname === "downloads.example.test")).toBe(false);
   });
 
   it("answers 403 as the connector does before the read role is granted", async () => {
