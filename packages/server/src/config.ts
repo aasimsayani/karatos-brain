@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DEFAULT_CLAUDE_TOKEN_CAP, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileSearchExclusions } from "@karatos/core";
+import { DEFAULT_CLAUDE_TOKEN_CAP, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileContentSetting, parseFileSearchExclusions } from "@karatos/core";
 import { BENCH_METAL_LOSS_SHARE, parseDailyHours, parseLaborRates, parseStageLimits, type BenchSettings, type ProductionSettings } from "@karatos/manufacturing";
 import { DEFAULT_BRIEF_TIME_ZONE, DEFAULT_STORE_HOURS, isTimeZone, parseClosedDates, parseStoreHours, REPLY_BUSINESS_HOURS, type StoreHours } from "@karatos/retail";
 import { INSTANCE_DEPARTMENTS } from "./brain.js";
@@ -141,6 +141,11 @@ export const InstanceConfigSchema = z
    * ("google_workspace:HR"), or any source's folder ("*:Payroll"). Empty leaves nothing out. See docs/file-search.md.
    */
   FILE_SEARCH_EXCLUDE: z.string().default("").transform(readWith(parseFileSearchExclusions)),
+  /**
+   * Whose files' text file search reads, inside the instance: off (the default), on for every connector that can,
+   * or comma-separated dropbox, microsoft_onedrive and notion. Google Drive and Airtable stay names only. See docs/file-search.md.
+   */
+  FILE_CONTENT_FETCH: z.string().default("off").transform(readWith(parseFileContentSetting)),
   /** Optional https address the daily brief is posted to. Off when unset. A secret: such addresses carry tokens. */
   BRIEF_WEBHOOK_URL: z.url({ protocol: /^https$/ }).optional(),
   })

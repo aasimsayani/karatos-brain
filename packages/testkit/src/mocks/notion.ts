@@ -2,8 +2,8 @@ import { checkDocMock, type DocMock, type DocMockModule, type DocMockResponse } 
 
 /**
  * Notion's API (version 2026-03-11) endpoints for searching data sources,
- * reading one data source's schema and querying its pages, built from the
- * API reference. Data is synthetic. Like Notion, the mock returns every
+ * reading one data source's schema, querying its pages and listing a
+ * block's children (a page's blocks), built from the API reference. Data is synthetic. Like Notion, the mock returns every
  * property of a page when the query names none, and only the named ones
  * when it does, so a test can show the connector never asks for a title or
  * text property.
@@ -44,6 +44,8 @@ export interface NotionMockData {
   dataSources: NotionMockSource[];
   /** Pages by data source id. */
   pages: Record<string, NotionMockPage[]>;
+  /** Blocks by their parent's id (a page's or a block's), each `{ id, type, has_children, [type]: … }`. */
+  blocks?: Record<string, Record<string, unknown>[]>;
   /** The token the mock accepts. Any bearer token is accepted when absent. */
   token?: string;
   /** Rows per page the mock caps at, to exercise paging. Defaults to 100. */
@@ -120,6 +122,8 @@ export function notionDocMock(data: NotionMockData): DocMock {
       "A query that reaches the result limit ends with has_more false and request_status incomplete",
       "A data source that isn't shared answers 404 object_not_found",
       "A 429 carries Retry-After as whole seconds",
+      "A page's id is a block id: GET /blocks/{page id}/children lists its top-level blocks, 100 a page at most, and a block with has_children true is listed again by its own id",
+      "Each text block holds its text as rich_text items with plain_text; a table_row holds cells of rich_text; a child_page holds its title",
     ],
     routes: [
       {
@@ -188,13 +192,31 @@ export function notionDocMock(data: NotionMockData): DocMock {
           return paged(shown, body, { request_status: incomplete ? { type: "incomplete", incomplete_reason: "query_result_limit_reached" } : { type: "complete" } });
         },
       },
+      {
+        method: "GET",
+        path: "/blocks/{block_id}/children",
+        documentedAt: DOCS,
+        respond(request, params) {
+          const no = denied(request);
+          if (no) return no;
+          const query = request.url.searchParams;
+          if ([...query.keys()].some((k) => k !== "page_size" && k !== "start_cursor")) return error(400, "validation_error", "query failed validation.");
+          const children = data.blocks?.[params.block_id ?? ""];
+          if (!children) return error(404, "object_not_found", `Could not find block with ID: ${params.block_id}. Make sure the relevant pages and databases are shared with your integration.`);
+          const size = query.get("page_size");
+          const body: Record<string, unknown> = { ...(size !== null ? { page_size: Number(size) } : {}), ...(query.has("start_cursor") ? { start_cursor: query.get("start_cursor") } : {}) };
+          const rows = children.map((b) => ({ object: "block", parent: { type: "block_id", block_id: params.block_id }, created_time: "2026-11-01T10:00:00.000Z", last_edited_time: "2026-11-01T10:00:00.000Z", in_trash: false, has_children: false, ...b }));
+          const reply = paged(rows, body);
+          return reply.status === 200 ? { ...reply, body: { ...(reply.body as Record<string, unknown>), type: "block", block: {} } } : reply;
+        },
+      },
     ],
   });
 }
 
 export default {
   integration: "notion",
-  covers: "Notion's search, retrieve data source and query data source endpoints (API version 2026-03-11)",
-  watchPages: [`${DOCS}/intro`, `${DOCS}/post-search`, `${DOCS}/retrieve-a-data-source`, `${DOCS}/query-a-data-source`],
+  covers: "Notion's search, retrieve data source, query data source and block children endpoints (API version 2026-03-11)",
+  watchPages: [`${DOCS}/intro`, `${DOCS}/post-search`, `${DOCS}/retrieve-a-data-source`, `${DOCS}/query-a-data-source`, DOCS],
   docMocks: () => [notionDocMock({ dataSources: [], pages: {} })],
 } satisfies DocMockModule;

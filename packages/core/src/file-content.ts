@@ -1,0 +1,225 @@
+import { sha256Hex } from "./vendor-docs.js";
+
+/**
+ * The text inside the business's files, for file search: which connectors
+ * can read it with the access they already hold, which files are read, the
+ * limits on each read, and where the text is kept between syncs. Nothing
+ * here talks to a vendor; the fetchers that do live with each connector
+ * (packages/connectors/src/files/content.ts) and are only ever reads.
+ *
+ * Content is read only where the connector's existing access already
+ * allows it, and only for text formats:
+ * - Dropbox (`dropbox`): plain text, Markdown, CSV and PDF files, with
+ *   `POST /2/files/download` and the `files.content.read` scope the app is
+ *   already approved with for file imports.
+ * - OneDrive and SharePoint (`microsoft_onedrive`): the same formats, with
+ *   Graph's `GET /drives/{drive}/items/{item}/content` and the read role the
+ *   app already holds on its one site.
+ * - Notion (`notion`): the text blocks of the pages in the shared
+ *   databases, with `GET /blocks/{id}/children` and the Read content
+ *   capability the connection already has.
+ *
+ * Google Drive and Airtable stay metadata-only; see FILE_CONTENT_METADATA_ONLY.
+ */
+
+/** The connectors whose files' text can be read with the access they already hold. */
+export const FILE_CONTENT_SOURCES = ["dropbox", "microsoft_onedrive", "notion"] as const;
+export type FileContentSource = (typeof FILE_CONTENT_SOURCES)[number];
+
+/** Why the other file connectors are never asked for a file's text. */
+export const FILE_CONTENT_METADATA_ONLY = {
+  google_workspace:
+    "Drive is read with drive.metadata.readonly, which can't download or export a file; exporting Docs and Sheets needs drive.readonly, which the connector never asks for. The Sheets ranges the owner lists are already indexed.",
+  airtable: "Airtable holds tables, not files: its tables are indexed by their schema, and the connector never asks for text fields.",
+} as const;
+
+/** How a file's bytes are turned into text. Notion pages come as blocks. */
+export type FileContentFormat = "text" | "markdown" | "csv" | "pdf" | "notion_blocks";
+
+/** The file extensions whose text is read, and how. Everything else is indexed by its name only. */
+export const FILE_CONTENT_EXTENSIONS: Readonly<Record<string, FileContentFormat>> = { txt: "text", md: "markdown", csv: "csv", pdf: "pdf" };
+
+/** The largest file downloaded, in bytes. A larger one is indexed by its name only. */
+export const FILE_CONTENT_MAX_BYTES = 10 * 1024 * 1024;
+/** The most text kept from one file, in characters; past it the text is cut and the file marked truncated. */
+export const FILE_CONTENT_MAX_CHARS = 50_000;
+/** The most files read in one sync; the rest wait for the next. */
+export const FILE_CONTENT_SYNC_MAX_FILES = 200;
+/** The most bytes downloaded in one sync; the rest wait for the next. */
+export const FILE_CONTENT_SYNC_MAX_BYTES = 100 * 1024 * 1024;
+/** Times one version of a file is tried before it is left until it changes. */
+export const FILE_CONTENT_MAX_ATTEMPTS = 3;
+
+/** The limits a sync reads content under. Tests lower them. */
+export interface FileContentLimits {
+  maxFileBytes: number;
+  maxChars: number;
+  maxFilesPerSync: number;
+  maxBytesPerSync: number;
+  maxAttempts: number;
+}
+
+export const FILE_CONTENT_LIMITS: FileContentLimits = {
+  maxFileBytes: FILE_CONTENT_MAX_BYTES,
+  maxChars: FILE_CONTENT_MAX_CHARS,
+  maxFilesPerSync: FILE_CONTENT_SYNC_MAX_FILES,
+  maxBytesPerSync: FILE_CONTENT_SYNC_MAX_BYTES,
+  maxAttempts: FILE_CONTENT_MAX_ATTEMPTS,
+};
+
+export const isFileContentSource = (value: unknown): value is FileContentSource => typeof value === "string" && (FILE_CONTENT_SOURCES as readonly string[]).includes(value);
+
+/**
+ * Reads FILE_CONTENT_FETCH: `off` (the default), `on` for every connector
+ * that can read content, or comma-separated connectors from
+ * FILE_CONTENT_SOURCES. A connector that stays metadata-only, or anything
+ * else, is turned down with its position named, never its text.
+ */
+export function parseFileContentSetting(raw: string): FileContentSource[] {
+  const value = raw.trim().toLowerCase();
+  if (value === "" || value === "off") return [];
+  if (value === "on") return [...FILE_CONTENT_SOURCES];
+  const out: FileContentSource[] = [];
+  value.split(",").forEach((part, i) => {
+    const entry = part.trim();
+    if (!entry) return;
+    if (Object.hasOwn(FILE_CONTENT_METADATA_ONLY, entry)) throw new RangeError(`entry ${i + 1} names a connector whose files are indexed by their names only; content can be read from ${FILE_CONTENT_SOURCES.join(", ")}`);
+    if (!isFileContentSource(entry)) throw new RangeError(`entry ${i + 1} must be on, off or one of ${FILE_CONTENT_SOURCES.join(", ")}`);
+    if (!out.includes(entry)) out.push(entry);
+  });
+  return out;
+}
+
+/** A file whose text could be read: what to ask its connector for, and what says it changed. */
+export interface FileContentCandidate {
+  /** The files index's id for it. */
+  documentId: string;
+  source: FileContentSource;
+  /** The connector's reference, such as dropbox:file:… or notion:page:…. */
+  ref: string;
+  format: FileContentFormat;
+  /** What changes when the content does: the vendor's content hash, else its revision or edit time. */
+  version: string;
+  /** Its size as its connector reported it, when it did. */
+  sizeBytes?: number;
+}
+
+/** A file's text as read, or why it couldn't be. */
+export interface StoredFileContent {
+  documentId: string;
+  source: FileContentSource;
+  /** The candidate's version the text was read at. */
+  version: string;
+  /** ok: read; failed: the read failed (tried `attempts` times); too_large: over the per-file limit. */
+  status: "ok" | "failed" | "too_large";
+  /** The last text read: this version's when ok, an earlier version's (or empty) after a failed read, empty when too large. */
+  text: string;
+  truncated: boolean;
+  attempts: number;
+  /** Bytes downloaded for it. */
+  bytes: number;
+  fetchedAt: string;
+}
+
+/** Where file text is kept between syncs, per organization: Postgres in an instance, memory in tests. */
+export interface FileContentStore {
+  list(organizationId: string): Promise<StoredFileContent[]>;
+  save(organizationId: string, content: StoredFileContent): Promise<void>;
+  remove(organizationId: string, documentIds: readonly string[]): Promise<void>;
+}
+
+const copy = (c: StoredFileContent): StoredFileContent => ({ ...c });
+
+export class InMemoryFileContentStore implements FileContentStore {
+  private readonly orgs = new Map<string, Map<string, StoredFileContent>>();
+
+  async list(organizationId: string): Promise<StoredFileContent[]> {
+    return [...(this.orgs.get(organizationId)?.values() ?? [])].map(copy).sort((a, b) => a.documentId.localeCompare(b.documentId));
+  }
+
+  async save(organizationId: string, content: StoredFileContent): Promise<void> {
+    let org = this.orgs.get(organizationId);
+    if (!org) this.orgs.set(organizationId, (org = new Map()));
+    org.set(content.documentId, copy(content));
+  }
+
+  async remove(organizationId: string, documentIds: readonly string[]): Promise<void> {
+    const org = this.orgs.get(organizationId);
+    for (const id of documentIds) org?.delete(id);
+  }
+}
+
+/** A file's text, read: what a fetcher gives back. */
+export interface FetchedFileContent {
+  text: string;
+  truncated: boolean;
+  /** Bytes downloaded for it. */
+  bytes: number;
+}
+
+/** Reads one connector's files' text. Only ever reads. */
+export interface FileContentFetcher {
+  readonly source: FileContentSource;
+  fetch(candidate: FileContentCandidate, limits: Pick<FileContentLimits, "maxFileBytes" | "maxChars">): Promise<FetchedFileContent>;
+}
+
+/** A file over the per-file limit: left at its name until it changes. */
+export class FileContentTooLargeError extends Error {
+  constructor(limit: number) {
+    super(`the file is larger than ${limit} bytes, so its text isn't read`);
+    this.name = "FileContentTooLargeError";
+  }
+}
+
+/**
+ * Whether a fetch error means "not now" (the vendor kept rate-limiting or was
+ * unavailable), so the rest of that connector's files wait for the next sync
+ * without counting as a failed attempt.
+ */
+export function isFileContentBusy(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null | undefined)?.status;
+  return status === 429 || status === 503;
+}
+
+/**
+ * Text as one line of the files index: runs of whitespace become one space,
+ * and anything that would read as a Markdown heading, code fence or quote
+ * is taken off its start, so a file can't cut passages in the wrong place.
+ */
+export function contentLine(text: string): string {
+  return text.replace(/\s+/g, " ").trim().replace(/^[#`~>]+/, "").trim();
+}
+
+/**
+ * A file's text as lines for the files index. A Markdown or Notion heading
+ * becomes a third-level heading under the file's own, so passages follow
+ * the file's sections; every other line is flattened by contentLine. Blank
+ * lines are kept, once, as paragraph breaks.
+ */
+export function contentLines(text: string, format: FileContentFormat): string[] {
+  const out: string[] = [];
+  for (const raw of text.split("\n")) {
+    const heading = format === "markdown" || format === "notion_blocks" ? headingText(raw) : undefined;
+    const line = heading !== undefined ? (heading ? `### ${heading}` : "") : contentLine(raw);
+    if (line) out.push(line);
+    else if (out.length && out[out.length - 1] !== "") out.push("");
+  }
+  while (out.length && out[out.length - 1] === "") out.pop();
+  return out;
+}
+
+/** The text of a Markdown heading line (1 to 6 #s, then a space), or undefined when the line isn't one. */
+function headingText(line: string): string | undefined {
+  const start = line.length - line.trimStart().length;
+  if (start > 3) return undefined;
+  let hashes = 0;
+  while (line[start + hashes] === "#") hashes++;
+  if (hashes < 1 || hashes > 6) return undefined;
+  const rest = line.slice(start + hashes);
+  if (rest !== "" && rest[0] !== " " && rest[0] !== "\t") return undefined;
+  return contentLine(rest);
+}
+
+/** A key for one failed read, so it is dead-lettered once per attempt. */
+export const fileContentFailureId = (organizationId: string, documentId: string, version: string, attempt: number) =>
+  `file_content_${sha256Hex(`${organizationId}\u0000${documentId}\u0000${version}\u0000${attempt}`).slice(0, 32)}`;

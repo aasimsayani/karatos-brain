@@ -1,20 +1,32 @@
 import {
+  fileContentFailureId,
+  FileContentTooLargeError,
   fileDocuments,
   fileHit,
+  FILE_CONTENT_EVENT_TYPES,
+  FILE_CONTENT_LIMITS,
   FILE_SEARCH_EVENT_TYPES,
   FILE_SEARCH_SOURCES,
+  isFileContentBusy,
   keepIndexedFile,
   type DocumentIndex,
+  type FileContentFetcher,
+  type FileContentLimits,
+  type FileContentSource,
+  type FileContentStore,
+  type FileCorpus,
   type FileExclusion,
   type FileSearchHit,
+  type FileText,
   type MemoryStore,
   type StoredEvent,
 } from "@karatos/core";
 
 /**
  * Business file search in a running instance: reading the file connectors'
- * stored events, keeping the files index current, and what support status
- * reports about it (counts only). See docs/file-search.md.
+ * stored events, reading the text inside the files where the owner turned
+ * content on (FILE_CONTENT_FETCH), keeping the files index current, and
+ * what support status reports about it (counts only). See docs/file-search.md.
  */
 
 /** Events read from memory in one request. */
@@ -29,7 +41,13 @@ const START_OF_TIME = "1970-01-01T00:00:00.000Z";
  * by when each happened; events that share a time are told apart by id, and
  * a page that is all one time is read again larger, so none is skipped.
  */
-export async function readFileEvents(memory: MemoryStore, organizationId: string, pageSize: number = FILE_EVENTS_PAGE, max: number = FILE_EVENTS_MAX): Promise<StoredEvent[]> {
+export async function readFileEvents(
+  memory: MemoryStore,
+  organizationId: string,
+  pageSize: number = FILE_EVENTS_PAGE,
+  max: number = FILE_EVENTS_MAX,
+  types: readonly string[] = FILE_SEARCH_EVENT_TYPES,
+): Promise<StoredEvent[]> {
   const out: StoredEvent[] = [];
   const time = (e: StoredEvent) => new Date(e.occurredAt).getTime();
   let from = START_OF_TIME;
@@ -37,7 +55,7 @@ export async function readFileEvents(memory: MemoryStore, organizationId: string
   let taken = new Set<string>();
   let size = pageSize;
   for (;;) {
-    const page = await memory.eventsBetween(organizationId, FILE_SEARCH_EVENT_TYPES, from, END_OF_TIME, size);
+    const page = await memory.eventsBetween(organizationId, types, from, END_OF_TIME, size);
     const fresh = page.filter((e) => !taken.has(e.id));
     out.push(...fresh);
     if (out.length > max) throw new Error(`more than ${max} file events; file search can't index them all`);
@@ -80,6 +98,30 @@ export interface FileSearchSyncCounts {
   passages: number;
   embedded: number;
   reused: number;
+  /** What the content fetch did, or null when it isn't set up. */
+  content: FileContentSyncCounts | null;
+}
+
+/** Counts from one sync's content fetch. Never names, ids or text. */
+export interface FileContentSyncCounts {
+  /** Files whose text could be read from a connector with content on. */
+  files: number;
+  /** Read in this sync. */
+  fetched: number;
+  /** Unchanged since they were read, so not read again. */
+  unchanged: number;
+  /** Over the per-file limit, so indexed by name only. */
+  tooLarge: number;
+  /** Reads that failed, each dead-lettered. */
+  failed: number;
+  /** Left as they were after failing every try, until they change. */
+  givenUp: number;
+  /** Left for the next sync: the sync's limits were reached, or the vendor kept rate-limiting. */
+  deferred: number;
+  /** Stored text dropped: the file left the index, or content was turned off for its connector. */
+  dropped: number;
+  /** Bytes downloaded. */
+  bytes: number;
 }
 
 /** What support status shows about file search: times and counts, never a file's name, id, text or folder. */
@@ -88,6 +130,8 @@ export interface FileSearchStatus {
   syncing: boolean;
   /** How many FILE_SEARCH_EXCLUDE rules are set. */
   exclusions: number;
+  /** The connectors whose files' text is read (FILE_CONTENT_FETCH), when they have their settings. */
+  content: FileContentSource[];
   lastSync: {
     outcome: "succeeded" | "failed";
     startedAt: string;
@@ -114,22 +158,147 @@ export interface FileSearchOptions {
   memory: MemoryStore;
   organizationId: string;
   exclusions?: readonly FileExclusion[];
+  /**
+   * Reading the text inside files. Absent, only what the events say is
+   * indexed. With no sources (FILE_CONTENT_FETCH=off), any text read
+   * before is dropped from the store and the index.
+   */
+  content?: {
+    /** The connectors content is on for. */
+    sources: readonly FileContentSource[];
+    /** One per connector that has its settings; a source without one reads nothing. */
+    fetchers: readonly FileContentFetcher[];
+    store: FileContentStore;
+    limits?: Partial<FileContentLimits>;
+  };
   now?: () => Date;
   /** Replaced in tests. */
-  readEvents?: (memory: MemoryStore, organizationId: string) => Promise<StoredEvent[]>;
+  readEvents?: (memory: MemoryStore, organizationId: string, types: readonly string[]) => Promise<StoredEvent[]>;
 }
+
+/** An error as one short line for a dead letter: its name and message, never a stack. */
+const describe = (error: unknown) => {
+  const text = error instanceof Error ? `${error.name}: ${error.message}` : "unknown error";
+  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+};
 
 export function createFileSearch(options: FileSearchOptions): FileSearch {
   const now = options.now ?? (() => new Date());
   const exclusions = options.exclusions ?? [];
-  const read = options.readEvents ?? readFileEvents;
+  const read = options.readEvents ?? ((memory, organizationId, types) => readFileEvents(memory, organizationId, FILE_EVENTS_PAGE, FILE_EVENTS_MAX, types));
+  const content = options.content;
+  const contentSources = content ? content.sources.filter((s) => content.fetchers.some((f) => f.source === s)) : [];
   let running: Promise<FileSearchSyncCounts> | null = null;
   let last: FileSearchStatus["lastSync"] = null;
+
+  /**
+   * Reads the text of the files that changed since it was last read, within
+   * the sync's limits, and gives back every file's text to index. A file
+   * keeps the last text read until a newer read succeeds. A failed read is
+   * dead-lettered and tried again next sync, up to the attempt limit for
+   * that version; a rate-limited connector's remaining files wait for the
+   * next sync.
+   */
+  const readContents = async (corpus: FileCorpus): Promise<{ texts: Map<string, FileText>; counts: FileContentSyncCounts }> => {
+    const { store, fetchers } = content!;
+    const org = options.organizationId;
+    const limits: FileContentLimits = { ...FILE_CONTENT_LIMITS, ...content!.limits };
+    const on = new Set<string>(contentSources);
+    const fetcherOf = new Map(fetchers.map((f) => [f.source, f]));
+    const stored = new Map((await store.list(org)).map((c) => [c.documentId, c]));
+    const counts: FileContentSyncCounts = { files: 0, fetched: 0, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 0 };
+    const texts = new Map<string, FileText>();
+    const wanted = new Set<string>();
+    const busy = new Set<string>();
+    let reads = 0;
+    for (const candidate of corpus.candidates) {
+      const fetcher = fetcherOf.get(candidate.source);
+      if (!on.has(candidate.source) || !fetcher) continue;
+      const id = candidate.documentId;
+      wanted.add(id);
+      counts.files++;
+      const before = stored.get(id);
+      const same = before?.version === candidate.version;
+      const keepLast = () => {
+        if (before?.text) texts.set(id, { text: before.text, truncated: before.truncated, format: candidate.format });
+      };
+      if (same && before.status === "ok") {
+        counts.unchanged++;
+        keepLast();
+        continue;
+      }
+      if (same && (before.status === "too_large" || before.attempts >= limits.maxAttempts)) {
+        counts.givenUp++;
+        keepLast();
+        continue;
+      }
+      if (busy.has(candidate.source) || reads >= limits.maxFilesPerSync || counts.bytes >= limits.maxBytesPerSync) {
+        counts.deferred++;
+        keepLast();
+        continue;
+      }
+      const at = now().toISOString();
+      const base = { documentId: id, source: candidate.source, version: candidate.version, fetchedAt: at };
+      const tooLarge = async () => {
+        counts.tooLarge++;
+        await store.save(org, { ...base, status: "too_large", text: "", truncated: false, attempts: 0, bytes: 0 });
+      };
+      if ((candidate.sizeBytes ?? 0) > limits.maxFileBytes) {
+        await tooLarge();
+        continue;
+      }
+      reads++;
+      try {
+        const got = await fetcher.fetch(candidate, limits);
+        counts.fetched++;
+        counts.bytes += got.bytes;
+        await store.save(org, { ...base, status: "ok", text: got.text, truncated: got.truncated, attempts: 0, bytes: got.bytes });
+        if (got.text) texts.set(id, { text: got.text, truncated: got.truncated, format: candidate.format });
+      } catch (error) {
+        if (error instanceof FileContentTooLargeError) {
+          await tooLarge();
+          continue;
+        }
+        if (isFileContentBusy(error)) {
+          busy.add(candidate.source);
+          counts.deferred++;
+          keepLast();
+          continue;
+        }
+        const attempts = (same ? before.attempts : 0) + 1;
+        counts.failed++;
+        keepLast();
+        await store.save(org, { ...base, status: "failed", text: before?.text ?? "", truncated: before?.truncated ?? false, attempts, bytes: 0 });
+        await options.memory.appendDeadLetter({
+          id: fileContentFailureId(org, id, candidate.version, attempts),
+          organizationId: org,
+          source: candidate.source,
+          reason: "file content fetch failed",
+          issues: [{ path: "content", message: describe(error) }],
+          raw: { documentId: id, fileId: candidate.ref, version: candidate.version, format: candidate.format, attempt: attempts },
+          receivedAt: at,
+        });
+      }
+    }
+    // Text for a file no longer read: its connector's content is off, or the events say it was removed, excluded or isn't text any more.
+    // A file the events no longer speak of (retention cleared them) keeps its text, as the index keeps its passages.
+    const drop = [...stored.values()].filter((c) => !wanted.has(c.documentId) && (!on.has(c.source) || corpus.seen.has(c.documentId))).map((c) => c.documentId);
+    if (drop.length) await store.remove(org, drop);
+    counts.dropped = drop.length;
+    return { texts, counts };
+  };
 
   const run = async (): Promise<FileSearchSyncCounts> => {
     const startedAt = now().toISOString();
     try {
-      const corpus = fileDocuments(await read(options.memory, options.organizationId), exclusions);
+      const events = await read(options.memory, options.organizationId, contentSources.includes("notion") ? FILE_CONTENT_EVENT_TYPES : FILE_SEARCH_EVENT_TYPES);
+      let corpus = fileDocuments(events, exclusions);
+      let contentCounts: FileContentSyncCounts | null = null;
+      if (content) {
+        const read = await readContents(corpus);
+        contentCounts = read.counts;
+        if (read.texts.size) corpus = fileDocuments(events, exclusions, read.texts);
+      }
       let held = 0;
       const result = await options.index.sync(corpus.documents, {
         keep: (doc) => {
@@ -154,6 +323,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
         passages: result.chunks,
         embedded: result.embedded,
         reused: result.reused,
+        content: contentCounts,
       };
       last = { outcome: "succeeded", startedAt, finishedAt: now().toISOString(), counts, error: null };
       return counts;
@@ -176,7 +346,8 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
       embedder: options.index.embedder.id,
       syncing: running !== null,
       exclusions: exclusions.length,
-      lastSync: last ? { ...last, counts: last.counts ? { ...last.counts, bySystem: { ...last.counts.bySystem } } : null } : null,
+      content: [...contentSources],
+      lastSync: last ? { ...last, counts: last.counts ? { ...last.counts, bySystem: { ...last.counts.bySystem }, content: last.counts.content ? { ...last.counts.content } : null } : null } : null,
     }),
   };
 }

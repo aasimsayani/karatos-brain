@@ -1,0 +1,220 @@
+import { describe, expect, it } from "vitest";
+import {
+  contentLine,
+  contentLines,
+  fileContentFailureId,
+  FILE_CONTENT_LIMITS,
+  FILE_CONTENT_MAX_CHARS,
+  FILE_CONTENT_METADATA_ONLY,
+  FILE_CONTENT_SOURCES,
+  fileDocuments,
+  fileLink,
+  InMemoryFileContentStore,
+  isFileContentBusy,
+  parseFileContentSetting,
+  sha256Json,
+  type FileText,
+  type StoredEvent,
+  type StoredFileContent,
+} from "../src/index.js";
+
+const ORG = "example-jewelers";
+const T1 = "2026-11-20T10:00:00.000Z";
+const T2 = "2026-11-21T10:00:00.000Z";
+const PAGE = "aaaaaaaa-0000-4000-8000-000000000001";
+
+let n = 0;
+function event(source: string, type: string, payload: Record<string, unknown>, at = T1): StoredEvent {
+  n++;
+  return { id: `evt_${String(n).padStart(4, "0")}`, organizationId: ORG, source, type, occurredAt: at, receivedAt: at, idempotencyKey: `${source}:${n}`, payload, sourceRef: { system: source, recordId: `r${n}` }, payloadSha256: sha256Json(payload), payloadClearedAt: null };
+}
+const file = (source: string, id: string, name: string | undefined, kind: string, extra: Record<string, unknown> = {}, at = T1) =>
+  event(source, "document.file_updated", { fileId: id, ...(name ? { name } : {}), kind, modifiedAt: at, ...extra }, at);
+const board = (state = "active", at = T1) => event("notion", "work.board_updated", { boardId: "notion:data_source:repairs", name: "Repair procedures", state, columns: [] }, at);
+const page = (state = "active", at = T1, id = PAGE) => event("notion", "work.item_updated", { itemId: `notion:page:${id}`, boardId: "notion:data_source:repairs", state, updatedAt: at }, at);
+const text = (value: string, format: FileText["format"] = "text", truncated = false): FileText => ({ text: value, format, truncated });
+
+describe("parseFileContentSetting", () => {
+  it("is off when empty or off, every content connector when on, or the ones named", () => {
+    expect(parseFileContentSetting("")).toEqual([]);
+    expect(parseFileContentSetting(" OFF ")).toEqual([]);
+    expect(parseFileContentSetting("on")).toEqual([...FILE_CONTENT_SOURCES]);
+    expect(parseFileContentSetting("notion, dropbox,,notion")).toEqual(["notion", "dropbox"]);
+    expect(parseFileContentSetting("Microsoft_OneDrive")).toEqual(["microsoft_onedrive"]);
+  });
+
+  it("turns down a metadata-only connector or anything else, by position and never by text", () => {
+    expect(() => parseFileContentSetting("dropbox, google_workspace")).toThrow("entry 2 names a connector whose files are indexed by their names only");
+    expect(() => parseFileContentSetting("airtable")).toThrow("entry 1 names a connector");
+    expect(() => parseFileContentSetting("dropbox, s3cr3t-value")).toThrow(/^entry 2 must be on, off or one of dropbox, microsoft_onedrive, notion$/);
+    expect(() => parseFileContentSetting("on, dropbox")).toThrow("entry 1 must be");
+    expect(Object.keys(FILE_CONTENT_METADATA_ONLY).sort()).toEqual(["airtable", "google_workspace"]);
+  });
+});
+
+describe("contentLines", () => {
+  it("flattens lines, keeps one blank line between paragraphs, and takes heading and fence marks off", () => {
+    expect(contentLine("  ```js  run\t here ")).toBe("js run here");
+    expect(contentLine("> # quoted")).toBe("# quoted");
+    expect(contentLines("one\n\n\n  two  \n# not a heading here\n~~~\n", "text")).toEqual(["one", "", "two", "not a heading here"]);
+    expect(contentLines("\n\nx\n\n", "csv")).toEqual(["x"]);
+  });
+
+  it("turns Markdown and Notion headings into third-level headings under the file's own", () => {
+    expect(contentLines("# Care\nSteam clean\n###### Deep\n####### Seven\n#NoSpace\n   ## Indented\n    # Code\n#\n## \tTabbed\n##\tTab only", "markdown")).toEqual(["### Care", "Steam clean", "### Deep", "Seven", "NoSpace", "### Indented", "Code", "", "### Tabbed", "### Tab only"]);
+    expect(contentLines("# Sizing", "notion_blocks")).toEqual(["### Sizing"]);
+    expect(contentLines("# Sizing", "pdf")).toEqual(["Sizing"]);
+  });
+});
+
+describe("fileDocuments with content", () => {
+  const dropbox = (name: string, ext: string, extra: Record<string, unknown> = {}) =>
+    file("dropbox", `dropbox:file:${name}`, `${name}.${ext}`, ext === "pdf" ? "pdf" : ext === "csv" ? "spreadsheet" : "document", { extension: ext, ...extra });
+
+  it("names the text files and PDFs of content connectors as candidates, with what says they changed", () => {
+    const events = [
+      dropbox("returns", "md", { contentHash: "a".repeat(64), sizeBytes: 120 }),
+      dropbox("prices", "CSV", { revision: "0157a00000001" }),
+      dropbox("deal", "pdf"),
+      dropbox("hidden", "txt", { downloadable: false }),
+      dropbox("letter", "docx"),
+      file("dropbox", "dropbox:file:noext", "README", "document"),
+      file("microsoft_onedrive", "onedrive:item:01A", "Guide.txt", "document", { extension: "txt", quickXorHash: "q".repeat(27) + "=" }),
+      file("microsoft_onedrive", "onedrive:item:01P", "Bundle.md", "document", { extension: "md", package: true }),
+      file("google_workspace", "gdrive:file:doc", "Policy.txt", "document", { extension: "txt" }),
+      file("dropbox", "dropbox:file:pic", "ring.jpg", "image", { extension: "jpg" }),
+    ];
+    const { candidates } = fileDocuments(events);
+    expect(candidates).toEqual([
+      { documentId: "files/dropbox/dropbox:file:deal", source: "dropbox", ref: "dropbox:file:deal", format: "pdf", version: `time:${T1}` },
+      { documentId: "files/dropbox/dropbox:file:prices", source: "dropbox", ref: "dropbox:file:prices", format: "csv", version: "rev:0157a00000001" },
+      { documentId: "files/dropbox/dropbox:file:returns", source: "dropbox", ref: "dropbox:file:returns", format: "markdown", version: `hash:${"a".repeat(64)}`, sizeBytes: 120 },
+      { documentId: "files/microsoft_onedrive/onedrive:item:01A", source: "microsoft_onedrive", ref: "onedrive:item:01A", format: "text", version: `hash:${"q".repeat(27)}=` },
+    ]);
+  });
+
+  it("indexes the text read under the file's name, so it can be found by what is inside", () => {
+    const events = [file("dropbox", "dropbox:folder:c", "Contracts", "folder", { pathId: "p:c" }), dropbox("deal", "pdf", { parentPathId: "p:c" })];
+    const contents = new Map([["files/dropbox/dropbox:file:deal", text("Consignment terms\n\nNinety days, then returned", "pdf")]]);
+    const { documents } = fileDocuments(events, [], contents);
+    expect(documents).toHaveLength(1);
+    expect(documents[0]!.text).toBe("# deal.pdf\n\nPDF in Dropbox, in Contracts. Extension pdf.\n\n## Contents\n\nConsignment terms\n\nNinety days, then returned");
+    expect(documents[0]!.details).toMatchObject({ content: "file_text" });
+    expect(documents[0]!.details!.truncated).toBeUndefined();
+    // Without its text it is a name again, with a new version.
+    const bare = fileDocuments(events).documents[0]!;
+    expect(bare.details!.content).toBe("metadata");
+    expect(bare.version).not.toBe(documents[0]!.version);
+    // Empty text is no text.
+    expect(fileDocuments(events, [], new Map([["files/dropbox/dropbox:file:deal", text("  \n")]])).documents[0]!.details!.content).toBe("metadata");
+  });
+
+  it("indexes a file whose name was withheld by its text, and marks text cut short as truncated", () => {
+    const nameless = file("dropbox", "dropbox:file:n", undefined, "document", { extension: "txt" });
+    expect(fileDocuments([nameless]).counts.skipped).toBe(1);
+    const { documents, counts } = fileDocuments([nameless], [], new Map([["files/dropbox/dropbox:file:n", text("Insurance rider", "text", true)]]));
+    expect(counts.skipped).toBe(0);
+    expect(documents[0]).toMatchObject({ title: "Untitled document", details: { truncated: "true", content: "file_text" } });
+    const long = Array.from({ length: 3000 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n");
+    const cut = fileDocuments([nameless], [], new Map([["files/dropbox/dropbox:file:n", text(long)]])).documents[0]!;
+    expect(cut.details!.truncated).toBe("true");
+    expect(cut.text.length).toBeLessThan(FILE_CONTENT_MAX_CHARS + 200);
+    expect(cut.text.length).toBeGreaterThan(FILE_CONTENT_MAX_CHARS - 100);
+  });
+
+  it("ignores text handed in for a file whose text isn't read", () => {
+    const docx = dropbox("letter", "docx");
+    const { documents } = fileDocuments([docx], [], new Map([["files/dropbox/dropbox:file:letter", text("should not appear")]]));
+    expect(documents[0]!.text).not.toContain("should not appear");
+  });
+
+  it("indexes a Notion page only by its text, titled by its first line, in its database, with a link", () => {
+    const pageId = `files/notion/notion:page:${PAGE}`;
+    const before = fileDocuments([board(), page()]);
+    expect(before.documents.map((d) => d.id)).toEqual(["files/notion/notion:data_source:repairs"]);
+    expect(before.candidates).toEqual([{ documentId: pageId, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: `time:${T1}` }]);
+    expect(before.seen.has(pageId)).toBe(true);
+    expect(before.counts.skipped).toBe(0);
+    const { documents } = fileDocuments([board(), page()], [], new Map([[pageId, text("# Re-tipping prongs\nCheck each prong.", "notion_blocks")]]));
+    const indexed = documents.find((d) => d.id === pageId)!;
+    expect(indexed).toMatchObject({
+      title: "Re-tipping prongs",
+      text: "# Re-tipping prongs\n\nPage in Notion, in Repair procedures.\n\n## Contents\n\n### Re-tipping prongs\nCheck each prong.",
+      details: { kind: "page", folder: "Repair procedures", link: `https://www.notion.so/${PAGE.replace(/-/g, "")}`, content: "file_text", modifiedAt: T1 },
+    });
+    expect(fileLink("notion", "notion:page:not-a-uuid")).toBeUndefined();
+    const long = fileDocuments([page()], [], new Map([[pageId, text("x".repeat(200), "notion_blocks")]])).documents[0]!;
+    expect(long.title).toBe("x".repeat(80));
+    expect(long.details!.folder).toBeUndefined();
+    expect(fileDocuments([page()], [], new Map([[pageId, text("", "notion_blocks")]])).documents).toEqual([]);
+  });
+
+  it("drops a page moved to the trash, or whose database was, and leaves out a database's pages its exclusion names", () => {
+    expect(fileDocuments([board(), page(), page("deleted", T2)])).toMatchObject({ candidates: [], counts: { removed: 1 } });
+    expect(fileDocuments([board(), page(), board("deleted", T2)])).toMatchObject({ candidates: [], counts: { removed: 2 } });
+    expect(fileDocuments([board(), page()], [{ source: "notion", folder: "repair procedures" }])).toMatchObject({ candidates: [], counts: { excluded: 1 } });
+    expect(fileDocuments([board(), page()], [{ source: "notion", folder: null }])).toMatchObject({ candidates: [], counts: { excluded: 2 } });
+  });
+
+  it("passes over other work trackers' items, and pages with no edit time", () => {
+    const other = event("airtable", "work.item_updated", { itemId: "airtable:record:rec1", boardId: "airtable:table:tbl1", state: "active" });
+    const odd = event("notion", "work.item_updated", { itemId: "notion:task:1", boardId: "notion:data_source:repairs" });
+    const timeless = event("notion", "work.item_updated", { itemId: `notion:page:${PAGE}`, boardId: "notion:data_source:repairs", state: "active" });
+    const result = fileDocuments([other, odd, timeless]);
+    expect(result.counts.events).toBe(2);
+    expect(result.candidates).toEqual([]);
+    expect(result.seen.has(`files/notion/notion:page:${PAGE}`)).toBe(true);
+    expect(result.seen.has("files/notion/notion:task:1")).toBe(false);
+  });
+
+  it("leaves excluded files out of the candidates, so their text is never read", () => {
+    const events = [file("dropbox", "dropbox:folder:hr", "HR", "folder", { pathId: "p:hr" }), dropbox("pay", "csv", { parentPathId: "p:hr" }), dropbox("deal", "pdf")];
+    expect(fileDocuments(events, [{ source: "*", folder: "hr" }]).candidates.map((c) => c.ref)).toEqual(["dropbox:file:deal"]);
+    expect(fileDocuments(events, [{ source: "dropbox", folder: null }]).candidates).toEqual([]);
+  });
+});
+
+describe("InMemoryFileContentStore", () => {
+  const row = (documentId: string, extra: Partial<StoredFileContent> = {}): StoredFileContent => ({ documentId, source: "dropbox", version: "hash:1", status: "ok", text: "t", truncated: false, attempts: 0, bytes: 1, fetchedAt: T1, ...extra });
+
+  it("keeps each organization's text apart, replaces by document, and removes what it is told to", async () => {
+    const store = new InMemoryFileContentStore();
+    await store.save(ORG, row("b"));
+    await store.save(ORG, row("a"));
+    await store.save("other-jewelers", row("a", { text: "theirs" }));
+    await store.save(ORG, row("a", { version: "hash:2" }));
+    expect((await store.list(ORG)).map((r) => [r.documentId, r.version])).toEqual([["a", "hash:2"], ["b", "hash:1"]]);
+    await store.remove(ORG, ["a", "missing"]);
+    await store.remove("nobody", ["a"]);
+    expect((await store.list(ORG)).map((r) => r.documentId)).toEqual(["b"]);
+    expect((await store.list("other-jewelers"))[0]!.text).toBe("theirs");
+    expect(await store.list("nobody")).toEqual([]);
+    // What it keeps and what it gives back are copies.
+    const kept = row("c");
+    await store.save(ORG, kept);
+    kept.text = "changed";
+    expect((await store.list(ORG)).find((r) => r.documentId === "c")!.text).toBe("t");
+    (await store.list(ORG))[0]!.text = "changed";
+    expect((await store.list(ORG))[0]!.text).toBe("t");
+  });
+});
+
+describe("helpers", () => {
+  it("reads content under the documented limits", () => {
+    expect(FILE_CONTENT_LIMITS).toEqual({ maxFileBytes: 10 * 1024 * 1024, maxChars: 50_000, maxFilesPerSync: 200, maxBytesPerSync: 100 * 1024 * 1024, maxAttempts: 3 });
+  });
+
+  it("knows a busy vendor by 429 and 503", () => {
+    expect(isFileContentBusy({ status: 429 })).toBe(true);
+    expect(isFileContentBusy({ status: 503 })).toBe(true);
+    expect(isFileContentBusy({ status: 500 })).toBe(false);
+    expect(isFileContentBusy(null)).toBe(false);
+    expect(isFileContentBusy("429")).toBe(false);
+  });
+
+  it("gives each failed attempt its own dead-letter id", () => {
+    const a = fileContentFailureId(ORG, "d", "v", 1);
+    expect(a).toMatch(/^file_content_[0-9a-f]{32}$/);
+    expect(new Set([a, fileContentFailureId(ORG, "d", "v", 2), fileContentFailureId(ORG, "d", "w", 1), fileContentFailureId(ORG, "e", "v", 1), fileContentFailureId("other", "d", "v", 1)]).size).toBe(5);
+  });
+});
