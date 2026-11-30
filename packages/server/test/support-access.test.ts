@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryStore, InMemoryWorkStore, type IntegrationStatus, type Reasoner } from "@karatos/core";
+import { BrainPipeline, InMemoryDashboardStore, InMemoryStore, InMemoryWorkStore, type IntegrationStatus, type Reasoner } from "@karatos/core";
 import { storeHours } from "@karatos/retail";
 import {
   brainRoutes,
@@ -99,7 +99,9 @@ async function start(overrides: Partial<BrainAppOptions> = {}, syncStatus: SyncS
   const memory = new InMemoryStore();
   // Sessions and tasks are set up, so a route the support key reached would have something to change.
   const work = new InMemoryWorkStore();
-  server = createServer(createBrainApp(appOptions(memory, { work: { store: work }, ...overrides }, syncStatus, omit)));
+  // Dashboards too, so a dashboards route the support key reached could save or change one.
+  const dashboards = new InMemoryDashboardStore();
+  server = createServer(createBrainApp(appOptions(memory, { work: { store: work }, dashboards: { store: dashboards, departments: ["sales"] }, ...overrides }, syncStatus, omit)));
   await new Promise<void>((resolve) => server!.listen(0, resolve));
   const base = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
   const call = (path: string, init: RequestInit & { auth?: string | false } = {}) => {
@@ -107,7 +109,7 @@ async function start(overrides: Partial<BrainAppOptions> = {}, syncStatus: SyncS
     if (init.auth !== false) headers.authorization = `Bearer ${init.auth ?? INSTANCE_KEY}`;
     return fetch(base + path, { ...init, headers });
   };
-  return { memory, work, call, base };
+  return { memory, work, dashboards, call, base };
 }
 
 /** A concrete path for a route's pattern: each captured segment becomes "abc". */
@@ -163,7 +165,7 @@ describe("support access: which routes the support key reaches", () => {
   });
 
   it("is turned down with 403 on every other route in the table, before the route does anything", async () => {
-    const { call, memory, work } = await start();
+    const { call, memory, work, dashboards } = await start();
     const others = table().filter((r) => r.access !== "support");
     for (const route of others) {
       const res = await call(route.path, { method: route.method, auth: SUPPORT_KEY, ...(route.method === "POST" ? { body: JSON.stringify(validEvent) } : {}) });
@@ -179,6 +181,21 @@ describe("support access: which routes the support key reaches", () => {
     // No session or task was made, claimed or changed, and nothing reached their audit trail.
     expect(others.some((r) => r.name === "POST /v1/sessions") && others.some((r) => r.name === "POST /v1/tasks/claim")).toBe(true);
     expect([work.sessions.size, work.tasks.size, work.audit.length]).toEqual([0, 0, 0]);
+    // Every dashboards route is the instance key's alone, and none saved, changed or deleted a dashboard.
+    const dashboardRoutes = table().filter((r) => r.path.startsWith("/v1/dashboards") || r.path.startsWith("/v1/views"));
+    expect(dashboardRoutes.map((r) => r.name).sort()).toEqual([
+      "DELETE /v1/dashboards/abc",
+      "GET /v1/dashboards",
+      "GET /v1/dashboards/abc",
+      "GET /v1/views/catalog",
+      "PATCH /v1/dashboards/abc",
+      "POST /v1/dashboards",
+      "POST /v1/dashboards/abc/refresh",
+      "POST /v1/views",
+      "POST /v1/views/evaluate",
+    ]);
+    expect(dashboardRoutes.every((r) => r.access === "instance")).toBe(true);
+    expect(dashboards.dashboards.size).toBe(0);
   });
 
   it("turns the support key down without waiting for the request body", async () => {

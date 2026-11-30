@@ -294,7 +294,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 <!-- progress:start -->
 <!-- Generated from docs/milestones.json and the integration catalog by npm run progress:write. Edit those, not this block. -->
 
-**Roadmap:** 27 of 82 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
+**Roadmap:** 29 of 82 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
 
 **Integrations:** 103 of the 253 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
 
@@ -306,7 +306,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 | Client instances | Each business gets its own isolated instance, in accounts it owns. | █████████░ 86% | Dec 2026 |
 | Website and demo | Jewelers can see what KaratOS does for their business before they talk to us. | ██████░░░░ 60% | Nov 2026 |
 | AI reasoning | Claude explains each recommendation in plain language and learns from the owner's decisions. | ██████████ 100% | Done |
-| Self-serve AI dashboards | Owners ask a question and get a dashboard, without a developer. | ███░░░░░░░ 33% | Mar 2027 |
+| Self-serve AI dashboards | Owners ask a question and get a dashboard, without a developer. | ██████████ 100% | Done |
 | Self-hosted and managed plans | Run it in your own accounts on Core, or let us host it on Managed. | ███████░░░ 67% | Mar 2027 |
 | Integrations, next wave | Jewelry POS, CRM, messaging, marketing and diamond feeds join the catalog. | ░░░░░░░░░░ 0% (19 of 19 built, 0 checked live) | Dec 2026 |
 | Marketplaces, ads and office tools | Sales channels, ad spend and the files and tasks a team already keeps, in one place. | ░░░░░░░░░░ 0% (17 of 17 built, 0 checked live) | Dec 2026 |
@@ -399,6 +399,8 @@ On the Core plan, the database, the container and every credential sit in accoun
 | `POST /v1/verify` | Check what has synced against each source system's own totals for a period: sale counts and gross for Shopify and Square, charges for Stripe, refunds for all three, new profiles for Klaviyo, with the ids of any record on one side only. See [verifying synced numbers](docs/verify-sync.md) |
 | `POST /v1/sessions`, `GET /v1/sessions/:id` | Reasoning sessions: the notes, linked recommendations and evidence, and tasks around one question, kept across restarts. See [sessions and tasks](docs/sessions-and-tasks.md) |
 | `POST /v1/tasks`, `POST /v1/tasks/claim`, `POST /v1/tasks/:id/run` | Agent tasks: an outside agent queues, claims under a lease that runs out, and runs or reports one of the instance's read-only operations, never a vendor write. See [sessions and tasks](docs/sessions-and-tasks.md) |
+| `POST /v1/views`, `POST /v1/views/evaluate`, `GET /v1/views/catalog` | Self-serve views: describe one in plain words, such as "gross sales by channel this month" or "open repairs by status", or send a view spec, and get its figures from synced data, checked first against what the organization's data can answer. Claude builds a view only when the words don't match and the reasoner is on, and only as a checked spec. See [dashboards](docs/dashboards.md) |
+| `POST /v1/dashboards`, `GET`, `PATCH`, `DELETE /v1/dashboards/:id` | Saved dashboards of views, kept across restarts and worked out again after every sync round that brings new events, with when they were last refreshed and each view's own error. See [dashboards](docs/dashboards.md) |
 | `GET /v1/entities/:kind/:id` | One canonical entity |
 | `GET /v1/signals` | The latest signals, filtered by kind, such as each bank balance or open invoice |
 | `GET /v1/integrations` | Each catalog integration and whether this instance has its settings, by name only |

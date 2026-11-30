@@ -14,6 +14,7 @@ import { readDailyBrief, yesterdayIn } from "./brief.js";
 import { reasonNow, type ReasonPass } from "./reasoning.js";
 import { VerifyBusyError, type Verifier } from "./verify.js";
 import { workRoutes, type BrainWorkOptions } from "./tasks.js";
+import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -58,6 +59,13 @@ export interface BrainAppOptions {
    * only, like every business-data route.
    */
   files?: Pick<FileSearch, "search" | "embedder">;
+  /**
+   * Self-serve dashboards at /v1/views and /v1/dashboards: views built from a
+   * question or sent as a spec, checked against what the data can answer, and
+   * saved dashboards whose results refresh after each sync. Instance key only.
+   * Without it those routes answer 503.
+   */
+  dashboards?: BrainDashboardOptions;
 }
 
 export interface BrainBriefOptions {
@@ -403,6 +411,7 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
       },
     ],
     ...workRoutes(options, ops, limit),
+    ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
   ];
 
   return table.map(([method, pattern, handler, access]) => ({ method, pattern, handler, access: access ?? "instance" }));

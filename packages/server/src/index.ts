@@ -16,3 +16,4 @@ export * from "./reasoning.js";
 export * from "./verify.js";
 export * from "./tasks.js";
 export { VerifyBody, SIGNAL_KIND } from "./inputs.js";
+export * from "./dashboards.js";

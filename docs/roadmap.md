@@ -67,7 +67,7 @@ This is a rebuild of the original Brain A work (v0.1.0 to v0.1.9, April 2026). T
 - [x] Feedback loop into future reasoning
 
 ## Later
-- Self-serve AI dashboards in the Brain Console
+- Self-serve AI dashboards in the Brain Console. The instance side is built: views from a plain-language question, checked against what the data can answer, and saved dashboards that refresh on every sync ([dashboards](dashboards.md))
 - [x] One-command self-hosted install ([self-hosted.md](deployment/self-hosted.md))
 - A managed hosting plan, with upgrades and backups run for the business
 - Meta, WhatsApp and Instagram, once the Facebook account is recovered
