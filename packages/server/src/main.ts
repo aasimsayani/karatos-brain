@@ -3,11 +3,12 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { DocumentIndex, integrationStatuses } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDocChunkStore, PostgresMemoryStore, PostgresWorkStore } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresMemoryStore, PostgresWorkStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
+import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
 import { instanceBenchSettings, instanceProductionSettings, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
@@ -101,6 +102,20 @@ const syncFiles = () =>
     (error: unknown) => console.error(`file index sync failed: ${(error as Error).message}`),
   );
 
+// Saved dashboards: views built from a question (by its words, or by Claude when the reasoner is on) and worked out
+// from synced events only. Kept in Postgres with their last results, refreshed after each sync round that brings new
+// events. See docs/dashboards.md.
+const viewComposer = instanceViewComposer(config, process.env);
+console.log(viewComposer.status);
+const dashboardOptions = {
+  store: new PostgresDashboardStore(pool),
+  departments: instanceDepartments(config.ENABLED_DEPARTMENTS).map((d) => d.id),
+  composer: viewComposer.composer,
+};
+const dashboardRefresher = createDashboardRefresher({
+  refreshAll: () => createDashboardService({ ...dashboardOptions, memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE }).refreshAll(),
+});
+
 // Each turned-on connector that has its settings syncs on a schedule. Skipped ones are named with what they're missing, never with values.
 const { connectors, skipped } = scheduledConnectors(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID });
 for (const { id, reason } of skipped) console.log(`sync ${id} skipped: ${reason}`);
@@ -113,6 +128,7 @@ const sync = createSyncRunner({
   afterRound: (outcomes) => {
     if (scheduledReasoning) void scheduledReasoning.afterSync(outcomes);
     if (ranFileConnector(outcomes.map((o) => o.id))) void syncFiles();
+    void dashboardRefresher.afterSync(outcomes);
   },
 });
 
@@ -140,6 +156,8 @@ const server = createServer(
     docs: docSearch,
     // GET /v1/docs/search?corpus=files, and "find the … file" questions to /v1/ask. Instance key only.
     files: fileSearch,
+    // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
+    dashboards: dashboardOptions,
     support: {
       instanceName: config.INSTANCE_NAME,
       version,

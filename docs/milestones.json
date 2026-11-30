@@ -88,8 +88,8 @@
       "target": "2027-03",
       "items": [
         { "name": "Integrations list in the instance API for the Brain Console", "done": true },
-        { "name": "Dashboards built from a plain-language question", "done": false },
-        { "name": "Saved dashboards that refresh on every sync", "done": false }
+        { "name": "Dashboards built from a plain-language question", "done": true },
+        { "name": "Saved dashboards that refresh on every sync", "done": true }
       ]
     },
     {
