@@ -38,6 +38,7 @@ This is a rebuild of the original Brain A work (v0.1.0 to v0.1.9, April 2026). T
 - [x] Sales, inventory, clienteling, repairs, custom orders, appraisals, buying and memo, metals and gold buying, marketing, finance, compliance (see [docs/departments](departments/README.md))
 - [x] `ENABLED_DEPARTMENTS` per instance
 - [ ] Tune thresholds with Fuse Jewelry's real data once connectors are live
+  - Calibration is built and waits for the data: `GET /v1/thresholds/suggestions` and `npm run thresholds` suggest each threshold setting from the store's own history, with the evidence, and change nothing ([threshold calibration](thresholds.md)). This item stays open until a live store's history has been run through it.
 
 ## Phase 2.8: Manufacturing departments
 - [x] Bench jobs, casting, stone setting, finishing and quality control (see [bench jobs](departments/bench.md))

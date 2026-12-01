@@ -15,6 +15,7 @@ import { reasonNow, type ReasonPass } from "./reasoning.js";
 import { VerifyBusyError, type Verifier } from "./verify.js";
 import { workRoutes, type BrainWorkOptions } from "./tasks.js";
 import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
+import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, THRESHOLD_MIN_DAYS, type ThresholdSettings } from "./thresholds.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -66,6 +67,12 @@ export interface BrainAppOptions {
    * Without it those routes answer 503.
    */
   dashboards?: BrainDashboardOptions;
+  /**
+   * The settings the rules run with, for GET /v1/thresholds/suggestions: what
+   * the store's own history suggests each threshold could be, read-only.
+   * Instance key only. Without it that route answers 503.
+   */
+  thresholds?: ThresholdSettings;
 }
 
 export interface BrainBriefOptions {
@@ -386,6 +393,11 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
         return [200, await ops.verify(parsed.data)];
       },
     ],
+    [
+      "GET",
+      /^\/v1\/thresholds\/suggestions$/,
+      async (_req, _params, url) => [200, await ops.thresholds(url.searchParams.get("days"))],
+    ],
     ["GET", /^\/v1\/integrations$/, async () => [200, { integrations: options.integrations ?? [] }], "support"],
     [
       "GET",
@@ -506,6 +518,15 @@ export function brainOperations(options: BrainAppOptions) {
         .sort((a, b) => b.score - a.score)
         .slice(0, limit);
       return { query, corpus, embedder: (docs ?? files)!.embedder, results };
+    },
+    /** What the store's own history suggests each rule's threshold could be. Read-only: no setting changes. */
+    async thresholds(rawDays: string | null = null) {
+      if (!options.thresholds) throw new HttpError(503, "threshold calibration isn't set up on this instance");
+      const days = rawDays === null ? THRESHOLD_DEFAULT_DAYS : Number(rawDays);
+      if (!/^\d{1,4}$/.test(rawDays ?? "0") || days < THRESHOLD_MIN_DAYS || days > THRESHOLD_MAX_DAYS) {
+        throw new HttpError(400, `days must be a whole number from ${THRESHOLD_MIN_DAYS} to ${THRESHOLD_MAX_DAYS}`);
+      }
+      return { thresholds: await readThresholdSuggestions(options.memory, options.organizationId, options.thresholds, now().toISOString(), days) };
     },
     async verify({ system, from, to, toleranceCents }: z.infer<typeof VerifyBody>) {
       if (!options.verify) throw new HttpError(503, "sync verification isn't set up on this instance");

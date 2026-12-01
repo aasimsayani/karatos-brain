@@ -160,5 +160,12 @@ describe("main: the running instance", () => {
     });
     const files = await fetch(`http://127.0.0.1:${port}/v1/docs/search?q=handbook&corpus=files`, { headers: instance });
     expect(await files.json()).toEqual({ query: "handbook", corpus: "files", embedder: "local-hash-v1", results: [] });
+    // Threshold suggestions read the instance's own settings and calendar, and are the instance key's alone.
+    const suggestions = await fetch(`http://127.0.0.1:${port}/v1/thresholds/suggestions?days=30`, { headers: instance });
+    const { thresholds } = (await suggestions.json()) as { thresholds: { period: { timeZone: string; days: number }; suggestions: { setting: string; stage?: string; current: number }[] } };
+    expect(thresholds.period).toMatchObject({ timeZone: "America/Phoenix", days: 30 });
+    const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.stage ? `${s.setting}:${s.stage}` : s.setting, s.current]));
+    expect(current).toMatchObject({ AWAITING_REPLY_HOURS: 3, "BENCH_STAGE_LIMIT_DAYS:casting": 1, "BENCH_STAGE_LIMIT_DAYS:design": 7, BENCH_METAL_LOSS_PERCENT: 5 });
+    expect((await fetch(`http://127.0.0.1:${port}/v1/thresholds/suggestions`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
   });
 });
