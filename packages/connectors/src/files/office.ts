@@ -195,7 +195,13 @@ function ordered(zip: ZipArchive, part: string, rels: string, dir: string, eleme
   }
   if (out.length) return out;
   // Without a usable list, the parts in their numbers' order.
-  const number = (p: string) => Number(/(\d+)\.xml$/.exec(p)?.[1] ?? 0);
+  const number = (p: string) => {
+    if (!p.endsWith(".xml")) return 0;
+    const end = p.length - 4;
+    let start = end;
+    while (start > 0 && p.charCodeAt(start - 1) >= 48 && p.charCodeAt(start - 1) <= 57) start--;
+    return start < end ? Number(p.slice(start, end)) : 0;
+  };
   return zip.names
     .filter((n) => pattern.test(n))
     .sort((a, b) => number(a) - number(b) || a.localeCompare(b))
