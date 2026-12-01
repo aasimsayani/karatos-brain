@@ -3,14 +3,17 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { InMemoryStore, type Signal } from "@karatos/core";
-import { storeHours } from "@karatos/retail";
+import { dayBounds, storeHours } from "@karatos/retail";
 import {
   BENCH_KINDS,
   confidenceFor,
   createBrainApp,
   createInstancePipeline,
   percentile,
+  benchStints,
+  metalLosses,
   readThresholdSuggestions,
+  replyWaits,
   REPLY_KINDS,
   suggestThresholds,
   SUPPORT_KEY_REFUSAL,
@@ -33,7 +36,7 @@ const TZ = "America/Chicago";
 // Tuesday 2026-12-01, 16:00 in Chicago (UTC-6).
 const NOW = "2026-12-01T22:00:00.000Z";
 const HOURS = storeHours(TZ, "mon-fri 10:00-18:00; sat,sun closed");
-const SETTINGS: ThresholdSettings = { storeHours: HOURS, awaitingReplyHours: 6, bench: { stageLimitDays: { casting: 4 }, metalLossShare: 0.03 } };
+const SETTINGS: ThresholdSettings = { storeHours: HOURS, awaitingReplyHours: 6, bench: { stageLimitDays: { casting: 5 }, metalLossShare: 0.05 } };
 const newKey = (prefix: string) => `${prefix}${randomBytes(32).toString("hex")}`;
 const INSTANCE_KEY = newKey("i");
 const SUPPORT_KEY = newKey("s");
@@ -113,6 +116,7 @@ describe("percentiles and confidence", () => {
     expect(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.5)).toBe(5);
     expect(percentile([4], 0.9)).toBe(4);
     expect(percentile([1, 2], 0)).toBe(1);
+    expect(percentile([1, 2, 3], 0.5)).toBe(2);
     expect(() => percentile([], 0.9)).toThrow(RangeError);
     expect([confidenceFor(20), confidenceFor(49), confidenceFor(50), confidenceFor(199), confidenceFor(200)]).toEqual(["low", "low", "medium", "medium", "high"]);
   });
@@ -158,13 +162,13 @@ describe("threshold suggestions from the store's history", () => {
     });
 
     expect(find(report, "BENCH_STAGE_LIMIT_DAYS", "casting")).toMatchObject({
-      current: 4,
+      current: 5,
       suggested: 3,
       change: "lower",
       sample: 25,
       confidence: "low",
       distribution: { median: 2, p90: 3, max: 9 },
-      // The job in casting for 4 days now is past 3 but not past 4.
+      // The job in casting for 4 days now is past 3 but not past 5.
       wouldRaise: { current: 2, suggested: 3, of: 26 },
     });
     expect(find(report, "BENCH_STAGE_LIMIT_DAYS", "design")).toMatchObject({ current: 7, suggested: 1, change: "lower", sample: 25, wouldRaise: { current: 0, suggested: 0, of: 25 } });
@@ -172,8 +176,7 @@ describe("threshold suggestions from the store's history", () => {
 
     expect(find(report, "BENCH_METAL_LOSS_PERCENT")).toMatchObject({
       unit: "percent",
-      current: 3,
-      // 0.2 g of 10 g is 2.0000000000000107% in floating point; it suggests 2, not 2.1.
+      current: 5,
       suggested: 2,
       change: "lower",
       sample: 25,
@@ -253,8 +256,12 @@ describe("threshold suggestions from the store's history", () => {
     const forward = suggestThresholds({ replySignals: reply, benchSignals: bench, settings: SETTINGS, now: NOW, days: 180 });
     expect(suggestThresholds({ replySignals: shuffle(reply), benchSignals: [...bench].reverse(), settings: SETTINGS, now: NOW, days: 180 })).toEqual(forward);
 
-    const full = { recentSignals: async (_org: string, limit: number) => Array.from({ length: limit }, () => reply[0]!) };
-    expect((await readThresholdSuggestions(full, ORG, SETTINGS, NOW, 180)).truncated).toBe(true);
+    // Either rule's history reaching the limit says so.
+    for (const kinds of [REPLY_KINDS, BENCH_KINDS]) {
+      const full = { recentSignals: async (_org: string, limit: number, asked?: readonly string[]) => (asked === kinds ? Array.from({ length: limit }, () => reply[0]!) : []) };
+      expect((await readThresholdSuggestions(full, ORG, SETTINGS, NOW, 180)).truncated).toBe(true);
+    }
+    expect((await readThresholdSuggestions({ recentSignals: async () => [] }, ORG, SETTINGS, NOW, 180)).truncated).toBe(false);
     expect(THRESHOLD_SIGNAL_LIMIT).toBe(100_000);
   });
 
@@ -335,5 +342,140 @@ describe("GET /v1/thresholds/suggestions", () => {
     const unset = await off.call("/v1/thresholds/suggestions");
     expect(unset.status).toBe(503);
     expect(await unset.json()).toEqual({ error: "threshold calibration isn't set up on this instance" });
+  });
+});
+
+describe("measured the way each rule measures", () => {
+  const ALWAYS = storeHours(TZ, "mon-sun 00:00-12:00, 12:00-24:00");
+  const read = async (memory: InMemoryStore, org = ORG) => ({
+    reply: await memory.recentSignals(org, 10_000, REPLY_KINDS),
+    bench: await memory.recentSignals(org, 10_000, BENCH_KINDS),
+  });
+
+  it("rounds waits up to a whole hour, keeps the setting's bounds, and shows the distribution to a tenth", async () => {
+    // 11 answered at once, 9 after 1.25 hours, 1 after 2.5 hours.
+    const { memory, send } = brain();
+    const hours = [...Array(11).fill(0), ...Array(9).fill(1.25), 2.5] as number[];
+    for (const [i, h] of hours.entries()) await wait(send, ORG, `d${i}`, WEEKDAY_OPENINGS[i % WEEKDAY_OPENINGS.length]!, h);
+    const reply = find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, awaitingReplyHours: 2 }, NOW, 60), "AWAITING_REPLY_HOURS");
+    expect(reply).toMatchObject({ sample: 21, suggested: 2, change: "keep", distribution: { median: 0, p90: 1.3, max: 2.5 } });
+    expect(find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, awaitingReplyHours: 1 }, NOW, 60), "AWAITING_REPLY_HOURS").change).toBe("raise");
+
+    // Answered at once every time: never below 1 hour.
+    const fast = brain();
+    for (let i = 0; i < 20; i++) await wait(fast.send, ORG, `f${i}`, WEEKDAY_OPENINGS[i]!, 0);
+    expect(find(await readThresholdSuggestions(fast.memory, ORG, { storeHours: HOURS }, NOW, 60), "AWAITING_REPLY_HOURS")).toMatchObject({ suggested: 1, distribution: { max: 0 } });
+
+    // Answered after 100 open hours: never above 72.
+    const slow = brain();
+    for (let i = 0; i < 20; i++) await wait(slow.send, ORG, `s${i}`, plus("2026-11-01T16:00:00.000Z", i * HOUR), 100);
+    expect(find(await readThresholdSuggestions(slow.memory, ORG, { storeHours: ALWAYS }, NOW, 60), "AWAITING_REPLY_HOURS")).toMatchObject({ suggested: 72, distribution: { p90: 100 } });
+  });
+
+  it("follows each customer's wait from their first unanswered message to a real answer, in time order", async () => {
+    const { memory, send } = brain();
+    const refs = (who: string) => ({ system: "twilio", channel: "sms", contactRef: `twilio:contact:${who}` });
+    const at = (h: number) => plus("2026-11-24T16:00:00.000Z", h * HOUR);
+    // Wrote twice before the answer: the wait runs from the first message.
+    await send(ORG, "communication.message_logged", { ...refs("two"), messageId: "two:1", direction: "inbound" }, at(0));
+    await send(ORG, "communication.message_logged", { ...refs("two"), messageId: "two:2", direction: "inbound" }, at(2));
+    await send(ORG, "communication.message_logged", { ...refs("two"), messageId: "two:3", direction: "outbound" }, at(4));
+    // A failed send is no answer.
+    await send(ORG, "communication.message_logged", { ...refs("fail"), messageId: "fail:1", direction: "inbound" }, at(0));
+    await send(ORG, "communication.message_logged", { ...refs("fail"), messageId: "fail:2", direction: "outbound", status: "failed" }, at(1));
+    await send(ORG, "communication.message_logged", { ...refs("fail"), messageId: "fail:3", direction: "outbound" }, at(3));
+    // Record ids that sort the answer first: time order still decides.
+    await send(ORG, "communication.message_logged", { ...refs("order"), messageId: "order:a", direction: "outbound" }, at(5));
+    await send(ORG, "communication.message_logged", { ...refs("order"), messageId: "order:b", direction: "inbound" }, at(0));
+    // Email alone isn't a customer, unless another record says so.
+    await send(ORG, "communication.message_logged", { system: "gmail", channel: "email", contactRef: "gmail:contact:news", messageId: "news:1", direction: "inbound" }, at(0));
+    await send(ORG, "communication.message_logged", { system: "gmail", channel: "email", contactRef: "gmail:contact:known", messageId: "known:1", direction: "inbound" }, at(0));
+    await send(ORG, "communication.message_logged", { system: "gmail", channel: "email", contactRef: "gmail:contact:known", messageId: "known:2", direction: "outbound" }, at(6));
+    await send(ORG, "customer.profile_updated", { customerId: "gmail:contact:known", name: "Known Customer", marketingConsent: false }, at(-48));
+
+    const { reply } = await read(memory);
+    const waits = replyWaits(reply, "2026-11-01T00:00:00.000Z", NOW, HOURS).map((w) => w.hours).sort((a, b) => a - b);
+    expect(waits).toEqual([3, 4, 5, 6]);
+    // The customer known from their profile comes through the instance's own read, too.
+    const counted = find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, awaitingReplyHours: 6 }, NOW, 30), "AWAITING_REPLY_HOURS");
+    expect(counted).toMatchObject({ sample: 4, wouldRaise: { current: 1, of: 4 } });
+  });
+
+  it("measures a wait for 14 days at most, and only up to now", async () => {
+    const { memory, send } = brain();
+    await wait(send, ORG, "late", "2026-11-02T16:00:00.000Z", 24 * 20);
+    // Asked before now, answered after it: still waiting now.
+    await wait(send, ORG, "now", "2026-12-01T16:00:00.000Z", 7);
+    // Asked after now: not yet.
+    await wait(send, ORG, "next", "2026-12-02T16:00:00.000Z", 1);
+    const { reply } = await read(memory);
+    // Ten weekdays of 8 open hours from Monday November 2nd.
+    expect(replyWaits(reply, "2026-11-01T00:00:00.000Z", NOW, HOURS)).toEqual([
+      { hours: 80, answered: false },
+      { hours: 6, answered: false },
+    ]);
+  });
+
+  it("starts the period at the store's midnight, and leaves nothing out at the boundary", async () => {
+    const { memory, send } = brain();
+    const from = dayBounds("2026-11-02", TZ).from;
+    await wait(send, ORG, "edge", from, 1);
+    await wait(send, ORG, "before", plus(from, -60_000), 1);
+    await job(send, ORG, "JEDGE", plus(from, -DAY), 2, 0.1);
+    const { reply, bench } = await read(memory);
+    expect(replyWaits(reply, from, NOW, ALWAYS)).toEqual([{ hours: 1, answered: true }]);
+    // Design began the day before the period; casting began on its first instant.
+    expect(benchStints(bench, from, NOW).map((s) => s.stage)).toEqual(["casting", "setting"]);
+  });
+
+  it("counts a run of records in one stage as one spell, and spells only in stages with a limit", async () => {
+    const { memory, send } = brain();
+    const stage = (job: string, stage: string, at: string, extra: Record<string, unknown> = {}) => send(ORG, "bench_job.stage_recorded", { jobId: job, stage, ...extra }, at);
+    await send(ORG, "bench_job.opened", { jobId: "RUN" }, "2026-11-02T15:00:00.000Z");
+    await stage("RUN", "casting", "2026-11-02T15:00:00.000Z");
+    await stage("RUN", "casting", "2026-11-03T15:00:00.000Z", { metalInGrams: 5, metalOutGrams: 5 });
+    await stage("RUN", "setting", "2026-11-05T15:00:00.000Z", { metalInGrams: 10, metalOutGrams: 9 });
+    // Ready, then back for more work: ready has no limit.
+    await stage("RUN", "ready", "2026-11-06T15:00:00.000Z");
+    await stage("RUN", "finishing", "2026-11-09T15:00:00.000Z");
+    // Recorded after now: not yet.
+    await stage("RUN", "qc", "2026-12-03T15:00:00.000Z", { metalInGrams: 10, metalOutGrams: 1 });
+    const { bench } = await read(memory);
+    expect(benchStints(bench, "2026-11-01T00:00:00.000Z", NOW)).toEqual([
+      { stage: "casting", days: 3, ended: true },
+      { stage: "setting", days: 1, ended: true },
+      { stage: "finishing", days: 22, ended: false },
+    ]);
+    // Weighed twice: the loss is over the most issued, not the first.
+    expect(metalLosses(bench, "2026-11-01T00:00:00.000Z", NOW)).toEqual([{ loss: 1, issued: 10, final: false }]);
+  });
+
+  it("leaves out a spell still open on a job its repair has closed", async () => {
+    const { memory, send } = brain();
+    await send(ORG, "repair.received", { ticketId: "R1", customerId: "shopify:customer:7001", itemDescription: "Ring", work: "Sizing", promisedBy: "2026-11-20", estimateCents: 5000 }, "2026-11-10T15:00:00.000Z");
+    await send(ORG, "bench_job.opened", { jobId: "RJ", repairTicketId: "R1" }, "2026-11-10T15:00:00.000Z");
+    await send(ORG, "bench_job.stage_recorded", { jobId: "RJ", stage: "setting" }, "2026-11-11T15:00:00.000Z");
+    await send(ORG, "repair.status_changed", { ticketId: "R1", status: "picked_up" }, "2026-11-12T15:00:00.000Z");
+    expect(find(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 60), "BENCH_STAGE_LIMIT_DAYS", "setting").wouldRaise.of).toBe(0);
+    const { bench } = await read(memory);
+    expect(benchStints(bench, "2026-11-01T00:00:00.000Z", NOW)).toEqual([]);
+  });
+
+  it("takes metal loss to the milligram, and suggests only from finished jobs", async () => {
+    const { memory, send } = brain();
+    // 0.27 g of 9 g is 3.0000000000000004% in floating point: right at a 3% tolerance, and a suggestion of 3, not 3.1.
+    for (let i = 0; i < 20; i++) {
+      const at = plus("2026-11-02T15:00:00.000Z", i * HOUR);
+      await send(ORG, "bench_job.stage_recorded", { jobId: `M${i}`, stage: "casting", metalInGrams: 9, metalOutGrams: 8.73 }, at);
+      await send(ORG, "bench_job.stage_recorded", { jobId: `M${i}`, stage: "ready" }, plus(at, DAY));
+    }
+    // Still at the bench, with most of its metal gone: judged, but not in the sample.
+    await send(ORG, "bench_job.stage_recorded", { jobId: "OPEN", stage: "casting", metalInGrams: 3, metalOutGrams: 2.9 }, "2026-11-20T15:00:00.000Z");
+    const metal = find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 60), "BENCH_METAL_LOSS_PERCENT");
+    expect(metal).toMatchObject({ current: 3, suggested: 3, change: "keep", sample: 20, wouldRaise: { current: 1, suggested: 1, of: 21 } });
+    // Shown to a hundredth of a percent, without the floating-point tail.
+    expect(metal.distribution).toEqual({ median: 3, p90: 3, max: 3 });
+    const { bench } = await read(memory);
+    expect(metalLosses(bench, "2026-11-15T00:00:00.000Z", NOW)).toEqual([{ loss: 0.1, issued: 3, final: false }]);
   });
 });
