@@ -71,13 +71,21 @@ describe("fileDocuments with content", () => {
   const dropbox = (name: string, ext: string, extra: Record<string, unknown> = {}) =>
     file("dropbox", `dropbox:file:${name}`, `${name}.${ext}`, ext === "pdf" ? "pdf" : ext === "csv" ? "spreadsheet" : "document", { extension: ext, ...extra });
 
-  it("names the text files and PDFs of content connectors as candidates, with what says they changed", () => {
+  it("names the text, PDF and Office files of content connectors as candidates, with what says they changed", () => {
     const events = [
       dropbox("returns", "md", { contentHash: "a".repeat(64), sizeBytes: 120 }),
       dropbox("prices", "CSV", { revision: "0157a00000001" }),
       dropbox("deal", "pdf"),
       dropbox("hidden", "txt", { downloadable: false }),
       dropbox("letter", "docx"),
+      dropbox("stock", "XLSX"),
+      dropbox("deck", "pptx"),
+      dropbox("macro", "docm"),
+      dropbox("sheet", "xlsm"),
+      dropbox("show", "pptm"),
+      dropbox("old", "doc"),
+      dropbox("older", "xls"),
+      dropbox("oldest", "ppt"),
       file("dropbox", "dropbox:file:noext", "README", "document"),
       file("microsoft_onedrive", "onedrive:item:01A", "Guide.txt", "document", { extension: "txt", quickXorHash: "q".repeat(27) + "=" }),
       file("microsoft_onedrive", "onedrive:item:01P", "Bundle.md", "document", { extension: "md", package: true }),
@@ -87,8 +95,11 @@ describe("fileDocuments with content", () => {
     const { candidates } = fileDocuments(events);
     expect(candidates).toEqual([
       { documentId: "files/dropbox/dropbox:file:deal", source: "dropbox", ref: "dropbox:file:deal", format: "pdf", version: `time:${T1}` },
+      { documentId: "files/dropbox/dropbox:file:deck", source: "dropbox", ref: "dropbox:file:deck", format: "pptx", version: `time:${T1}` },
+      { documentId: "files/dropbox/dropbox:file:letter", source: "dropbox", ref: "dropbox:file:letter", format: "docx", version: `time:${T1}` },
       { documentId: "files/dropbox/dropbox:file:prices", source: "dropbox", ref: "dropbox:file:prices", format: "csv", version: "rev:0157a00000001" },
       { documentId: "files/dropbox/dropbox:file:returns", source: "dropbox", ref: "dropbox:file:returns", format: "markdown", version: `hash:${"a".repeat(64)}`, sizeBytes: 120 },
+      { documentId: "files/dropbox/dropbox:file:stock", source: "dropbox", ref: "dropbox:file:stock", format: "xlsx", version: `time:${T1}` },
       { documentId: "files/microsoft_onedrive/onedrive:item:01A", source: "microsoft_onedrive", ref: "onedrive:item:01A", format: "text", version: `hash:${"q".repeat(27)}=` },
     ]);
   });
@@ -123,8 +134,8 @@ describe("fileDocuments with content", () => {
   });
 
   it("ignores text handed in for a file whose text isn't read", () => {
-    const docx = dropbox("letter", "docx");
-    const { documents } = fileDocuments([docx], [], new Map([["files/dropbox/dropbox:file:letter", text("should not appear")]]));
+    const docm = dropbox("letter", "docm");
+    const { documents } = fileDocuments([docm], [], new Map([["files/dropbox/dropbox:file:letter", text("should not appear")]]));
     expect(documents[0]!.text).not.toContain("should not appear");
   });
 

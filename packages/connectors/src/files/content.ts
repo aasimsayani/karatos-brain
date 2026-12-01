@@ -4,6 +4,7 @@ import { dropboxContentHash } from "../dropbox/connector.js";
 import { MicrosoftApiError, microsoftClient, MicrosoftTooLargeError, type MicrosoftClient, type MicrosoftClientOptions } from "../microsoft_onedrive/client.js";
 import { notionClient, NotionApiError, type NotionClient, type NotionClientOptions } from "../notion/client.js";
 import { CsvError, parseCsvRecords } from "./csv.js";
+import { officeText } from "./office.js";
 import { pdfLines } from "./pdf.js";
 
 /**
@@ -22,9 +23,11 @@ import { pdfLines } from "./pdf.js";
  *   that have them, three levels down, with the Read content capability the
  *   connection already has.
  *
- * Text files are read as UTF-8, CSV files row by row, and PDFs with the PDF
- * reader the statement imports use. Nothing else is read: Word documents,
- * spreadsheets other than CSV, and images keep being indexed by name.
+ * Text files are read as UTF-8, CSV files row by row, PDFs with the PDF
+ * reader the statement imports use, and Word, Excel and PowerPoint files
+ * (.docx, .xlsx, .pptx) with the ZIP and XML readers in office.ts, which run
+ * nothing from a file. Nothing else is read: macro-enabled and old binary
+ * Office files, other spreadsheets, and images keep being indexed by name.
  */
 
 /** Notion blocks read from one page, at most, and how deep under it. */
@@ -45,10 +48,13 @@ function cut(text: string, maxChars: number): { text: string; truncated: boolean
 
 /**
  * A downloaded file's text: UTF-8 for plain text and Markdown, one line a
- * row (fields joined with " | ") for CSV, and the PDF reader's lines, page
- * by page, for PDFs. A CSV that doesn't parse is read as plain text.
+ * row (fields joined with " | ") for CSV, the PDF reader's lines, page by
+ * page, for PDFs, and the Office reader's lines for Word, Excel and
+ * PowerPoint files. A CSV that doesn't parse is read as plain text; an
+ * Office file that can't be read safely throws.
  */
 export async function fileContentText(format: Exclude<FileContentFormat, "notion_blocks">, bytes: Uint8Array, maxChars: number): Promise<{ text: string; truncated: boolean }> {
+  if (format === "docx" || format === "xlsx" || format === "pptx") return cut(officeText(format, bytes, maxChars), maxChars);
   if (format === "pdf") {
     const lines = await pdfLines(bytes, { maxBytes: bytes.byteLength, maxPages: FILE_CONTENT_MAX_PDF_PAGES });
     const out: string[] = [];
@@ -113,7 +119,7 @@ const tail = (prefix: string, ref: string, pattern: RegExp) => {
   return pattern.test(value) ? value : undefined;
 };
 
-/** Dropbox: downloads a text file or PDF by its id and checks it against Dropbox's content hash. */
+/** Dropbox: downloads a text, PDF or Office file by its id and checks it against Dropbox's content hash. */
 export function dropboxContentFetcher(options: DropboxClientOptions & { client?: DropboxClient }): FileContentFetcher {
   const client = options.client ?? dropboxClient({ ...options, contents: true });
   return {
@@ -131,7 +137,7 @@ export function dropboxContentFetcher(options: DropboxClientOptions & { client?:
   };
 }
 
-/** OneDrive and SharePoint: downloads a text file or PDF from the one library the app may read. */
+/** OneDrive and SharePoint: downloads a text, PDF or Office file from the one library the app may read. */
 export function microsoftOneDriveContentFetcher(options: MicrosoftClientOptions & { driveId: string; client?: MicrosoftClient }): FileContentFetcher {
   const client = options.client ?? microsoftClient(options);
   return {

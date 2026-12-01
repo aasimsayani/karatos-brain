@@ -5,3 +5,5 @@ export * from "./import.js";
 export * from "./columns.js";
 export * from "./pdf.js";
 export * from "./content.js";
+export * from "./office.js";
+export * from "./zip.js";

@@ -1,0 +1,343 @@
+import { describe, expect, it } from "vitest";
+import { FILE_CONTENT_EXTENSIONS } from "@karatos/core";
+import { syntheticDocx, syntheticPptx, syntheticXlsx, syntheticZip, zipCrc32, type ZipEntrySpec } from "@karatos/connector-testkit";
+import { crc32, fileContentText, officeText, OfficeFileError, openZip, safeZipName, xmlDecode, xmlTokens, ZIP_LIMITS, ZipError, type ZipLimits } from "../src/index.js";
+
+/**
+ * The ZIP and XML readers behind file search's Word, Excel and PowerPoint
+ * text. Every archive here is built in the test from synthetic text, the
+ * hostile ones by bending a well-formed one: a bomb, a name reaching outside
+ * the archive, an encrypted entry, a central directory cut short, ZIP64,
+ * too many entries, and more.
+ */
+
+const XML = '<?xml version="1.0" encoding="UTF-8"?>';
+const W = (body: string) => `${XML}<w:document xmlns:w="w"><w:body>${body}</w:body></w:document>`;
+const zipError = (fn: () => unknown) => {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ZipError);
+    return (error as Error).message;
+  }
+  throw new Error("expected a ZipError");
+};
+const docx = (entries: ZipEntrySpec[]) => syntheticZip(entries);
+
+describe("openZip", () => {
+  it("reads stored and deflated entries, and lists their names", () => {
+    const zip = openZip(syntheticZip([{ name: "a.txt", data: "stored text", method: 0 }, { name: "dir/b.xml", data: "<x>deflated</x>" }]));
+    expect(zip.names).toEqual(["a.txt", "dir/b.xml"]);
+    expect(zip.text("a.txt")).toBe("stored text");
+    expect(zip.text("dir/b.xml")).toBe("<x>deflated</x>");
+    expect(zip.has("dir/b.xml")).toBe(true);
+    expect(zip.has("c")).toBe(false);
+    expect(openZip(syntheticZip([{ name: "word/Résumé.xml", data: "x" }])).names).toEqual(["word/Résumé.xml"]);
+    expect(zip.read("c")).toBeUndefined();
+    expect(zip.text("c")).toBeUndefined();
+  });
+
+  it("reads an entry with a data descriptor by the central directory's sizes, never the local header's", () => {
+    const bytes = syntheticZip([{ name: "a.xml", data: "<a>described</a>", flags: 0x0008 }]);
+    // Zero the local header's CRC and sizes, as a writer that streams does.
+    new DataView(bytes.buffer).setUint32(14, 0, true);
+    new DataView(bytes.buffer).setUint32(18, 0, true);
+    new DataView(bytes.buffer).setUint32(22, 0, true);
+    expect(openZip(bytes).text("a.xml")).toBe("<a>described</a>");
+  });
+
+  it("reads past a comment after the end record", () => {
+    const bytes = syntheticZip([{ name: "a", data: "x" }]);
+    const view = new DataView(bytes.buffer);
+    view.setUint16(bytes.length - 2, 5, true);
+    const commented = new Uint8Array([...bytes, ...new TextEncoder().encode("hello")]);
+    expect(openZip(commented).text("a")).toBe("x");
+  });
+
+  it("turns down a file that isn't a ZIP archive", () => {
+    expect(zipError(() => openZip(new TextEncoder().encode("short")))).toBe("the file isn't a ZIP archive");
+    expect(zipError(() => openZip(new TextEncoder().encode("x".repeat(100))))).toBe("the file isn't a ZIP archive");
+  });
+
+  it("turns down a zip bomb by its compression ratio, and an entry past the size caps", () => {
+    const bomb = syntheticZip([{ name: "word/document.xml", data: "0".repeat(1_000_000) }]);
+    expect(zipError(() => openZip(bomb).read("word/document.xml"))).toBe("an entry is compressed too far to be a document");
+    // A small entry is read whatever its ratio: it can't make a bomb.
+    expect(openZip(syntheticZip([{ name: "a", data: "0".repeat(ZIP_LIMITS.ratioFreeBytes) }])).read("a")?.byteLength).toBe(ZIP_LIMITS.ratioFreeBytes);
+    const small: ZipLimits = { ...ZIP_LIMITS, maxEntryBytes: 10, maxTotalBytes: 15 };
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x".repeat(11) }]), small).read("a"))).toBe("an entry is larger than 10 bytes");
+    expect(openZip(syntheticZip([{ name: "a", data: "x".repeat(10) }]), small).read("a")?.byteLength).toBe(10);
+    const two = openZip(syntheticZip([{ name: "a", data: "x".repeat(8) }, { name: "b", data: "y".repeat(8) }, { name: "c", data: "z".repeat(7) }]), small);
+    two.read("a");
+    expect(zipError(() => two.read("b"))).toBe("the archive's entries are larger than 15 bytes");
+    expect(two.read("c")?.byteLength).toBe(7);
+    // The ratio is checked against what the archive declares, past the free size.
+    const ratio: ZipLimits = { ...ZIP_LIMITS, ratioFreeBytes: 0, maxRatio: 2 };
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "aaaaaaaaaaaaaaaaaaaaaaaa" }]), ratio).read("a"))).toBe("an entry is compressed too far to be a document");
+    expect(openZip(syntheticZip([{ name: "a", data: "ab", method: 0 }]), { ...ratio, maxRatio: 1 }).text("a")).toBe("ab");
+  });
+
+  it("turns down an entry that inflates past, or short of, the size it declares", () => {
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "0".repeat(5000), size: 100 }])).read("a"))).toBe("an entry doesn't inflate to its declared size");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "short", size: 6 }])).read("a"))).toBe("an entry doesn't inflate to its declared size");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "not deflate", method: 8, compressedSize: 3 }])).read("a"))).toBe("an entry doesn't inflate to its declared size");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "stored", method: 0, size: 5 }])).read("a"))).toBe("a stored entry's sizes don't agree");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", crc: 1 }])).read("a"))).toBe("an entry doesn't match its CRC-32");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", method: 12 }])).read("a"))).toBe("an entry is compressed in a way that isn't read");
+  });
+
+  it("turns down a name that reaches outside the archive", () => {
+    for (const name of ["../evil.xml", "word/../../evil", "/etc/passwd", "C:/x", "c:x", "word\\document.xml", "a\u0000b", "", "x".repeat(1025)]) {
+      expect(safeZipName(name), JSON.stringify(name.slice(0, 20))).toBe(false);
+      if (name) expect(zipError(() => openZip(syntheticZip([{ name, data: "x" }])))).toBe("an entry's name reaches outside the archive");
+    }
+    for (const name of ["word/document.xml", "[Content_Types].xml", "a..b/c", "x".repeat(1024)]) expect(safeZipName(name)).toBe(true);
+  });
+
+  it("turns down an encrypted entry, by either header", () => {
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", flags: 0x0001 }])))).toBe("the archive is encrypted");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", flags: 0x0040 }])))).toBe("the archive is encrypted");
+    const local = syntheticZip([{ name: "a", data: "x" }]);
+    new DataView(local.buffer).setUint16(6, 0x0801, true);
+    expect(zipError(() => openZip(local))).toBe("the archive is encrypted");
+    const strong = syntheticZip([{ name: "a", data: "x" }]);
+    new DataView(strong.buffer).setUint16(6, 0x0840, true);
+    expect(zipError(() => openZip(strong))).toBe("the archive is encrypted");
+    // Marked in the central directory only.
+    for (const flag of [0x0001, 0x0040]) {
+      const central = syntheticZip([{ name: "a", data: "x" }]);
+      const view = new DataView(central.buffer);
+      const cd = view.getUint32(central.length - 6, true);
+      view.setUint16(cd + 8, 0x0800 | flag, true);
+      expect(zipError(() => openZip(central))).toBe("the archive is encrypted");
+    }
+  });
+
+  it("turns down ZIP64, however it is marked", () => {
+    const zip64 = "the archive is ZIP64, which isn't read";
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x" }], { zip64Locator: true })))).toBe(zip64);
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", size: 0xffffffff }])))).toBe(zip64);
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", compressedSize: 0xffffffff }])))).toBe(zip64);
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", localOffset: 0xffffffff }])))).toBe(zip64);
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", extra: new Uint8Array([1, 0, 0, 0]) }])))).toBe(zip64);
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", extra: new Uint8Array([0x55, 0x54, 1, 0, 9, 1, 0, 0, 0]) }])))).toBe(zip64);
+    // Another extra field is passed over.
+    expect(openZip(syntheticZip([{ name: "a", data: "x", extra: new Uint8Array([0x55, 0x54, 1, 0, 9]) }])).text("a")).toBe("x");
+    const end = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.length - 22);
+    for (const [at, value] of [
+      [8, 0xffff],
+      [10, 0xffff],
+    ] as const) {
+      const bytes = syntheticZip([{ name: "a", data: "x" }]);
+      end(bytes).setUint16(at, value, true);
+      expect(zipError(() => openZip(bytes))).toBe(zip64);
+    }
+    for (const at of [12, 16]) {
+      const bytes = syntheticZip([{ name: "a", data: "x" }]);
+      end(bytes).setUint32(at, 0xffffffff, true);
+      expect(zipError(() => openZip(bytes))).toBe(zip64);
+    }
+    const disk = syntheticZip([{ name: "a", data: "x" }]);
+    const view = new DataView(disk.buffer);
+    const cd = view.getUint32(disk.length - 6, true);
+    view.setUint16(cd + 34, 0xffff, true);
+    expect(zipError(() => openZip(disk))).toBe(zip64);
+  });
+
+  it("turns down an archive split over disks", () => {
+    for (const at of [4, 6]) {
+      const bytes = syntheticZip([{ name: "a", data: "x" }]);
+      new DataView(bytes.buffer, bytes.length - 22).setUint16(at, 1, true);
+      expect(zipError(() => openZip(bytes))).toBe("the archive is split over several disks");
+    }
+    const bytes = syntheticZip([{ name: "a", data: "x" }, { name: "b", data: "y" }]);
+    new DataView(bytes.buffer, bytes.length - 22).setUint16(8, 1, true);
+    expect(zipError(() => openZip(bytes))).toBe("the archive is split over several disks");
+  });
+
+  it("turns down a central directory cut short, or one that claims more entries than it has", () => {
+    const cut = "the archive's central directory is cut short";
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x" }, { name: "b", data: "y" }], { cutCentral: 10 })))).toBe(cut);
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x" }, { name: "bbbb", data: "y" }], { cutCentral: 2 })))).toBe(cut);
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x" }], { count: 2 })))).toBe(cut);
+    const past = syntheticZip([{ name: "a", data: "x" }]);
+    new DataView(past.buffer, past.length - 22).setUint32(12, 1000, true);
+    expect(zipError(() => openZip(past))).toBe(cut);
+    const wrong = syntheticZip([{ name: "a", data: "x" }]);
+    const view = new DataView(wrong.buffer);
+    view.setUint32(view.getUint32(wrong.length - 6, true), 0x12345678, true);
+    expect(zipError(() => openZip(wrong))).toBe(cut);
+  });
+
+  it("turns down an archive with too many entries", () => {
+    const entries = Array.from({ length: 6 }, (_, i) => ({ name: `e${i}`, data: "x", method: 0 }));
+    expect(zipError(() => openZip(syntheticZip(entries), { ...ZIP_LIMITS, maxEntries: 5 }))).toBe("the archive has more than 5 entries");
+    expect(openZip(syntheticZip(entries.slice(0, 5)), { ...ZIP_LIMITS, maxEntries: 5 }).names).toHaveLength(5);
+    expect(ZIP_LIMITS.maxEntries).toBe(5000);
+  });
+
+  it("turns down overlapping entries, duplicate names, and local headers that don't agree", () => {
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x" }, { name: "b", data: "y", localOffset: 0 }])))).toBe("an entry's local header doesn't match the central directory");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x" }, { name: "a", data: "y" }])))).toBe("two entries share a name");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", localName: "b" }])))).toBe("an entry's local header doesn't match the central directory");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", localName: "ab" }])))).toBe("an entry's local header doesn't match the central directory");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", localOffset: 5 }])))).toBe("an entry's local header is missing");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x".repeat(100), method: 0, localOffset: 5 }])))).toBe("an entry's local header is missing");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", localOffset: 0x7ffffff0 }])))).toBe("an entry's local header is missing");
+    expect(zipError(() => openZip(syntheticZip([{ name: "a", data: "x", compressedSize: 500 }])))).toBe("an entry runs into the central directory");
+    // A second name whose local header sits inside the first entry's data: the overlap behind the best-known bombs.
+    const inner = syntheticZip([{ name: "b", data: "y", method: 0 }]).subarray(0, 32);
+    const overlapping = syntheticZip([{ name: "a", data: inner, method: 0 }, { name: "b", data: "y", method: 0, localOffset: 31 }]);
+    expect(zipError(() => openZip(overlapping))).toBe("two entries overlap");
+    // A central directory listing entries out of their order in the file is fine.
+    expect(openZip(syntheticZip([{ name: "a", data: "x" }, { name: "b", data: "y" }, { name: "c", data: "z" }], { centralOrder: [2, 0, 1] })).names).toEqual(["c", "a", "b"]);
+    // The same entries, each where it was written, are read.
+    expect(openZip(syntheticZip([{ name: "a", data: inner, method: 0 }, { name: "b", data: "y", method: 0 }])).text("b")).toBe("y");
+  });
+
+  it("checks CRC-32 as ZIP writes it", () => {
+    expect(crc32(new TextEncoder().encode("123456789"))).toBe(0xcbf43926);
+    expect(crc32(new Uint8Array())).toBe(0);
+    expect(zipCrc32(new TextEncoder().encode("The quick brown fox"))).toBe(crc32(new TextEncoder().encode("The quick brown fox")));
+  });
+});
+
+describe("xmlTokens and xmlDecode", () => {
+  it("decodes only the five predefined entities and numeric references", () => {
+    expect(xmlDecode("a &lt;b&gt; &amp; &quot;c&quot; &apos;d&apos;")).toBe(`a <b> & "c" 'd'`);
+    expect(xmlDecode("&#65;&#x42;&#x1F48D;")).toBe("AB\u{1F48D}");
+    expect(xmlDecode("&#0;&#xD800;&#x110000;&#99999999;")).toBe("\ufffd\ufffd\ufffd\ufffd");
+    expect(xmlDecode("&nbsp; &bomb; &#xZZ; & plain")).toBe("&nbsp; &bomb; &#xZZ; & plain");
+    expect(xmlDecode("no entities")).toBe("no entities");
+  });
+
+  it("walks elements, attributes and text, without prefixes, passing comments and instructions over", () => {
+    const tokens = [...xmlTokens(`${XML}<!-- c --><a:root x="1" b:y='2 > 3'><t>one &amp; two</t><![CDATA[<raw>]]><e/><?pi x?></a:root>`)];
+    expect(tokens).toEqual([
+      { kind: "open", name: "root", attrs: { x: "1", "b:y": "2 > 3" }, selfClosing: false },
+      { kind: "open", name: "t", attrs: {}, selfClosing: false },
+      { kind: "text", text: "one & two" },
+      { kind: "close", name: "t" },
+      { kind: "text", text: "<raw>" },
+      { kind: "open", name: "e", attrs: {}, selfClosing: true },
+      { kind: "close", name: "e" },
+      { kind: "close", name: "root" },
+    ]);
+    expect([...xmlTokens("tail text")]).toEqual([{ kind: "text", text: "tail text" }]);
+    expect([...xmlTokens("<a\tb='&lt;'/>")]).toEqual([
+      { kind: "open", name: "a", attrs: { b: "<" }, selfClosing: true },
+      { kind: "close", name: "a" },
+    ]);
+  });
+
+  it("turns down a DTD or entity declaration, and XML cut short", () => {
+    const billion = `<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]><w:document><w:p><w:t>&lol2;</w:t></w:p></w:document>`;
+    expect(() => [...xmlTokens(billion)]).toThrow("the document declares a DTD, which isn't read");
+    expect(() => [...xmlTokens(`<!ENTITY x SYSTEM "file:///etc/passwd">`)]).toThrow("declares a DTD");
+    for (const cut of ["<a", "<!-- open", "<![CDATA[ open", "<?pi", '<a b="x>']) expect(() => [...xmlTokens(cut)], cut).toThrow("the document's XML is cut short");
+  });
+});
+
+describe("officeText", () => {
+  it("reads a Word document's paragraphs, with tabs and breaks, and not deleted text or field codes", () => {
+    const body = [
+      '<w:p><w:r><w:t>Repair</w:t></w:r><w:r><w:tab/><w:t xml:space="preserve"> ticket </w:t></w:r></w:p>',
+      "<w:p/>",
+      "<w:p><w:r><w:t>Line one</w:t><w:br/><w:t>Line two</w:t><w:cr/><w:t>three</w:t></w:r></w:p>",
+      "<w:p><w:del><w:r><w:delText>removed</w:delText></w:r></w:del><w:r><w:instrText>PAGE</w:instrText><w:t>kept</w:t><w:t/></w:r></w:p>",
+      "<w:p><w:r><w:t>Before box</w:t><w:pict><w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></w:pict><w:t> after</w:t></w:r></w:p>",
+      "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+      "<w:t>outside a paragraph</w:t>",
+    ].join("");
+    expect(officeText("docx", docx([{ name: "word/document.xml", data: W(body) }]), 1000)).toBe("Repair\t ticket\n\nLine one\nLine two\nthree\nkept\nIn the box\nBefore box after\nCell");
+    expect(officeText("docx", syntheticDocx(["Résumé & <notes>", "Second"]), 1000)).toBe("Résumé & <notes>\nSecond");
+  });
+
+  it("reads a workbook's sheets in the workbook's order, with shared strings, numbers, booleans and inline strings", () => {
+    const book = syntheticXlsx([
+      { name: "Prices", rows: [["Metal", "Per gram", "In stock"], ["Gold 14k", 61.5, true], [null, null, null], ["Silver", 0.95, false]] },
+      { name: "Notes", rows: [["Polish before display"]] },
+    ]);
+    expect(officeText("xlsx", book, 1000)).toBe("Prices\nMetal | Per gram | In stock\nGold 14k | 61.5 | TRUE\nSilver | 0.95 | FALSE\n\nNotes\nPolish before display");
+    const odd = syntheticZip([
+      { name: "xl/workbook.xml", data: `<workbook><sheets><sheet name="Odd" r:id="rId1"/></sheets></workbook>` },
+      { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="/xl/worksheets/odd.xml"/></Relationships>` },
+      { name: "xl/sharedStrings.xml", data: `<sst><si><r><t>Ru</t></r><r><t>by</t></r><rPh><t>PHONETIC</t></rPh></si><si><t/></si><si/><si><t>after empty</t></si></sst>` },
+      {
+        name: "xl/worksheets/odd.xml",
+        data: `<worksheet><sheetData><row><c t="s"><v>0</v></c><c t="s"><v>7</v></c><c t="s"><v>x</v></c><c t="inlineStr"><is><t>inline</t></is></c><c t="str"><f>A1</f><v>formula</v></c><c t="e"><v>#DIV/0!</v></c><c t="b"><v>2</v></c><c><v/></c><c t="s"><v>1</v></c><c t="s"><v>3</v></c></row><row/></sheetData></worksheet>`,
+      },
+    ]);
+    expect(officeText("xlsx", odd, 1000)).toBe("Odd\nRuby | inline | formula | #DIV/0! | 2 | after empty");
+  });
+
+  it("follows only relationships inside the workbook, and falls back to the sheets' numbers", () => {
+    const zip = syntheticZip([
+      { name: "xl/workbook.xml", data: `<workbook><sheets><sheet name="Out" r:id="rId1"/><sheet name="Ext" r:id="rId2"/><sheet name="Gone" r:id="rId3"/><sheet name="NoId"/><sheet name="Up" r:id="rId4"/></sheets></workbook>` },
+      {
+        name: "xl/_rels/workbook.xml.rels",
+        data: `<Relationships><Relationship Id="rId1" Target="../evil.xml"/><Relationship Id="rId2" Target="worksheets/sheet3.xml" TargetMode="External"/><Relationship Id="rId3" Target="worksheets/missing.xml"/><Relationship Id="rId4" Target="worksheets/../worksheets/sheet2.xml"/><Relationship Target="worksheets/sheet1.xml"/></Relationships>`,
+      },
+      { name: "evil.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>escaped</t></is></c></row></sheetData></worksheet>` },
+      { name: "xl/worksheets/sheet3.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>three</t></is></c></row></sheetData></worksheet>` },
+      { name: "xl/worksheets/sheet10.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>ten</t></is></c></row></sheetData></worksheet>` },
+      { name: "xl/worksheets/sheet2.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>two</t></is></c></row></sheetData></worksheet>` },
+    ]);
+    // No sheet resolves inside xl/, so the sheets are read in their numbers' order, without names.
+    expect(officeText("xlsx", zip, 1000)).toBe("two\n\nthree\n\nten");
+    const noRels = syntheticZip([
+      { name: "xl/workbook.xml", data: `<workbook/>` },
+      { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>` },
+      { name: "xl/worksheets/sheet1b.xml", data: `<worksheet><sheetData><row><c><v>2</v></c></row></sheetData></worksheet>` },
+    ]);
+    // A sheet file without a number in its name comes first.
+    expect(officeText("xlsx", noRels, 1000)).toBe("2\n\n1");
+  });
+
+  it("reads a deck's slides in the deck's order, a blank line apart", () => {
+    expect(officeText("pptx", syntheticPptx([["Spring trunk show", "April 4"], [], ["Sapphires"]]), 1000)).toBe("Spring trunk show\nApril 4\n\n\nSapphires");
+    const breaks = syntheticZip([
+      { name: "ppt/presentation.xml", data: `<p:presentation/>` },
+      { name: "ppt/slides/slide2.xml", data: `<p:sld><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:sld>` },
+      { name: "ppt/slides/slide1.xml", data: `<p:sld><a:p><a:r><a:t>First</a:t></a:r><a:br/><a:r><a:t>line</a:t><a:t/></a:r></a:p><a:p></a:p><a:t>stray</a:t></p:sld>` },
+      { name: "ppt/slides/draft.xml", data: `<p:sld><a:p><a:r><a:t>Not a slide</a:t></a:r></a:p></p:sld>` },
+      { name: "ppt/notesSlides/notesSlide1.xml", data: `<p:notes><a:p><a:r><a:t>Speaker notes</a:t></a:r></a:p></p:notes>` },
+    ]);
+    expect(officeText("pptx", breaks, 1000)).toBe("First\nline\n\nSecond");
+  });
+
+  it("stops reading once the text passes the character limit", () => {
+    const paragraphs = Array.from({ length: 50 }, (_, i) => `Paragraph ${i}`);
+    expect(officeText("docx", syntheticDocx(paragraphs), 30).split("\n")).toHaveLength(3);
+    const rows = Array.from({ length: 50 }, (_, i) => [`Row ${i}`]);
+    expect(officeText("xlsx", syntheticXlsx([{ name: "A", rows }, { name: "B", rows }]), 20)).toBe("A\nRow 0\nRow 1\nRow 2\nRow 3");
+    expect(officeText("xlsx", syntheticXlsx([{ name: "A", rows: [["long row text here"]] }, { name: "B", rows }]), 20)).toBe("A\nlong row text here");
+    expect(officeText("xlsx", syntheticXlsx([{ name: "N".repeat(30), rows: [] }, { name: "B", rows }]), 20)).toBe("N".repeat(30));
+    expect(officeText("pptx", syntheticPptx([["slide one text"], ["slide two text"], ["three"]]), 20)).toBe("slide one text\n\nslide two text");
+    expect(officeText("pptx", syntheticPptx([["a", "b", "c", "d", "e", "f"]]), 4)).toBe("a\nb\nc");
+  });
+
+  it("turns down a file that isn't the format its extension says", () => {
+    const word = syntheticDocx(["x"]);
+    expect(() => officeText("xlsx", word, 100)).toThrow(new OfficeFileError("the file isn't an Excel workbook"));
+    expect(() => officeText("pptx", word, 100)).toThrow(new OfficeFileError("the file isn't a PowerPoint deck"));
+    expect(() => officeText("docx", syntheticPptx([["x"]]), 100)).toThrow(new OfficeFileError("the file isn't a Word document"));
+    expect(() => officeText("docx", docx([{ name: "word/document.xml", data: `<!DOCTYPE x [<!ENTITY a "b">]><w:p><w:t>&a;</w:t></w:p>` }]), 100)).toThrow(OfficeFileError);
+    expect(new OfficeFileError("x").name).toBe("OfficeFileError");
+    expect(new ZipError("x").name).toBe("ZipError");
+  });
+});
+
+describe("fileContentText for Office files", () => {
+  it("reads .docx, .xlsx and .pptx, and leaves macro-enabled and old binary Office files to their names", () => {
+    expect(FILE_CONTENT_EXTENSIONS).toMatchObject({ docx: "docx", xlsx: "xlsx", pptx: "pptx" });
+    for (const ext of ["docm", "xlsm", "pptm", "doc", "xls", "ppt", "dotx", "xltx", "potx"]) expect(Object.hasOwn(FILE_CONTENT_EXTENSIONS, ext), ext).toBe(false);
+  });
+
+  it("cuts the text at the character limit and marks it truncated", async () => {
+    expect(await fileContentText("docx", syntheticDocx(["one", "two", "three"]), 9)).toEqual({ text: "one\ntwo", truncated: true });
+    expect(await fileContentText("xlsx", syntheticXlsx([{ name: "S", rows: [["a", 1]] }]), 100)).toEqual({ text: "S\na | 1", truncated: false });
+    expect(await fileContentText("pptx", syntheticPptx([["Slide"]]), 100)).toEqual({ text: "Slide", truncated: false });
+    await expect(fileContentText("docx", new TextEncoder().encode("not a zip at all, just text"), 100)).rejects.toBeInstanceOf(ZipError);
+  });
+});

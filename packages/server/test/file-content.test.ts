@@ -18,7 +18,7 @@ import {
   type MemoryStore,
   type StoredEvent,
 } from "@karatos/core";
-import { dropboxDocMock, notionDocMock, docMockFetch } from "@karatos/connector-testkit";
+import { dropboxDocMock, notionDocMock, docMockFetch, syntheticDocx, syntheticPptx, syntheticXlsx, syntheticZip } from "@karatos/connector-testkit";
 import { dropboxConnector, dropboxContentFetcher, notionConnector, notionContentFetcher } from "@karatos/connectors";
 import { loadMigrations, migrate, PostgresDocChunkStore, PostgresFileContentStore, type SqlClient } from "@karatos/store-postgres";
 import { createFileSearch, instanceFileContentFetchers, loadInstanceConfig, readFileEvents, type FileSearch } from "../src/index.js";
@@ -188,6 +188,45 @@ describe("file search with Dropbox content, end to end", () => {
     await syncDropbox("incrementalSync");
     expect((await search(memory, { sources: ["dropbox"], fetchers: [fetcher], store }, { index, exclude: "*:HR" }).sync()).content).toMatchObject({ files: 0, dropped: 1 });
     expect(await store.list(ORG)).toEqual([]);
+  });
+});
+
+describe("file search with Office files", () => {
+  const APP = { appKey: "k".repeat(15), appSecret: "s".repeat(15), refreshToken: "r".repeat(64) };
+  const secret = "Hidden appraisal note";
+
+  it("finds Word, Excel and PowerPoint files by their text, and dead-letters a hostile one without its text", async () => {
+    const mock = dropboxDocMock({
+      ...APP,
+      accountId: "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc",
+      appScopes: ["account_info.read", "files.metadata.read", "files.content.read"],
+      files: [
+        { path: "/Shop" },
+        { path: "/Shop/Care guide.docx", content: syntheticDocx(["Ultrasonic cleaning", "Never for opals or emeralds"]), serverModified: "2026-11-01T09:00:00Z" },
+        { path: "/Shop/Stock.xlsx", content: syntheticXlsx([{ name: "Loose stones", rows: [["Stone", "Carat"], ["Tanzanite", 2.1]] }]), serverModified: "2026-11-01T09:00:00Z" },
+        { path: "/Shop/Show.pptx", content: syntheticPptx([["Bridal event"], ["Moissanite pricing"]]), serverModified: "2026-11-01T09:00:00Z" },
+        { path: "/Shop/Locked.docx", content: syntheticZip([{ name: "word/document.xml", data: `<w:p><w:t>${secret}</w:t></w:p>`, flags: 1 }]), serverModified: "2026-11-01T09:00:00Z" },
+        { path: "/Shop/Macros.docm", content: syntheticDocx(["Macro text"]), serverModified: "2026-11-01T09:00:00Z" },
+      ],
+    });
+    const memory = new InMemoryStore();
+    const connector = dropboxConnector({ ...APP, folder: "/Shop", fetch: mock.fetch, sleep: noSleep, now: () => NOW });
+    for await (const batch of connector.historicalImport({ organizationId: ORG, cursor: null })) {
+      for (const raw of batch.events as Omit<EventEnvelope, "organizationId" | "source">[]) await memory.appendEvent({ ...raw, organizationId: ORG, source: "dropbox", occurredAt: raw.occurredAt ?? raw.receivedAt });
+    }
+    const store = new InMemoryFileContentStore();
+    const files = search(memory, { sources: ["dropbox"], fetchers: [dropboxContentFetcher({ ...APP, fetch: mock.fetch, sleep: noSleep })], store });
+    const counts = await files.sync();
+    // Four Office files are read; the macro-enabled one is left to its name.
+    expect(counts.content).toMatchObject({ files: 4, fetched: 3, failed: 1 });
+    expect((await files.search("opals emeralds"))[0]).toMatchObject({ title: "Care guide.docx", content: "file_text" });
+    expect((await files.search("tanzanite"))[0]).toMatchObject({ title: "Stock.xlsx", content: "file_text" });
+    expect((await files.search("moissanite pricing"))[0]).toMatchObject({ title: "Show.pptx", content: "file_text" });
+    expect(memory.deadLetters).toHaveLength(1);
+    expect(memory.deadLetters[0]).toMatchObject({ reason: "file content fetch failed", issues: [{ path: "content", message: "ZipError: the archive is encrypted" }], raw: { format: "docx", attempt: 1 } });
+    expect(JSON.stringify(memory.deadLetters)).not.toContain(secret);
+    expect(JSON.stringify(await store.list(ORG))).not.toContain(secret);
+    expect((await files.search("hidden appraisal note")).every((h) => h.content !== "file_text" || h.title !== "Locked.docx")).toBe(true);
   });
 });
 

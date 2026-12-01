@@ -33,6 +33,8 @@ export interface DocMockResponse {
   body?: unknown;
   /** A body sent as written instead of as JSON, such as a CSV file. Its content type goes in `headers`. */
   text?: string;
+  /** A binary body, such as a ZIP archive. Its content type goes in `headers`. */
+  bytes?: Uint8Array;
   headers?: Record<string, string>;
 }
 
@@ -189,6 +191,7 @@ export function docMockFetch(mock: DocMock): DocMockFetch {
 
     const body = method === "GET" || method === "HEAD" ? "" : await request.text();
     const response = found.route.respond({ method, url, headers: request.headers, body }, found.params);
+    if (response.bytes !== undefined) return new Response(new Uint8Array(response.bytes), { status: response.status, headers: { "content-type": "application/octet-stream", ...response.headers } });
     if (response.text !== undefined) return new Response(response.text, { status: response.status, headers: { "content-type": "text/plain; charset=utf-8", ...response.headers } });
     return json(response.status, response.body, response.headers);
   };

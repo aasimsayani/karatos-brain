@@ -9,7 +9,8 @@ import { sha256Hex } from "./vendor-docs.js";
  *
  * Content is read only where the connector's existing access already
  * allows it, and only for text formats:
- * - Dropbox (`dropbox`): plain text, Markdown, CSV and PDF files, with
+ * - Dropbox (`dropbox`): plain text, Markdown, CSV, PDF, Word (.docx), Excel
+ *   (.xlsx) and PowerPoint (.pptx) files, with
  *   `POST /2/files/download` and the `files.content.read` scope the app is
  *   already approved with for file imports.
  * - OneDrive and SharePoint (`microsoft_onedrive`): the same formats, with
@@ -34,10 +35,14 @@ export const FILE_CONTENT_METADATA_ONLY = {
 } as const;
 
 /** How a file's bytes are turned into text. Notion pages come as blocks. */
-export type FileContentFormat = "text" | "markdown" | "csv" | "pdf" | "notion_blocks";
+export type FileContentFormat = "text" | "markdown" | "csv" | "pdf" | "docx" | "xlsx" | "pptx" | "notion_blocks";
 
-/** The file extensions whose text is read, and how. Everything else is indexed by its name only. */
-export const FILE_CONTENT_EXTENSIONS: Readonly<Record<string, FileContentFormat>> = { txt: "text", md: "markdown", csv: "csv", pdf: "pdf" };
+/**
+ * The file extensions whose text is read, and how. Everything else is indexed
+ * by its name only: macro-enabled Office files (.docm, .xlsm, .pptm), the old
+ * binary Office formats (.doc, .xls, .ppt) and images among them.
+ */
+export const FILE_CONTENT_EXTENSIONS: Readonly<Record<string, FileContentFormat>> = { txt: "text", md: "markdown", csv: "csv", pdf: "pdf", docx: "docx", xlsx: "xlsx", pptx: "pptx" };
 
 /** The largest file downloaded, in bytes. A larger one is indexed by its name only. */
 export const FILE_CONTENT_MAX_BYTES = 10 * 1024 * 1024;
