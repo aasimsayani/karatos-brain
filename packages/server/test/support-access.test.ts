@@ -140,6 +140,22 @@ describe("support access: which routes the support key reaches", () => {
     // The same route searches the business's own files with ?corpus=files or all: business data, so never the support key.
     const search = brainRoutes(appOptions(new InMemoryStore())).filter((r) => r.pattern.test("/v1/docs/search"));
     expect(search.map((r) => [r.method, r.access])).toEqual([["GET", "instance"]]);
+    // Threshold suggestions are worked out from the store's own customers and bench jobs: business data, so never the support key.
+    expect(table().find((r) => r.name === "GET /v1/thresholds/suggestions")).toMatchObject({ access: "instance" });
+  });
+
+  it("turns the support key down on threshold suggestions, before reading any history", async () => {
+    const read: string[] = [];
+    const thresholds = { storeHours: storeHours("America/Chicago") };
+    const { call, memory } = await start({ thresholds });
+    const recentSignals = memory.recentSignals.bind(memory);
+    memory.recentSignals = async (org, limit, kinds) => (read.push(org), recentSignals(org, limit, kinds));
+    const res = await call("/v1/thresholds/suggestions", { auth: SUPPORT_KEY });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: SUPPORT_KEY_REFUSAL });
+    expect(read).toEqual([]);
+    expect((await call("/v1/thresholds/suggestions", { auth: INSTANCE_KEY })).status).toBe(200);
+    expect(read).toEqual([ORG, ORG]);
   });
 
   it("turns the support key down on a search of the business's files, before searching", async () => {

@@ -164,6 +164,8 @@ const server = createServer(
     files: fileSearch,
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
+    // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config) },
     support: {
       instanceName: config.INSTANCE_NAME,
       version,
