@@ -18,8 +18,8 @@ const OAUTH = "https://developers.dropbox.com/oauth-guide";
 export interface DropboxMockFile {
   /** The path as shown, such as `/Statements/2026-10.csv`. */
   path: string;
-  /** Omit for a folder. */
-  content?: string | undefined;
+  /** Omit for a folder. Bytes for a binary file, such as a Word document. */
+  content?: string | Uint8Array | undefined;
   serverModified?: string | undefined;
   /** False for a file Dropbox can't download, such as a Google Doc. */
   downloadable?: boolean | undefined;
@@ -59,14 +59,13 @@ export interface DropboxMock {
   readonly signIns: number;
 }
 
-type Item = { path: string; lower: string; id: string; folder: boolean; content: string; serverModified: string; rev: string; downloadable: boolean };
+type Item = { path: string; lower: string; id: string; folder: boolean; content: Buffer; serverModified: string; rev: string; downloadable: boolean };
 type Change = { kind: "put"; item: Item } | { kind: "delete"; path: string; lower: string };
 
 const error = (status: number, summary: string, extra: Record<string, unknown> = {}): DocMockResponse => ({ status, body: { error_summary: `${summary}/..`, error: { ".tag": summary.split("/")[0], ...extra } } });
 const sha = (data: Buffer) => createHash("sha256").update(data).digest();
 /** Dropbox's content hash: SHA-256 over the SHA-256 of each 4 MB block. */
-const contentHash = (text: string) => {
-  const data = Buffer.from(text, "utf8");
+const contentHash = (data: Buffer) => {
   const blocks: Buffer[] = [];
   for (let i = 0; i < data.length; i += 4 * 1024 * 1024) blocks.push(sha(data.subarray(i, i + 4 * 1024 * 1024)));
   return createHash("sha256").update(Buffer.concat(blocks)).digest("hex");
@@ -99,7 +98,7 @@ export function dropboxDocMock(data: DropboxMockData): DropboxMock {
       lower,
       id: existing?.id ?? `id:a4ayc_80_OEAAAAAAAAA${String(ids).padStart(3, "0")}`,
       folder: file.content === undefined,
-      content: file.content ?? "",
+      content: Buffer.from(file.content ?? ""),
       serverModified: file.serverModified ?? "2026-10-01T10:00:00Z",
       rev: `0157a${String(ids).padStart(8, "0")}`,
       downloadable: file.downloadable ?? true,
@@ -131,7 +130,7 @@ export function dropboxDocMock(data: DropboxMockData): DropboxMock {
           client_modified: i.serverModified,
           server_modified: i.serverModified,
           rev: i.rev,
-          size: Buffer.byteLength(i.content, "utf8"),
+          size: i.content.byteLength,
           is_downloadable: i.downloadable,
           content_hash: contentHash(i.content),
           sharing_info: { read_only: false, parent_shared_folder_id: "84528192421", modified_by: "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc" },
@@ -299,7 +298,7 @@ export function dropboxDocMock(data: DropboxMockData): DropboxMock {
           if (!item) return error(409, "path/not_found");
           if (item.folder) return error(409, "path/not_file");
           if (!item.downloadable) return error(409, "unsupported_file");
-          return { status: 200, text: item.content, headers: { "content-type": "application/octet-stream", "Dropbox-API-Result": JSON.stringify(metadata(item)).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`) } };
+          return { status: 200, bytes: item.content, headers: { "content-type": "application/octet-stream", "Dropbox-API-Result": JSON.stringify(metadata(item)).replace(/[\u007f-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`) } };
         },
       },
     ],

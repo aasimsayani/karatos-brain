@@ -24,8 +24,8 @@ export const MICROSOFT_MOCK_DOWNLOAD = "https://karatos-test.sharepoint.com";
 export interface MicrosoftOneDriveMockFile {
   /** The path below the library's root, such as `Statements/2026-10.csv`. */
   path: string;
-  /** Omit for a folder. */
-  content?: string | undefined;
+  /** Omit for a folder. Bytes for a binary file, such as a Word document. */
+  content?: string | Uint8Array | undefined;
   modified?: string | undefined;
   mimeType?: string | undefined;
 }
@@ -70,7 +70,7 @@ export interface MicrosoftOneDriveMock {
   readonly signIns: number;
 }
 
-type Item = { id: string; path: string; lower: string; folder: boolean; content: string; modified: string; created: string; mimeType: string };
+type Item = { id: string; path: string; lower: string; folder: boolean; content: Buffer; modified: string; created: string; mimeType: string };
 type Change = { kind: "put"; item: Item } | { kind: "delete"; id: string; name: string };
 /** A delta token read back: the generation, the log position it was taken at, where a change round ends, the offset, and whether it is a listing. */
 type Token = { g: number; at: number; end: number | null; offset: number; listing: boolean };
@@ -99,7 +99,7 @@ export function microsoftOneDriveDocMock(data: MicrosoftOneDriveMockData): Micro
       path: file.path,
       lower,
       folder: file.content === undefined,
-      content: file.content ?? "",
+      content: Buffer.from(file.content ?? ""),
       modified: file.modified ?? "2026-10-01T10:00:00Z",
       created: existing?.created ?? file.modified ?? "2026-10-01T10:00:00Z",
       mimeType: file.mimeType ?? "application/octet-stream",
@@ -138,7 +138,7 @@ export function microsoftOneDriveDocMock(data: MicrosoftOneDriveMockData): Micro
     const full: Record<string, unknown> = {
       id: i.id,
       name: name(i.path),
-      size: i.folder ? 0 : Buffer.byteLength(i.content, "utf8"),
+      size: i.folder ? 0 : i.content.byteLength,
       createdDateTime: i.created,
       lastModifiedDateTime: i.modified,
       eTag: `"{${i.id}},1"`,
@@ -307,7 +307,7 @@ export function microsoftOneDriveDocMock(data: MicrosoftOneDriveMockData): Micro
           link.used = true;
           const item = [...items.values()].find((i) => i.id === link.id);
           if (!item) return graphError(404, "itemNotFound", "The resource could not be found.");
-          return { status: 200, text: item.content, headers: { "content-type": "application/octet-stream", "content-length": String(Buffer.byteLength(item.content, "utf8")) } };
+          return { status: 200, bytes: item.content, headers: { "content-type": "application/octet-stream", "content-length": String(item.content.byteLength) } };
         },
       },
     ],
