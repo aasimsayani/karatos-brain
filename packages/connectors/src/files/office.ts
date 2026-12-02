@@ -15,13 +15,17 @@ import { openZip, type ZipArchive, type ZipLimits } from "./zip.js";
  *   reader: their extensions aren't read (FILE_CONTENT_EXTENSIONS).
  *
  * What is read:
- * - Word: word/document.xml, one line a paragraph, with tabs and line breaks.
- * - Excel: each sheet in the workbook's order, its name on a line, then one
- *   line a row, cells joined with " | " as the CSV reader does. Shared
- *   strings, inline strings, numbers as stored (a date is its serial number),
- *   TRUE/FALSE and error values.
+ * - Word: word/document.xml, one line a paragraph, with tabs and line breaks;
+ *   then the headers, footers, footnotes, endnotes and comments the document's
+ *   relationships name, each kind under its label.
+ * - Excel: each sheet in the workbook's order, its name on a line (marked
+ *   "(hidden)" when hidden), then one line a row, cells joined with " | " as
+ *   the CSV reader does. Shared strings, inline strings, TRUE/FALSE and error
+ *   values; a number in a date or time format as an ISO date and time (see
+ *   excelDate), any other number as stored.
  * - PowerPoint: each slide in the deck's order, its text runs, one line a
- *   paragraph, slides apart by a blank line.
+ *   paragraph, then its speaker notes under "Notes:"; slides apart by a blank
+ *   line.
  *
  * Reading stops once the text runs past the character limit; the caller cuts
  * it there and marks the file truncated. Errors carry fixed sentences only.
@@ -141,9 +145,8 @@ const need = (zip: ZipArchive, name: string, what: string): string => {
   return text;
 };
 
-/** Word: each paragraph of word/document.xml as a line, a text box's paragraphs before the one holding it. Deleted text and field codes aren't read. */
-function docxText(zip: ZipArchive, lines: Lines): void {
-  const xml = need(zip, "word/document.xml", "a Word document");
+/** Each paragraph of a Word part (WordprocessingML), a text box's paragraphs before the one holding it. Deleted text and field codes aren't read. */
+function* wordParagraphs(xml: string): Generator<string> {
   const open: string[][] = [];
   let inText = false;
   for (const token of xmlTokens(xml)) {
@@ -157,25 +160,85 @@ function docxText(zip: ZipArchive, lines: Lines): void {
       if (token.name === "t") inText = false;
       else if (token.name === "p" && paragraph) {
         open.pop();
-        lines.push(paragraph.join("").trim());
-        if (lines.full) return;
+        yield paragraph.join("").trim();
       }
     } else if (inText && paragraph) paragraph.push(token.text);
   }
 }
 
-/** The targets of a part's relationships, by id, resolved against `dir` and kept only when they stay under it. */
-function relationships(zip: ZipArchive, path: string, dir: string): Map<string, string> {
-  const out = new Map<string, string>();
+/** The Word parts read after the body, by the end of their relationship type, in this order, each kind under its label. */
+const WORD_PARTS: [type: string, label: string][] = [
+  ["/header", "Header:"],
+  ["/footer", "Footer:"],
+  ["/footnotes", "Footnotes:"],
+  ["/endnotes", "Endnotes:"],
+  ["/comments", "Comments:"],
+];
+
+/**
+ * Word: each paragraph of word/document.xml as a line; then each kind of part
+ * in WORD_PARTS that the document's relationships name, under its label,
+ * leaving out empty paragraphs and a paragraph already read under the same
+ * label (the same footer in each section, say).
+ */
+function docxText(zip: ZipArchive, lines: Lines): void {
+  const xml = need(zip, "word/document.xml", "a Word document");
+  for (const paragraph of wordParagraphs(xml)) {
+    lines.push(paragraph);
+    if (lines.full) return;
+  }
+  const rels = [...relationships(zip, "word/_rels/document.xml.rels", "word/").values()];
+  const read = new Set<string>();
+  for (const [type, label] of WORD_PARTS) {
+    const seen = new Set<string>();
+    let labelled = false;
+    for (const rel of rels) {
+      if (!rel.type.endsWith(type) || !/^word\/[^/]+\.xml$/.test(rel.target)) continue;
+      const part = zip.text(rel.target);
+      if (part === undefined || read.has(rel.target)) continue;
+      read.add(rel.target);
+      for (const paragraph of wordParagraphs(part)) {
+        if (!paragraph || seen.has(paragraph)) continue;
+        seen.add(paragraph);
+        if (!labelled) {
+          lines.push("");
+          lines.push(label);
+          labelled = true;
+        }
+        lines.push(paragraph);
+        if (lines.full) return;
+      }
+    }
+  }
+}
+
+/**
+ * Where a relationship's target points, resolved against `dir` (an absolute
+ * target from the archive's root) with `.` and `..` parts worked out, or
+ * undefined when it climbs past the archive's root.
+ */
+export function resolvePartName(dir: string, target: string): string | undefined {
+  const parts: string[] = [];
+  for (const part of (target.startsWith("/") ? target.slice(1) : `${dir}${target}`).split("/")) {
+    if (part === "..") {
+      if (!parts.length) return undefined;
+      parts.pop();
+    } else if (part !== "." && part !== "") parts.push(part);
+  }
+  return parts.join("/");
+}
+
+/** A part's relationships by id (the first of an id stands), each with its type and its target inside the archive; each caller keeps only the targets its pattern allows. */
+function relationships(zip: ZipArchive, path: string, dir: string): Map<string, { type: string; target: string }> {
+  const out = new Map<string, { type: string; target: string }>();
   const xml = zip.text(path);
   if (xml === undefined) return out;
   for (const token of xmlTokens(xml)) {
     if (token.kind !== "open" || token.name !== "Relationship") continue;
     const id = token.attrs.Id;
-    let target = token.attrs.Target ?? "";
     if (!id || token.attrs.TargetMode === "External") continue;
-    target = target.startsWith("/") ? target.slice(1) : `${dir}${target}`;
-    if (target.startsWith(dir) && !target.split("/").includes("..")) out.set(id, target);
+    const target = resolvePartName(dir, token.attrs.Target ?? "");
+    if (target !== undefined && !out.has(id)) out.set(id, { type: token.attrs.Type ?? "", target });
   }
   return out;
 }
@@ -189,7 +252,7 @@ function ordered(zip: ZipArchive, part: string, rels: string, dir: string, eleme
     for (const token of xmlTokens(xml)) {
       if (token.kind !== "open" || token.name !== element) continue;
       const id = Object.entries(token.attrs).find(([k]) => local(k) === "id" && k.includes(":"))?.[1];
-      const path = id ? targets.get(id) : undefined;
+      const path = id ? targets.get(id)?.target : undefined;
       if (path && pattern.test(path) && zip.has(path) && !out.some((o) => o.path === path)) out.push({ path, attrs: token.attrs });
     }
   }
@@ -232,24 +295,30 @@ function xlsxText(zip: ZipArchive, lines: Lines): void {
     }
   }
   const sheets = ordered(zip, "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/", "sheet", /^xl\/worksheets\/[^/]+\.xml$/);
+  let date1904 = false;
+  for (const token of xmlTokens(zip.text("xl/workbook.xml")!)) {
+    if (token.kind === "open" && token.name === "workbookPr") date1904 = token.attrs.date1904 === "1" || token.attrs.date1904 === "true";
+  }
+  const styles = cellStyles(zip);
   for (const sheet of sheets) {
     if (lines.full) return;
     if (lines.out.length) lines.push("");
     const name = (sheet.attrs.name ?? "").trim();
-    if (name) lines.push(name);
+    const hidden = sheet.attrs.state === "hidden" || sheet.attrs.state === "veryHidden";
+    if (name || hidden) lines.push(hidden ? `${name} (hidden)`.trim() : name);
     const xml = zip.text(sheet.path)!;
     let row: string[] | null = null;
-    let cell: { type: string; value: string[] } | null = null;
+    let cell: { type: string; style: DateStyle | undefined; value: string[] } | null = null;
     let inValue = false;
     for (const token of xmlTokens(xml)) {
       if (token.kind === "open") {
         if (token.name === "row") row = [];
-        else if (token.name === "c" && row) cell = { type: token.attrs.t ?? "n", value: [] };
+        else if (token.name === "c" && row) cell = { type: token.attrs.t ?? "n", style: styles[styleIndex(token.attrs.s)], value: [] };
         else if ((token.name === "v" || token.name === "t") && cell) inValue = true;
       } else if (token.kind === "close") {
         if (token.name === "v" || token.name === "t") inValue = false;
         else if (token.name === "c" && cell && row) {
-          row.push(cellText(cell.type, cell.value.join(""), shared).trim());
+          row.push(cellText(cell.type, cell.value.join("").trim(), shared, cell.style, date1904).trim());
           cell = null;
         } else if (token.name === "row" && row) {
           const text = row.filter(Boolean).join(" | ");
@@ -262,39 +331,191 @@ function xlsxText(zip: ZipArchive, lines: Lines): void {
   }
 }
 
-/** A cell's text by its type: a shared string's index, TRUE/FALSE, or the value as stored. */
-function cellText(type: string, value: string, shared: readonly string[]): string {
+/** A cell's text by its type: a shared string's index, TRUE/FALSE, a number in a date or time format as excelDate writes it, or the value as stored. */
+function cellText(type: string, value: string, shared: readonly string[], style: DateStyle | undefined, date1904: boolean): string {
   if (type === "s") {
     const index = Number(value);
     return Number.isInteger(index) && index >= 0 && index < shared.length ? shared[index]! : "";
   }
   if (type === "b") return value === "1" ? "TRUE" : value === "0" ? "FALSE" : value;
+  if (type === "n" && style && NUMBER.test(value)) return excelDate(Number(value), style, date1904) ?? value;
   return value;
 }
 
-/** PowerPoint: each slide's paragraphs, in the deck's order. Notes and layouts aren't read. */
+/** A number as a cell stores it, not negative (no date is): no hex, no Infinity, nothing else Number() would also take. */
+const NUMBER = /^(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+
+/** What a date or time number format shows: a date, a time of day (with or without seconds), or elapsed time ([h]:mm:ss). */
+export interface DateStyle {
+  date: boolean;
+  time: boolean;
+  seconds: boolean;
+  elapsed: boolean;
+}
+
+/** The built-in number formats that show a date or time (ids 14 to 22 and 45 to 47), as Excel writes them for en-US. */
+const BUILT_IN_DATES: Record<number, string> = {
+  14: "m/d/yyyy",
+  15: "d-mmm-yy",
+  16: "d-mmm",
+  17: "mmm-yy",
+  18: "h:mm AM/PM",
+  19: "h:mm:ss AM/PM",
+  20: "h:mm",
+  21: "h:mm:ss",
+  22: "m/d/yyyy h:mm",
+  45: "mm:ss",
+  46: "[h]:mm:ss",
+  47: "mmss.0",
+};
+
+/**
+ * Whether a number format code shows a date or time, from its first section
+ * (the one for positive numbers), with quoted text, escaped and padding
+ * characters, colors, conditions and locales taken out: y or d is a date, h
+ * or s or AM/PM a time, and m a month unless an h or s is beside it.
+ * Undefined for any other format, and for a code longer than Excel allows.
+ */
+export function dateStyle(code: string): DateStyle | undefined {
+  if (code.length > 255) return undefined;
+  let elapsed = false;
+  const bare = code
+    .replace(/"[^"]*"|\\.|_.|\*./g, "")
+    .split(";")[0]!
+    .replace(/\[([^\]]*)\]/g, (_, inside: string) => {
+      if (!/^(?:h+|m+|s+)$/i.test(inside)) return "";
+      elapsed = true;
+      return inside;
+    })
+    .toLowerCase();
+  const ampm = /am\/pm|a\/p/.test(bare);
+  const letters = bare.replace(/am\/pm|a\/p/g, "");
+  const clock = /[hs]/.test(letters);
+  const date = /[yd]/.test(letters) || (letters.includes("m") && !clock);
+  const time = clock || ampm || elapsed;
+  if (!date && !time) return undefined;
+  return { date: date && !elapsed, time, seconds: letters.includes("s"), elapsed };
+}
+
+/** A cell's xf index, from its `s` attribute; anything that isn't one is the default style, 0. */
+const styleIndex = (s: string | undefined) => (s && /^\d{1,9}$/.test(s) ? Number(s) : 0);
+
+/**
+ * The date or time style of each cell format in xl/styles.xml (cellXfs, by
+ * index), from its number format: a custom one in numFmts, or a built-in one.
+ * Without the part every number is read as stored; a format it doesn't
+ * understand is too.
+ */
+function cellStyles(zip: ZipArchive): (DateStyle | undefined)[] {
+  const xml = zip.text("xl/styles.xml");
+  if (xml === undefined) return [];
+  // A format id is an unsigned integer; anything else matches no format.
+  const id = (value: string | undefined) => (value && /^\s*\d+\s*$/.test(value) ? Number(value) : -1);
+  const custom = new Map<number, string>();
+  const ids: number[] = [];
+  let within = "";
+  for (const token of xmlTokens(xml)) {
+    if (token.kind === "open" && (token.name === "numFmts" || token.name === "cellXfs")) within = token.name;
+    else if (token.kind === "close" && token.name === within) within = "";
+    else if (token.kind === "open" && within === "numFmts" && token.name === "numFmt") {
+      const at = id(token.attrs.numFmtId);
+      if (at >= 0 && !custom.has(at)) custom.set(at, token.attrs.formatCode ?? "");
+    } else if (token.kind === "open" && within === "cellXfs" && token.name === "xf") ids.push(id(token.attrs.numFmtId ?? "0"));
+  }
+  const byId = new Map<number, DateStyle | undefined>();
+  return ids.map((at) => {
+    if (!byId.has(at)) {
+      const code = custom.get(at) ?? (Object.hasOwn(BUILT_IN_DATES, at) ? BUILT_IN_DATES[at] : undefined);
+      byId.set(at, code === undefined ? undefined : dateStyle(code));
+    }
+    return byId.get(at);
+  });
+}
+
+const DAY_MS = 86_400_000;
+const two = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * A serial number as the date and time a format shows, in ISO order:
+ * `YYYY-MM-DD`, `YYYY-MM-DD hh:mm[:ss]` or `hh:mm[:ss]` (24-hour, rounded to
+ * the second; seconds only when the format shows them), or elapsed time as
+ * `h:mm:ss`. Serials count days from 1900-01-01 as 1, with Excel's 1900 leap
+ * year kept (60 is 1900-02-29, as Excel shows it), or from 1904-01-01 as 0 in
+ * the 1904 date system. Undefined, so the number is read as stored, for a
+ * negative serial, a date before the system's first day, or past 9999-12-31.
+ */
+export function excelDate(serial: number, style: DateStyle, date1904: boolean): string | undefined {
+  if (!(serial >= 0)) return undefined;
+  const total = Math.round(serial * 86_400);
+  const day = Math.floor(total / 86_400);
+  const seconds = total - day * 86_400;
+  if (day > (date1904 ? 2_957_003 : 2_958_465)) return undefined;
+  if (style.elapsed) return `${two(Math.floor(total / 3600))}:${two(Math.floor(total / 60) % 60)}:${two(total % 60)}`;
+  const clock = `${two(Math.floor(seconds / 3600))}:${two(Math.floor(seconds / 60) % 60)}${style.seconds ? `:${two(seconds % 60)}` : ""}`;
+  if (!style.date) return clock;
+  let date: string;
+  if (date1904) date = new Date(Date.UTC(1904, 0, 1) + day * DAY_MS).toISOString().slice(0, 10);
+  else if (day < 1) return undefined;
+  else if (day === 60) date = "1900-02-29";
+  else date = new Date(Date.UTC(1899, 11, day < 60 ? 31 : 30) + day * DAY_MS).toISOString().slice(0, 10);
+  return style.time ? `${date} ${clock}` : date;
+}
+
+/** Placeholders on a notes page that hold no notes: the slide's picture, its number, the date, header and footer. */
+const NOT_NOTES = new Set(["sldImg", "sldNum", "dt", "hdr", "ftr"]);
+
+/** Each paragraph of a slide or notes page (DrawingML); with `notes`, only the shapes that hold the notes. */
+function* slideParagraphs(xml: string, notes: boolean): Generator<string> {
+  let paragraph: string[] | null = null;
+  let inText = false;
+  // How deep in shapes the reader is, and the depth of a shape being passed over.
+  let shapes = 0;
+  let skipFrom = 0;
+  for (const token of xmlTokens(xml)) {
+    if (token.kind === "open") {
+      if (token.name === "sp") shapes++;
+      else if (notes && token.name === "ph" && !skipFrom && NOT_NOTES.has(token.attrs.type ?? "")) skipFrom = shapes;
+      else if (skipFrom) continue;
+      else if (token.name === "p") paragraph = [];
+      else if (token.name === "t") inText = true;
+      else if (paragraph && token.name === "br") paragraph.push("\n");
+    } else if (token.kind === "close") {
+      if (token.name === "sp") {
+        if (skipFrom === shapes) skipFrom = 0;
+        shapes = Math.max(0, shapes - 1);
+      } else if (token.name === "t") inText = false;
+      else if (token.name === "p" && paragraph) {
+        const text = paragraph.join("").trim();
+        paragraph = null;
+        if (text) yield text;
+      }
+    } else if (inText && paragraph) paragraph.push(token.text);
+  }
+}
+
+/** PowerPoint: each slide's paragraphs, in the deck's order, then its speaker notes under "Notes:". Layouts and masters aren't read. */
 function pptxText(zip: ZipArchive, lines: Lines): void {
   if (!zip.has("ppt/presentation.xml")) throw new OfficeFileError("the file isn't a PowerPoint deck");
   const slides = ordered(zip, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "ppt/", "sldId", /^ppt\/slides\/slide\d+\.xml$/);
   // The text only passes the limit at a paragraph, which returns, so each slide starts below it.
   for (const slide of slides) {
     if (lines.out.length) lines.push("");
-    let paragraph: string[] | null = null;
-    let inText = false;
-    for (const token of xmlTokens(zip.text(slide.path)!)) {
-      if (token.kind === "open") {
-        if (token.name === "p") paragraph = [];
-        else if (token.name === "t") inText = true;
-        else if (paragraph && token.name === "br") paragraph.push("\n");
-      } else if (token.kind === "close") {
-        if (token.name === "t") inText = false;
-        else if (token.name === "p" && paragraph) {
-          const text = paragraph.join("").trim();
-          if (text) lines.push(text);
-          paragraph = null;
-          if (lines.full) return;
-        }
-      } else if (inText && paragraph) paragraph.push(token.text);
+    for (const text of slideParagraphs(zip.text(slide.path)!, false)) {
+      lines.push(text);
+      if (lines.full) return;
+    }
+    // The slide's notes page, by the slide's own relationships, only from ppt/notesSlides/.
+    const file = slide.path.slice(slide.path.lastIndexOf("/") + 1);
+    const notes = [...relationships(zip, `ppt/slides/_rels/${file}.rels`, "ppt/slides/").values()].find((rel) => rel.type.endsWith("/notesSlide") && /^ppt\/notesSlides\/[^/]+\.xml$/.test(rel.target) && zip.has(rel.target));
+    if (!notes) continue;
+    let labelled = false;
+    for (const text of slideParagraphs(zip.text(notes.target)!, true)) {
+      if (!labelled) {
+        lines.push("Notes:");
+        labelled = true;
+      }
+      lines.push(text);
+      if (lines.full) return;
     }
   }
 }
