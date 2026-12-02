@@ -1,3 +1,4 @@
+import type { Reasoner } from "@karatos/core";
 import type { DepartmentModule } from "./department.js";
 import { AWAITING_REPLY_RULE, awaitingReplyReasoner, REPLY_BUSINESS_HOURS } from "./departments/customer-match.js";
 import { STORE_HOURS, type StoreHours } from "./store-hours.js";
@@ -5,12 +6,12 @@ import { appraisals } from "./departments/appraisals.js";
 import { buying } from "./departments/buying.js";
 import { clienteling } from "./departments/clienteling.js";
 import { compliance } from "./departments/compliance.js";
-import { customOrders } from "./departments/custom-orders.js";
+import { CUSTOM_ORDER_PROGRESS_RULE, customOrderProgressReasoner, customOrders } from "./departments/custom-orders.js";
 import { finance } from "./departments/finance.js";
-import { inventory } from "./departments/inventory.js";
+import { AGED_STOCK_RULE, agedStockReasoner, inventory } from "./departments/inventory.js";
 import { marketing } from "./departments/marketing.js";
 import { metals } from "./departments/metals.js";
-import { repairs } from "./departments/repairs.js";
+import { REPAIR_FOLLOW_UP_RULE, repairFollowUpReasoner, repairs } from "./departments/repairs.js";
 import { sales } from "./departments/sales.js";
 
 export * from "./department.js";
@@ -73,6 +74,9 @@ export {
   type OpenRange,
   type StoreHours,
 } from "./store-hours.js";
+export { AGED_STOCK_RULE, agedStockReasoner, INVENTORY_AGED_DAYS } from "./departments/inventory.js";
+export { REPAIR_FOLLOW_UP_RULE, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS, repairFollowUpReasoner, type RepairPickupLimits } from "./departments/repairs.js";
+export { CUSTOM_DONE_STAGES, CUSTOM_ORDER_PROGRESS_RULE, CUSTOM_ORDER_STALLED_DAYS, customOrderProgressReasoner } from "./departments/custom-orders.js";
 export { appraisals, buying, clienteling, compliance, customOrders, finance, inventory, marketing, metals, repairs, sales };
 
 /** Every retail jewelry department, in the order a store usually adopts them. */
@@ -116,15 +120,44 @@ export interface RetailSettings {
   storeHours?: StoreHours;
   /** AWAITING_REPLY_HOURS: how many open hours a customer waits before awaiting-reply raises them. */
   awaitingReplyHours?: number;
+  /** INVENTORY_AGED_DAYS: how many days a piece sits, since it was received or last sold, before inventory raises it as aged. */
+  inventoryAgedDays?: number;
+  /** REPAIR_PICKUP_REMINDER_DAYS: how many days a finished repair waits before repairs says to remind the customer. */
+  repairPickupReminderDays?: number;
+  /** REPAIR_UNCLAIMED_DAYS: how many days a finished repair waits before repairs says to send a final notice. */
+  repairUnclaimedDays?: number;
+  /** CUSTOM_ORDER_STALLED_DAYS: how many days a custom order sits at one stage before custom orders raises it as stalled. */
+  customOrderStalledDays?: number;
 }
 
-/** The departments with the instance's settings applied: clienteling's awaiting-reply rule is rebuilt for the store's hours. */
+/** The rules the instance's settings rebuild, by name. A rule whose settings are all left out keeps its default. */
+function configuredRules(settings: RetailSettings): Map<string, Reasoner> {
+  const rules = new Map<string, Reasoner>();
+  if (settings.storeHours !== undefined || settings.awaitingReplyHours !== undefined) {
+    rules.set(AWAITING_REPLY_RULE, awaitingReplyReasoner(settings.storeHours ?? STORE_HOURS, settings.awaitingReplyHours ?? REPLY_BUSINESS_HOURS));
+  }
+  if (settings.inventoryAgedDays !== undefined) rules.set(AGED_STOCK_RULE, agedStockReasoner(settings.inventoryAgedDays));
+  if (settings.repairPickupReminderDays !== undefined || settings.repairUnclaimedDays !== undefined) {
+    rules.set(
+      REPAIR_FOLLOW_UP_RULE,
+      repairFollowUpReasoner({
+        ...(settings.repairPickupReminderDays !== undefined ? { reminderDays: settings.repairPickupReminderDays } : {}),
+        ...(settings.repairUnclaimedDays !== undefined ? { unclaimedDays: settings.repairUnclaimedDays } : {}),
+      }),
+    );
+  }
+  if (settings.customOrderStalledDays !== undefined) rules.set(CUSTOM_ORDER_PROGRESS_RULE, customOrderProgressReasoner(settings.customOrderStalledDays));
+  return rules;
+}
+
+/**
+ * The departments with the instance's settings applied: each rule a setting changes, such as clienteling's
+ * awaiting-reply rule for the store's hours, is rebuilt with it in place of the default.
+ */
 export function configureDepartments(departments: DepartmentModule[], settings: RetailSettings = {}): DepartmentModule[] {
-  if (settings.storeHours === undefined && settings.awaitingReplyHours === undefined) return departments;
-  const rule = awaitingReplyReasoner(settings.storeHours ?? STORE_HOURS, settings.awaitingReplyHours ?? REPLY_BUSINESS_HOURS);
-  return departments.map((d) =>
-    d.reasoners.some((r) => r.name === AWAITING_REPLY_RULE) ? { ...d, reasoners: d.reasoners.map((r) => (r.name === AWAITING_REPLY_RULE ? rule : r)) } : d,
-  );
+  const rules = configuredRules(settings);
+  if (rules.size === 0) return departments;
+  return departments.map((d) => (d.reasoners.some((r) => rules.has(r.name)) ? { ...d, reasoners: d.reasoners.map((r) => rules.get(r.name) ?? r) } : d));
 }
 
 /**

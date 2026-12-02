@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { STORE_HOURS } from "@karatos/retail";
-import { instanceBenchSettings, instanceProductionSettings, instanceStoreHours, loadInstanceConfig } from "../src/index.js";
+import { instanceBenchSettings, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "../src/index.js";
 
 const valid = {
   INSTANCE_NAME: "Fuse Jewelry",
@@ -214,6 +214,59 @@ describe("bench settings", () => {
     );
     expect(() => loadInstanceConfig({ ...base, BENCH_STAGE_LIMIT_DAYS: "casting=0" })).toThrow(/BENCH_STAGE_LIMIT_DAYS: "casting=0" needs whole days from 1 to 365/);
     for (const percent of ["0", "-1", "50.5", "three"]) expect(() => loadInstanceConfig({ ...base, BENCH_METAL_LOSS_PERCENT: percent }), percent).toThrow(/BENCH_METAL_LOSS_PERCENT/);
+  });
+});
+
+describe("retail day limits", () => {
+  const base = { INSTANCE_NAME: "Example Jewelers", ORGANIZATION_ID: "example-jewelers", INSTANCE_API_KEY: "b".repeat(64), SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres" };
+  const LIMITS = ["INVENTORY_AGED_DAYS", "REPAIR_PICKUP_REMINDER_DAYS", "REPAIR_UNCLAIMED_DAYS", "CUSTOM_ORDER_STALLED_DAYS"];
+
+  it("keeps the rules' defaults when unset or empty", () => {
+    for (const env of [base, { ...base, ...Object.fromEntries(LIMITS.map((name) => [name, ""])) }]) {
+      expect(instanceRetailLimits(loadInstanceConfig(env))).toEqual({ inventoryAgedDays: 270, repairPickupReminderDays: 30, repairUnclaimedDays: 180, customOrderStalledDays: 14 });
+    }
+  });
+
+  it("reads the store's own limits, to the ends of their ranges", () => {
+    const config = loadInstanceConfig({ ...base, INVENTORY_AGED_DAYS: "180", REPAIR_PICKUP_REMINDER_DAYS: "14", REPAIR_UNCLAIMED_DAYS: "365", CUSTOM_ORDER_STALLED_DAYS: "10" });
+    expect(instanceRetailLimits(config)).toEqual({ inventoryAgedDays: 180, repairPickupReminderDays: 14, repairUnclaimedDays: 365, customOrderStalledDays: 10 });
+    expect(loadInstanceConfig({ ...base, INVENTORY_AGED_DAYS: "1", CUSTOM_ORDER_STALLED_DAYS: "1", REPAIR_PICKUP_REMINDER_DAYS: "1", REPAIR_UNCLAIMED_DAYS: "2" })).toMatchObject({
+      INVENTORY_AGED_DAYS: 1,
+      CUSTOM_ORDER_STALLED_DAYS: 1,
+      REPAIR_PICKUP_REMINDER_DAYS: 1,
+      REPAIR_UNCLAIMED_DAYS: 2,
+    });
+    expect(loadInstanceConfig({ ...base, INVENTORY_AGED_DAYS: "1095", CUSTOM_ORDER_STALLED_DAYS: "365", REPAIR_PICKUP_REMINDER_DAYS: "365", REPAIR_UNCLAIMED_DAYS: "1825" })).toMatchObject({
+      INVENTORY_AGED_DAYS: 1095,
+      CUSTOM_ORDER_STALLED_DAYS: 365,
+      REPAIR_PICKUP_REMINDER_DAYS: 365,
+      REPAIR_UNCLAIMED_DAYS: 1825,
+    });
+  });
+
+  it("rejects values out of range, naming the setting", () => {
+    const bad: Record<string, string[]> = {
+      INVENTORY_AGED_DAYS: ["0", "1096", "90.5", "ninety"],
+      REPAIR_PICKUP_REMINDER_DAYS: ["0", "366", "7.5"],
+      REPAIR_UNCLAIMED_DAYS: ["1", "1826", "200.5"],
+      CUSTOM_ORDER_STALLED_DAYS: ["0", "366", "-3"],
+    };
+    for (const [name, values] of Object.entries(bad)) {
+      for (const v of values) expect(() => loadInstanceConfig({ ...base, [name]: v }), `${name}=${v}`).toThrow(new RegExp(`Invalid instance configuration: ${name}:`));
+    }
+  });
+
+  it("names the range for a final notice under 2 days, before comparing it with the reminder", () => {
+    expect(() => loadInstanceConfig({ ...base, REPAIR_UNCLAIMED_DAYS: "1" })).toThrow(/REPAIR_UNCLAIMED_DAYS: Too small: expected number to be >=2/);
+  });
+
+  it("needs the final notice after the reminder", () => {
+    for (const [reminder, unclaimed] of [["30", "30"], ["60", "45"], ["", "30"], ["180", ""]]) {
+      expect(() => loadInstanceConfig({ ...base, REPAIR_PICKUP_REMINDER_DAYS: reminder!, REPAIR_UNCLAIMED_DAYS: unclaimed! }), `${reminder}/${unclaimed}`).toThrow(
+        "Invalid instance configuration: REPAIR_UNCLAIMED_DAYS: must be more than REPAIR_PICKUP_REMINDER_DAYS",
+      );
+    }
+    expect(loadInstanceConfig({ ...base, REPAIR_PICKUP_REMINDER_DAYS: "30", REPAIR_UNCLAIMED_DAYS: "31" }).REPAIR_UNCLAIMED_DAYS).toBe(31);
   });
 });
 

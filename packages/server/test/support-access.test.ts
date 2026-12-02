@@ -140,7 +140,7 @@ describe("support access: which routes the support key reaches", () => {
     // The same route searches the business's own files with ?corpus=files or all: business data, so never the support key.
     const search = brainRoutes(appOptions(new InMemoryStore())).filter((r) => r.pattern.test("/v1/docs/search"));
     expect(search.map((r) => [r.method, r.access])).toEqual([["GET", "instance"]]);
-    // Threshold suggestions are worked out from the store's own customers and bench jobs: business data, so never the support key.
+    // Threshold suggestions are worked out from the store's own customers, sales, repairs and bench jobs: business data, so never the support key.
     expect(table().find((r) => r.name === "GET /v1/thresholds/suggestions")).toMatchObject({ access: "instance" });
   });
 
@@ -155,7 +155,8 @@ describe("support access: which routes the support key reaches", () => {
     expect(await res.json()).toEqual({ error: SUPPORT_KEY_REFUSAL });
     expect(read).toEqual([]);
     expect((await call("/v1/thresholds/suggestions", { auth: INSTANCE_KEY })).status).toBe(200);
-    expect(read).toEqual([ORG, ORG]);
+    // One read each for replies, bench work and stock.
+    expect(read).toEqual([ORG, ORG, ORG]);
   });
 
   it("turns the support key down on a search of the business's files, before searching", async () => {

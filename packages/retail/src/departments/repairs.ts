@@ -1,3 +1,4 @@
+import type { Reasoner } from "@karatos/core";
 import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
 import { calendarDaysSince, daysBetween, dollars, entityFrom, estimate, extractor, latestBySubject, recommend, signalFrom, value } from "../department.js";
@@ -19,8 +20,86 @@ const RepairStatusChanged = z.object({ ticketId: z.string().min(1), status: z.en
 
 type Ticket = z.infer<typeof RepairReceived>;
 const OPEN: RepairStatus[] = ["received", "at_bench", "sent_out"];
-const READY_REMINDER_DAYS = 30;
-const UNCLAIMED_REVIEW_DAYS = 180;
+/** Days a finished repair waits for its customer before the follow-up rule says to remind them: REPAIR_PICKUP_REMINDER_DAYS's default. */
+export const REPAIR_PICKUP_REMINDER_DAYS = 30;
+/** Days a finished repair waits before the follow-up rule says to send a final notice instead: REPAIR_UNCLAIMED_DAYS's default. */
+export const REPAIR_UNCLAIMED_DAYS = 180;
+/** The follow-up rule's name, by which an instance's own pickup limits put its rule in place of the default. */
+export const REPAIR_FOLLOW_UP_RULE = "repairs.follow-up";
+
+export interface RepairPickupLimits {
+  /** Days ready before a pickup reminder. */
+  reminderDays?: number;
+  /** Days ready before a final notice. More than reminderDays, or the reminder is never raised. */
+  unclaimedDays?: number;
+}
+
+/**
+ * Builds the follow-up rule: an open repair past its promised date, and a finished one waiting for its
+ * customer `reminderDays` or more (a reminder) or `unclaimedDays` or more (a final notice).
+ */
+export function repairFollowUpReasoner(limits: RepairPickupLimits = {}): Reasoner {
+  const reminderDays = limits.reminderDays ?? REPAIR_PICKUP_REMINDER_DAYS;
+  const unclaimedDays = limits.unclaimedDays ?? REPAIR_UNCLAIMED_DAYS;
+  if (!(reminderDays > 0)) throw new RangeError("the pickup reminder must be more than 0 days");
+  if (!(unclaimedDays > reminderDays)) throw new RangeError("the final notice must come more days after a repair is ready than the pickup reminder");
+  return {
+    name: REPAIR_FOLLOW_UP_RULE,
+    reason: ({ organizationId, signals, now }) => {
+      const tickets = latestBySubject(signals, ["repair.ticket"]);
+      const statuses = latestBySubject(signals, ["repair.status"]);
+      return [...tickets.entries()].flatMap(([key, ticketSignal]) => {
+        const statusSignal = statuses.get(key);
+        if (!statusSignal) return [];
+        const t = value<Ticket>(ticketSignal);
+        const status = value<{ status: RepairStatus }>(statusSignal).status;
+        const basedOn = [ticketSignal, statusSignal];
+        const base = { department: "repairs", organizationId, basedOn, now };
+
+        if (OPEN.includes(status)) {
+          const late = calendarDaysSince(t.promisedBy, now);
+          if (late <= 0) return [];
+          return [
+            recommend({
+              ...base,
+              key: `late_${t.ticketId}`,
+              summary: `Repair ${t.ticketId} (${t.itemDescription}) is ${late} days past its promised date and still ${status.replace("_", " ")}. Call the customer with an update today.`,
+              confidence: 0.9,
+              expectedImpact: "Keeps the customer's trust on a late repair",
+            }),
+          ];
+        }
+        if (status === "ready") {
+          const waiting = daysBetween(statusSignal.observedAt, now);
+          if (waiting >= unclaimedDays) {
+            return [
+              recommend({
+                ...base,
+                key: `unclaimed_${t.ticketId}`,
+                summary: `Repair ${t.ticketId} has been ready for ${waiting} days. Send a written final notice and follow your state's rules for unclaimed property before taking any other action.`,
+                confidence: 0.7,
+                expectedImpact: "Clears the safe and limits liability for unclaimed items",
+              }),
+            ];
+          }
+          if (waiting >= reminderDays) {
+            return [
+              recommend({
+                ...base,
+                key: `pickup_${t.ticketId}`,
+                summary: `Repair ${t.ticketId} (${t.itemDescription}) has been ready for ${waiting} days. Remind the customer to pick it up.`,
+                confidence: 0.85,
+                expectedImpact: "Collects the repair payment and frees safe space",
+                impact: estimate("protects", `The repair's ${dollars(t.estimateCents)} estimate, collected at pickup.`, () => t.estimateCents),
+              }),
+            ];
+          }
+        }
+        return [];
+      });
+    },
+  };
+}
 
 /** Repairs and service: every ticket from intake to pickup. */
 export const repairs: DepartmentModule = {
@@ -51,62 +130,5 @@ export const repairs: DepartmentModule = {
       return [];
     }),
   ],
-  reasoners: [
-    {
-      name: "repairs.follow-up",
-      reason: ({ organizationId, signals, now }) => {
-        const tickets = latestBySubject(signals, ["repair.ticket"]);
-        const statuses = latestBySubject(signals, ["repair.status"]);
-        return [...tickets.entries()].flatMap(([key, ticketSignal]) => {
-          const statusSignal = statuses.get(key);
-          if (!statusSignal) return [];
-          const t = value<Ticket>(ticketSignal);
-          const status = value<{ status: RepairStatus }>(statusSignal).status;
-          const basedOn = [ticketSignal, statusSignal];
-          const base = { department: "repairs", organizationId, basedOn, now };
-
-          if (OPEN.includes(status)) {
-            const late = calendarDaysSince(t.promisedBy, now);
-            if (late <= 0) return [];
-            return [
-              recommend({
-                ...base,
-                key: `late_${t.ticketId}`,
-                summary: `Repair ${t.ticketId} (${t.itemDescription}) is ${late} days past its promised date and still ${status.replace("_", " ")}. Call the customer with an update today.`,
-                confidence: 0.9,
-                expectedImpact: "Keeps the customer's trust on a late repair",
-              }),
-            ];
-          }
-          if (status === "ready") {
-            const waiting = daysBetween(statusSignal.observedAt, now);
-            if (waiting >= UNCLAIMED_REVIEW_DAYS) {
-              return [
-                recommend({
-                  ...base,
-                  key: `unclaimed_${t.ticketId}`,
-                  summary: `Repair ${t.ticketId} has been ready for ${waiting} days. Send a written final notice and follow your state's rules for unclaimed property before taking any other action.`,
-                  confidence: 0.7,
-                  expectedImpact: "Clears the safe and limits liability for unclaimed items",
-                }),
-              ];
-            }
-            if (waiting >= READY_REMINDER_DAYS) {
-              return [
-                recommend({
-                  ...base,
-                  key: `pickup_${t.ticketId}`,
-                  summary: `Repair ${t.ticketId} (${t.itemDescription}) has been ready for ${waiting} days. Remind the customer to pick it up.`,
-                  confidence: 0.85,
-                  expectedImpact: "Collects the repair payment and frees safe space",
-                  impact: estimate("protects", `The repair's ${dollars(t.estimateCents)} estimate, collected at pickup.`, () => t.estimateCents),
-                }),
-              ];
-            }
-          }
-          return [];
-        });
-      },
-    },
-  ],
+  reasoners: [repairFollowUpReasoner()],
 };

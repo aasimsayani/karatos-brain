@@ -3,15 +3,21 @@ import { BENCH_METAL_LOSS_SHARE, BENCH_STAGE_LIMIT_DAYS, benchJobs, LIMIT_STAGES
 import {
   addDays,
   businessHoursBetween,
+  CUSTOM_DONE_STAGES,
+  CUSTOM_ORDER_STALLED_DAYS,
   customerLinks,
   daysBetween,
   dayBounds,
+  INVENTORY_AGED_DAYS,
   latestBySubject,
   localDay,
+  REPAIR_PICKUP_REMINDER_DAYS,
+  REPAIR_UNCLAIMED_DAYS,
   REPLY_BUSINESS_HOURS,
   REPLY_LOOKBACK_DAYS,
   value,
   type CustomerTouch,
+  type RetailSettings,
   type StoreHours,
 } from "@karatos/retail";
 
@@ -23,7 +29,14 @@ import {
  */
 
 /** The settings calibrated, as they are named in the instance's environment. */
-export const CALIBRATED_SETTINGS = ["AWAITING_REPLY_HOURS", "BENCH_STAGE_LIMIT_DAYS", "BENCH_METAL_LOSS_PERCENT"] as const;
+export const CALIBRATED_SETTINGS = [
+  "AWAITING_REPLY_HOURS",
+  "BENCH_STAGE_LIMIT_DAYS",
+  "BENCH_METAL_LOSS_PERCENT",
+  "INVENTORY_AGED_DAYS",
+  "REPAIR_PICKUP_REMINDER_DAYS",
+  "CUSTOM_ORDER_STALLED_DAYS",
+] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
 /** A suggestion is the value this share of the store's own history stays within: the slowest or worst tenth is raised. */
@@ -44,6 +57,9 @@ export const THRESHOLD_SIGNAL_LIMIT = 100_000;
 const REPLY_HOURS_RANGE = { min: 1, max: 72 };
 const STAGE_DAYS_RANGE = { min: 1, max: 365 };
 const LOSS_PERCENT_RANGE = { min: 0.1, max: 50 };
+const AGED_DAYS_RANGE = { min: 1, max: 1095 };
+const PICKUP_DAYS_RANGE = { min: 1, max: 365 };
+const STALLED_DAYS_RANGE = { min: 1, max: 365 };
 
 const DAY_MS = 86_400_000;
 
@@ -52,6 +68,8 @@ export interface ThresholdSettings {
   storeHours: StoreHours;
   awaitingReplyHours?: number;
   bench?: BenchSettings;
+  /** INVENTORY_AGED_DAYS, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS and CUSTOM_ORDER_STALLED_DAYS. */
+  retailLimits?: Pick<RetailSettings, "inventoryAgedDays" | "repairPickupReminderDays" | "repairUnclaimedDays" | "customOrderStalledDays">;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -259,15 +277,126 @@ export function metalLosses(signals: Signal[], from: string, to: string): { loss
 }
 
 // ---------------------------------------------------------------------------
+// Inventory, repairs and custom orders
+
+/** In time order, ties by id, so the same signals give the same order however they were read. */
+const byTime = (a: Signal, b: Signal) => a.observedAt.localeCompare(b.observedAt) || a.id.localeCompare(b.id);
+const subjectKey = (s: Signal) => `${s.subject.kind}:${s.subject.id}`;
+
+/** How long a piece sat: whole days, as the aged-stock rule counts them, and whether it had sold. */
+interface Sitting {
+  days: number;
+  sold: boolean;
+}
+
+/**
+ * How long each piece sat before it sold, as inventory's aged-stock rule counts it: whole days since the SKU
+ * last sold, or since it was first received when it hadn't sold before, at the moment it sold again. Every
+ * sale in the period counts once per SKU and moment, however many lines it had. Then each SKU still on hand
+ * now, counted the same way up to now, because the rule judges every one of them, whenever it came in.
+ * A SKU whose first receipt was on memo is left out, as the rule leaves it out.
+ */
+export function stockSittings(signals: readonly Signal[], from: string, to: string): Sitting[] {
+  const bySku = new Map<string, Signal[]>();
+  for (const s of signals) {
+    const sku = value<{ sku?: string }>(s).sku;
+    if (!sku || s.observedAt > to) continue;
+    bySku.set(sku, [...(bySku.get(sku) ?? []), s]);
+  }
+  const out: Sitting[] = [];
+  for (const sku of [...bySku.keys()].sort()) {
+    const list = bySku.get(sku)!.sort(byTime);
+    const first = list.find((s) => s.kind === "inventory.received");
+    if (!first || value<{ onMemo?: boolean }>(first).onMemo) continue;
+    const sitting = (lastSale: string | undefined, at: string) => {
+      const age = daysBetween(first.observedAt, at);
+      return Math.min(age, lastSale ? daysBetween(lastSale, at) : age);
+    };
+    let lastSale: string | undefined;
+    let onHand = 0;
+    for (const s of list) {
+      const v = value<{ quantity?: number; delta?: number }>(s);
+      if (s.kind === "inventory.received" || s.kind === "sale.return_line") onHand += v.quantity ?? 0;
+      else if (s.kind === "inventory.adjusted") onHand += v.delta ?? 0;
+      else if (s.kind === "sale.line") {
+        onHand -= v.quantity ?? 0;
+        if (s.observedAt === lastSale) continue;
+        if (s.observedAt >= first.observedAt && inPeriod(s.observedAt, from, to)) out.push({ days: sitting(lastSale, s.observedAt), sold: true });
+        lastSale = s.observedAt;
+      }
+    }
+    if (onHand > 0) out.push({ days: sitting(lastSale, to), sold: false });
+  }
+  return out;
+}
+
+/** One spell a finished repair waited for its customer: whole days, as the follow-up rule counts them, and whether it ended in pickup. */
+interface ReadySpell {
+  days: number;
+  pickedUp: boolean;
+}
+
+/**
+ * Every spell a repair ticket was ready for pickup that began in the period, as the follow-up rule counts it:
+ * from a ready record to the ticket's next status record, in whole days, or to now when there is none yet.
+ * Only a spell that ended with the customer picking the piece up is a finished wait.
+ */
+export function readySpells(signals: readonly Signal[], from: string, to: string): ReadySpell[] {
+  const tickets = new Set(signals.filter((s) => s.kind === "repair.ticket" && s.observedAt <= to).map(subjectKey));
+  const statuses = new Map<string, Signal[]>();
+  for (const s of signals) {
+    if (s.kind !== "repair.status" || s.observedAt > to || !tickets.has(subjectKey(s))) continue;
+    statuses.set(subjectKey(s), [...(statuses.get(subjectKey(s)) ?? []), s]);
+  }
+  const out: ReadySpell[] = [];
+  for (const key of [...statuses.keys()].sort()) {
+    const list = statuses.get(key)!.sort(byTime);
+    list.forEach((s, i) => {
+      if (value<{ status: string }>(s).status !== "ready" || !inPeriod(s.observedAt, from, to)) return;
+      const next = list[i + 1];
+      out.push({ days: daysBetween(s.observedAt, next ? next.observedAt : to), pickedUp: next !== undefined && value<{ status: string }>(next).status === "picked_up" });
+    });
+  }
+  return out;
+}
+
+/**
+ * Every spell a custom order spent at an unfinished stage that began in the period, as the progress rule
+ * counts it: from a stage record to the order's next stage record, in whole days, or to now when there is
+ * none yet. Finished stages (ready, delivered, cancelled) aren't judged.
+ */
+export function customOrderSpells(signals: readonly Signal[], from: string, to: string): { days: number; ended: boolean }[] {
+  const orders = new Set(signals.filter((s) => s.kind === "custom.order" && s.observedAt <= to).map(subjectKey));
+  const stages = new Map<string, Signal[]>();
+  for (const s of signals) {
+    if (s.kind !== "custom.stage" || s.observedAt > to || !orders.has(subjectKey(s))) continue;
+    stages.set(subjectKey(s), [...(stages.get(subjectKey(s)) ?? []), s]);
+  }
+  const out: { days: number; ended: boolean }[] = [];
+  for (const key of [...stages.keys()].sort()) {
+    const list = stages.get(key)!.sort(byTime);
+    list.forEach((s, i) => {
+      if ((CUSTOM_DONE_STAGES as readonly string[]).includes(value<{ stage: string }>(s).stage) || !inPeriod(s.observedAt, from, to)) return;
+      const next = list[i + 1];
+      out.push({ days: daysBetween(s.observedAt, next ? next.observedAt : to), ended: next !== undefined });
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // The report
 
 /** The signal kinds each rule's history is read from. */
 export const REPLY_KINDS = ["customer.touch", "customer.identity", "sale.customer_purchase"] as const;
+/** Bench's history also holds the repair tickets and custom orders the repairs and custom-order rules read. */
 export const BENCH_KINDS = ["bench.job", "bench.stage", "repair.ticket", "repair.status", "custom.order", "custom.stage"] as const;
+export const STOCK_KINDS = ["inventory.received", "inventory.adjusted", "sale.line", "sale.return_line"] as const;
 
 export interface ThresholdInput {
   replySignals: Signal[];
   benchSignals: Signal[];
+  stockSignals: Signal[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -347,6 +476,60 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  const limits = settings.retailLimits ?? {};
+  const sittings = stockSittings(input.stockSignals, from, to);
+  suggestions.push(
+    suggestion({
+      setting: "INVENTORY_AGED_DAYS",
+      unit: "days",
+      current: limits.inventoryAgedDays ?? INVENTORY_AGED_DAYS,
+      sample: sittings.filter((s) => s.sold).map((s) => s.days),
+      judged: sittings.map((s) => s.days),
+      raises: (days, limit) => days >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), AGED_DAYS_RANGE),
+      shown: (n) => n,
+      what: "pieces sold in the period or on hand now",
+      basis: `Whole days a piece had sat in stock, since it was first received or last sold, at the moment it sold, for sales in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, at least 1 day.`,
+      tooFew: "sales of stock received before them",
+    }),
+  );
+
+  const unclaimed = limits.repairUnclaimedDays ?? REPAIR_UNCLAIMED_DAYS;
+  const ready = readySpells(input.benchSignals, from, to);
+  suggestions.push(
+    suggestion({
+      setting: "REPAIR_PICKUP_REMINDER_DAYS",
+      unit: "days",
+      current: limits.repairPickupReminderDays ?? REPAIR_PICKUP_REMINDER_DAYS,
+      sample: ready.filter((r) => r.pickedUp).map((r) => r.days),
+      judged: ready.map((r) => r.days),
+      raises: (days, limit) => days >= limit,
+      // Below the final notice, which the instance's configuration requires.
+      suggest: (p90) => clamp(Math.ceil(p90), { min: PICKUP_DAYS_RANGE.min, max: Math.min(PICKUP_DAYS_RANGE.max, unclaimed - 1) }),
+      shown: (n) => n,
+      what: "finished repairs waiting for pickup",
+      basis: `Whole days a finished repair waited from being marked ready to being picked up, for repairs marked ready in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, at least 1 day and less than REPAIR_UNCLAIMED_DAYS.`,
+      tooFew: "repairs picked up after being marked ready",
+    }),
+  );
+
+  const orderSpells = customOrderSpells(input.benchSignals, from, to);
+  suggestions.push(
+    suggestion({
+      setting: "CUSTOM_ORDER_STALLED_DAYS",
+      unit: "days",
+      current: limits.customOrderStalledDays ?? CUSTOM_ORDER_STALLED_DAYS,
+      sample: orderSpells.filter((o) => o.ended).map((o) => o.days),
+      judged: orderSpells.map((o) => o.days),
+      raises: (days, limit) => days >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), STALLED_DAYS_RANGE),
+      shown: (n) => n,
+      what: "custom order stages",
+      basis: `Whole days a custom order spent at an unfinished stage before its next stage was recorded, for stages entered in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, at least 1 day.`,
+      tooFew: "finished custom order stages",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -366,18 +549,20 @@ export async function readThresholdSuggestions(
   now: string,
   days: number = THRESHOLD_DEFAULT_DAYS,
 ): Promise<ThresholdReport> {
-  const [replySignals, benchSignals] = await Promise.all([
+  const [replySignals, benchSignals, stockSignals] = await Promise.all([
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, REPLY_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, BENCH_KINDS),
+    memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, STOCK_KINDS),
   ]);
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
     replySignals: own(replySignals),
     benchSignals: own(benchSignals),
+    stockSignals: own(stockSignals),
     settings,
     now,
     days,
-    truncated: replySignals.length >= THRESHOLD_SIGNAL_LIMIT || benchSignals.length >= THRESHOLD_SIGNAL_LIMIT,
+    truncated: [replySignals, benchSignals, stockSignals].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

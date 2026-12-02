@@ -1,7 +1,20 @@
 import { z } from "zod";
 import { DEFAULT_CLAUDE_TOKEN_CAP, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileContentSetting, parseFileSearchExclusions } from "@karatos/core";
 import { BENCH_METAL_LOSS_SHARE, parseDailyHours, parseLaborRates, parseStageLimits, type BenchSettings, type ProductionSettings } from "@karatos/manufacturing";
-import { DEFAULT_BRIEF_TIME_ZONE, DEFAULT_STORE_HOURS, isTimeZone, parseClosedDates, parseStoreHours, REPLY_BUSINESS_HOURS, type StoreHours } from "@karatos/retail";
+import {
+  CUSTOM_ORDER_STALLED_DAYS,
+  DEFAULT_BRIEF_TIME_ZONE,
+  DEFAULT_STORE_HOURS,
+  INVENTORY_AGED_DAYS,
+  isTimeZone,
+  parseClosedDates,
+  parseStoreHours,
+  REPAIR_PICKUP_REMINDER_DAYS,
+  REPAIR_UNCLAIMED_DAYS,
+  REPLY_BUSINESS_HOURS,
+  type RetailSettings,
+  type StoreHours,
+} from "@karatos/retail";
 import { INSTANCE_DEPARTMENTS } from "./brain.js";
 
 const DEPARTMENT_IDS = INSTANCE_DEPARTMENTS.map((d) => d.id);
@@ -122,6 +135,14 @@ export const InstanceConfigSchema = z
   STORE_CLOSED_DATES: z.string().default("").transform(readWith(parseClosedDates)),
   /** Open hours a customer's message waits for an answer before clienteling's awaiting-reply rule raises it. */
   AWAITING_REPLY_HOURS: z.coerce.number().int().min(1).max(72).default(REPLY_BUSINESS_HOURS),
+  /** Days a piece in stock sits, since it was received or last sold, before inventory's aged-stock rule raises it. See docs/departments/README.md#retail-day-limits. */
+  INVENTORY_AGED_DAYS: z.coerce.number().int().min(1).max(1095).default(INVENTORY_AGED_DAYS),
+  /** Days a finished repair waits for its customer before repairs says to remind them. Less than REPAIR_UNCLAIMED_DAYS. */
+  REPAIR_PICKUP_REMINDER_DAYS: z.coerce.number().int().min(1).max(365).default(REPAIR_PICKUP_REMINDER_DAYS),
+  /** Days a finished repair waits before repairs says to send a written final notice, under the state's unclaimed property rules. */
+  REPAIR_UNCLAIMED_DAYS: z.coerce.number().int().min(2).max(1825).default(REPAIR_UNCLAIMED_DAYS),
+  /** Days a custom order sits at one unfinished stage before custom orders raises it as stalled. */
+  CUSTOM_ORDER_STALLED_DAYS: z.coerce.number().int().min(1).max(365).default(CUSTOM_ORDER_STALLED_DAYS),
   /**
    * Whole days a bench job can sit in a stage before it is raised as stuck: one number for every stage,
    * stages of their own ("casting=5, setting=3"), or both. See docs/departments/bench.md.
@@ -153,6 +174,11 @@ export const InstanceConfigSchema = z
   .refine((c) => c.SUPPORT_API_KEY === undefined || c.SUPPORT_API_KEY !== c.INSTANCE_API_KEY, {
     path: ["SUPPORT_API_KEY"],
     message: "must differ from INSTANCE_API_KEY",
+  })
+  // A final notice no later than the reminder would mean the reminder is never sent.
+  .refine((c) => c.REPAIR_UNCLAIMED_DAYS > c.REPAIR_PICKUP_REMINDER_DAYS, {
+    path: ["REPAIR_UNCLAIMED_DAYS"],
+    message: "must be more than REPAIR_PICKUP_REMINDER_DAYS",
   });
 
 export type InstanceConfig = z.infer<typeof InstanceConfigSchema>;
@@ -166,6 +192,21 @@ export function instanceStoreHours(config: Pick<InstanceConfig, "STORE_TIME_ZONE
 export function instanceBenchSettings(config: Pick<InstanceConfig, "BENCH_STAGE_LIMIT_DAYS" | "BENCH_METAL_LOSS_PERCENT">): BenchSettings {
   return { stageLimitDays: config.BENCH_STAGE_LIMIT_DAYS, metalLossShare: config.BENCH_METAL_LOSS_PERCENT / 100 };
 }
+
+/** The retail rules' day limits from INVENTORY_AGED_DAYS, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS and CUSTOM_ORDER_STALLED_DAYS. */
+export function instanceRetailLimits(
+  config: Pick<InstanceConfig, "INVENTORY_AGED_DAYS" | "REPAIR_PICKUP_REMINDER_DAYS" | "REPAIR_UNCLAIMED_DAYS" | "CUSTOM_ORDER_STALLED_DAYS">,
+): RetailLimits {
+  return {
+    inventoryAgedDays: config.INVENTORY_AGED_DAYS,
+    repairPickupReminderDays: config.REPAIR_PICKUP_REMINDER_DAYS,
+    repairUnclaimedDays: config.REPAIR_UNCLAIMED_DAYS,
+    customOrderStalledDays: config.CUSTOM_ORDER_STALLED_DAYS,
+  };
+}
+
+/** The retail rules' day limits an instance sets. */
+export type RetailLimits = Required<Pick<RetailSettings, "inventoryAgedDays" | "repairPickupReminderDays" | "repairUnclaimedDays" | "customOrderStalledDays">>;
 
 /** Production planning's settings from BENCH_LABOR_RATE and BENCH_DAILY_HOURS. */
 export function instanceProductionSettings(config: Pick<InstanceConfig, "BENCH_LABOR_RATE" | "BENCH_DAILY_HOURS">): Omit<ProductionSettings, "storeHours"> {

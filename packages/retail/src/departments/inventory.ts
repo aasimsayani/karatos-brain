@@ -1,4 +1,4 @@
-import { meltValueCents, type Metal, type Signal } from "@karatos/core";
+import { meltValueCents, type Metal, type Reasoner, type Signal } from "@karatos/core";
 import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
 import { ASSUMPTIONS, daysBetween, dollars, entityFrom, estimate, extractor, latestBySubject, pct, recommend, signalFrom, value } from "../department.js";
@@ -75,7 +75,10 @@ function costBySku(signals: Signal[]): Map<string, { costCents: number; signal: 
   return costs;
 }
 
-const AGED_AFTER_DAYS = 270;
+/** Days a piece sits, since it was received or last sold, before the aged-stock rule raises it: INVENTORY_AGED_DAYS's default. */
+export const INVENTORY_AGED_DAYS = 270;
+/** The aged-stock rule's name, by which an instance's own INVENTORY_AGED_DAYS puts its rule in place of the default. */
+export const AGED_STOCK_RULE = "inventory.aged-stock";
 
 interface StockLine {
   sku: string;
@@ -128,6 +131,64 @@ function latestSpot(signals: Signal[], metal: Metal): Signal | undefined {
     .filter((s) => s.kind === "metal.price" && value<{ metal: string }>(s).metal === metal)
     .sort((a, b) => a.observedAt.localeCompare(b.observedAt))
     .at(-1);
+}
+
+/**
+ * Builds the aged-stock rule: a piece with stock on hand, not on memo, that has sat `agedAfterDays` or more
+ * since it was first received and since it last sold is raised to feature, move or mark down.
+ */
+export function agedStockReasoner(agedAfterDays: number = INVENTORY_AGED_DAYS): Reasoner {
+  if (!(agedAfterDays > 0)) throw new RangeError("the aged-stock limit must be more than 0 days");
+  return {
+    name: AGED_STOCK_RULE,
+    reason: ({ organizationId, signals, now }) =>
+      [...stockPositions(signals, now).values()].flatMap((line) => {
+        const first = line.received.sort((a, b) => a.observedAt.localeCompare(b.observedAt))[0];
+        if (!first || line.onHand <= 0) return [];
+        const p = value<Received>(first);
+        if (p.onMemo) return [];
+        const age = daysBetween(first.observedAt, now);
+        const sinceSale = line.lastSale ? daysBetween(line.lastSale, now) : age;
+        if (age < agedAfterDays || sinceSale < agedAfterDays) return [];
+
+        const basedOn = [...line.basedOn];
+        let meltNote = "";
+        if (p.metal && p.weightGrams && (p.metal !== "gold" || p.karat)) {
+          const spot = latestSpot(signals, p.metal);
+          if (spot) {
+            basedOn.push(spot);
+            const melt = meltValueCents({
+              metal: p.metal,
+              ...(p.karat ? { karat: p.karat } : {}),
+              weightGrams: p.weightGrams,
+              spotPerTroyOunceCents: value<{ spotPerTroyOunceCents: number }>(spot).spotPerTroyOunceCents,
+            });
+            meltNote =
+              melt >= p.costCents * 0.85
+                ? ` Its metal alone is worth about ${dollars(melt)} against a cost of ${dollars(p.costCents)}, so remaking it is an option.`
+                : ` Metal value is about ${dollars(melt)}.`;
+          }
+        }
+        const tied = p.costCents * line.onHand;
+        return [
+          recommend({
+            department: "inventory",
+            key: `aged_${line.sku}`,
+            organizationId,
+            summary: `${p.title} (${line.sku}) has sat for ${sinceSale} days with ${line.onHand} on hand. Feature it, move it to another case or channel, or mark it down.${meltNote}`,
+            confidence: 0.7,
+            expectedImpact: `Frees ${dollars(tied)} of cost tied up in slow stock`,
+            impact: estimate(
+              "saves",
+              `A year of carrying cost on ${dollars(tied)} of stock at cost, at ${pct(ASSUMPTIONS.carryingRate.likely)} a year for insurance, capital and case space, saved once it sells or is remade.`,
+              (a) => tied * a("carryingRate"),
+            ),
+            basedOn,
+            now,
+          }),
+        ];
+      }),
+  };
 }
 
 /**
@@ -211,56 +272,7 @@ export const inventory: DepartmentModule = {
         });
       },
     },
-    {
-      name: "inventory.aged-stock",
-      reason: ({ organizationId, signals, now }) =>
-        [...stockPositions(signals, now).values()].flatMap((line) => {
-          const first = line.received.sort((a, b) => a.observedAt.localeCompare(b.observedAt))[0];
-          if (!first || line.onHand <= 0) return [];
-          const p = value<Received>(first);
-          if (p.onMemo) return [];
-          const age = daysBetween(first.observedAt, now);
-          const sinceSale = line.lastSale ? daysBetween(line.lastSale, now) : age;
-          if (age < AGED_AFTER_DAYS || sinceSale < AGED_AFTER_DAYS) return [];
-
-          const basedOn = [...line.basedOn];
-          let meltNote = "";
-          if (p.metal && p.weightGrams && (p.metal !== "gold" || p.karat)) {
-            const spot = latestSpot(signals, p.metal);
-            if (spot) {
-              basedOn.push(spot);
-              const melt = meltValueCents({
-                metal: p.metal,
-                ...(p.karat ? { karat: p.karat } : {}),
-                weightGrams: p.weightGrams,
-                spotPerTroyOunceCents: value<{ spotPerTroyOunceCents: number }>(spot).spotPerTroyOunceCents,
-              });
-              meltNote =
-                melt >= p.costCents * 0.85
-                  ? ` Its metal alone is worth about ${dollars(melt)} against a cost of ${dollars(p.costCents)}, so remaking it is an option.`
-                  : ` Metal value is about ${dollars(melt)}.`;
-            }
-          }
-          const tied = p.costCents * line.onHand;
-          return [
-            recommend({
-              department: "inventory",
-              key: `aged_${line.sku}`,
-              organizationId,
-              summary: `${p.title} (${line.sku}) has sat for ${sinceSale} days with ${line.onHand} on hand. Feature it, move it to another case or channel, or mark it down.${meltNote}`,
-              confidence: 0.7,
-              expectedImpact: `Frees ${dollars(tied)} of cost tied up in slow stock`,
-              impact: estimate(
-                "saves",
-                `A year of carrying cost on ${dollars(tied)} of stock at cost, at ${pct(ASSUMPTIONS.carryingRate.likely)} a year for insurance, capital and case space, saved once it sells or is remade.`,
-                (a) => tied * a("carryingRate"),
-              ),
-              basedOn,
-              now,
-            }),
-          ];
-        }),
-    },
+    agedStockReasoner(),
     {
       name: "inventory.reorder",
       reason: ({ organizationId, signals, now }) =>

@@ -1,4 +1,4 @@
-import type { Signal } from "@karatos/core";
+import type { Reasoner, Signal } from "@karatos/core";
 import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
 import { calendarDaysSince, daysBetween, dollars, entityFrom, estimate, extractor, latestBySubject, measured, recommend, signalFrom, value } from "../department.js";
@@ -17,10 +17,90 @@ const StageChanged = z.object({ orderId: z.string().min(1), stage: z.enum(CUSTOM
 const PaymentReceived = z.object({ orderId: z.string().min(1), amountCents: z.number().int().positive() });
 
 type Order = z.infer<typeof CustomOrderCreated>;
-const STALLED_AFTER_DAYS = 14;
+/** Days a custom order sits at one stage before the progress rule asks what's holding it up: CUSTOM_ORDER_STALLED_DAYS's default. */
+export const CUSTOM_ORDER_STALLED_DAYS = 14;
+/** The progress rule's name, by which an instance's own CUSTOM_ORDER_STALLED_DAYS puts its rule in place of the default. */
+export const CUSTOM_ORDER_PROGRESS_RULE = "custom-orders.progress";
 const AT_RISK_DAYS = 7;
-const DONE: Stage[] = ["ready", "delivered", "cancelled"];
+/** Stages a custom order is finished in, where the progress rule never calls it stalled. */
+export const CUSTOM_DONE_STAGES: readonly (typeof CUSTOM_STAGES)[number][] = ["ready", "delivered", "cancelled"];
+const DONE: readonly Stage[] = CUSTOM_DONE_STAGES;
 const LATE_STAGES: Stage[] = ["finishing", ...DONE];
+
+/**
+ * Builds the progress rule: a custom order at one unfinished stage `stalledAfterDays` or more, one due soon
+ * that is still early in the work, and one ready with a balance to collect.
+ */
+export function customOrderProgressReasoner(stalledAfterDays: number = CUSTOM_ORDER_STALLED_DAYS): Reasoner {
+  if (!(stalledAfterDays > 0)) throw new RangeError("the stalled limit must be more than 0 days");
+  return {
+    name: CUSTOM_ORDER_PROGRESS_RULE,
+    reason: ({ organizationId, signals, now }) => {
+      const orders = latestBySubject(signals, ["custom.order"]);
+      const stages = latestBySubject(signals, ["custom.stage"]);
+      const payments = new Map<string, Signal[]>();
+      for (const s of signals.filter((s) => s.kind === "custom.payment")) {
+        payments.set(s.subject.id, [...(payments.get(s.subject.id) ?? []), s]);
+      }
+
+      return [...orders.entries()].flatMap(([key, orderSignal]) => {
+        const stageSignal = stages.get(key);
+        if (!stageSignal) return [];
+        const o = value<Order>(orderSignal);
+        const stage = value<{ stage: Stage }>(stageSignal).stage;
+        const paid = (payments.get(o.orderId) ?? []).reduce((sum, s) => sum + value<{ amountCents: number }>(s).amountCents, 0);
+        const basedOn = [orderSignal, stageSignal, ...(payments.get(o.orderId) ?? [])];
+        const base = { department: "custom_orders", organizationId, basedOn, now };
+        const out = [];
+
+        const inStage = daysBetween(stageSignal.observedAt, now);
+        if (!DONE.includes(stage) && inStage >= stalledAfterDays) {
+          out.push(
+            recommend({
+              ...base,
+              key: `stalled_${o.orderId}`,
+              summary: `Custom order ${o.orderId} (${o.description}) has been in ${stage} for ${inStage} days. Find out what's holding it up.`,
+              confidence: 0.75,
+              expectedImpact: "Keeps custom work moving toward its due date",
+            }),
+          );
+        }
+        const daysLeft = -calendarDaysSince(o.dueBy, now);
+        if (!LATE_STAGES.includes(stage) && daysLeft <= AT_RISK_DAYS) {
+          out.push(
+            recommend({
+              ...base,
+              key: `at_risk_${o.orderId}`,
+              summary: `Custom order ${o.orderId} ${daysLeft < 0 ? `was due ${-daysLeft} days ago` : `is due in ${daysLeft} days`} but is only at ${stage}. Tell the customer now or expedite the work.`,
+              confidence: 0.85,
+              expectedImpact: "Avoids a missed promise on a high-value order",
+            }),
+          );
+        }
+        if (stage === "ready" && paid < o.quotedCents) {
+          out.push(
+            recommend({
+              ...base,
+              key: `balance_${o.orderId}`,
+              summary: `Custom order ${o.orderId} is ready with ${dollars(o.quotedCents - paid)} still due. Collect the balance when the customer picks it up.`,
+              confidence: 0.9,
+              expectedImpact: `Collects ${dollars(o.quotedCents - paid)}`,
+              impact: measured(estimate("protects", `The ${dollars(o.quotedCents - paid)} balance, collected at pickup.`, () => o.quotedCents - paid), {
+                signalKind: "custom.payment",
+                subject: { kind: "custom_order", id: o.orderId },
+                centsField: "amountCents",
+                share: 1,
+                windowDays: 30,
+                label: "payments",
+              }),
+            }),
+          );
+        }
+        return out;
+      });
+    },
+  };
+}
 
 /** Custom design and special orders, from sketch to delivery. */
 export const customOrders: DepartmentModule = {
@@ -62,73 +142,5 @@ export const customOrders: DepartmentModule = {
       }
     }),
   ],
-  reasoners: [
-    {
-      name: "custom-orders.progress",
-      reason: ({ organizationId, signals, now }) => {
-        const orders = latestBySubject(signals, ["custom.order"]);
-        const stages = latestBySubject(signals, ["custom.stage"]);
-        const payments = new Map<string, Signal[]>();
-        for (const s of signals.filter((s) => s.kind === "custom.payment")) {
-          payments.set(s.subject.id, [...(payments.get(s.subject.id) ?? []), s]);
-        }
-
-        return [...orders.entries()].flatMap(([key, orderSignal]) => {
-          const stageSignal = stages.get(key);
-          if (!stageSignal) return [];
-          const o = value<Order>(orderSignal);
-          const stage = value<{ stage: Stage }>(stageSignal).stage;
-          const paid = (payments.get(o.orderId) ?? []).reduce((sum, s) => sum + value<{ amountCents: number }>(s).amountCents, 0);
-          const basedOn = [orderSignal, stageSignal, ...(payments.get(o.orderId) ?? [])];
-          const base = { department: "custom_orders", organizationId, basedOn, now };
-          const out = [];
-
-          const inStage = daysBetween(stageSignal.observedAt, now);
-          if (!DONE.includes(stage) && inStage >= STALLED_AFTER_DAYS) {
-            out.push(
-              recommend({
-                ...base,
-                key: `stalled_${o.orderId}`,
-                summary: `Custom order ${o.orderId} (${o.description}) has been in ${stage} for ${inStage} days. Find out what's holding it up.`,
-                confidence: 0.75,
-                expectedImpact: "Keeps custom work moving toward its due date",
-              }),
-            );
-          }
-          const daysLeft = -calendarDaysSince(o.dueBy, now);
-          if (!LATE_STAGES.includes(stage) && daysLeft <= AT_RISK_DAYS) {
-            out.push(
-              recommend({
-                ...base,
-                key: `at_risk_${o.orderId}`,
-                summary: `Custom order ${o.orderId} ${daysLeft < 0 ? `was due ${-daysLeft} days ago` : `is due in ${daysLeft} days`} but is only at ${stage}. Tell the customer now or expedite the work.`,
-                confidence: 0.85,
-                expectedImpact: "Avoids a missed promise on a high-value order",
-              }),
-            );
-          }
-          if (stage === "ready" && paid < o.quotedCents) {
-            out.push(
-              recommend({
-                ...base,
-                key: `balance_${o.orderId}`,
-                summary: `Custom order ${o.orderId} is ready with ${dollars(o.quotedCents - paid)} still due. Collect the balance when the customer picks it up.`,
-                confidence: 0.9,
-                expectedImpact: `Collects ${dollars(o.quotedCents - paid)}`,
-                impact: measured(estimate("protects", `The ${dollars(o.quotedCents - paid)} balance, collected at pickup.`, () => o.quotedCents - paid), {
-                  signalKind: "custom.payment",
-                  subject: { kind: "custom_order", id: o.orderId },
-                  centsField: "amountCents",
-                  share: 1,
-                  windowDays: 30,
-                  label: "payments",
-                }),
-              }),
-            );
-          }
-          return out;
-        });
-      },
-    },
-  ],
+  reasoners: [customOrderProgressReasoner()],
 };
