@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FILE_CONTENT_EXTENSIONS } from "@karatos/core";
 import { syntheticDocx, syntheticPptx, syntheticXlsx, syntheticZip, zipCrc32, type ZipEntrySpec } from "@karatos/connector-testkit";
-import { crc32, fileContentText, officeText, OfficeFileError, openZip, safeZipName, xmlDecode, xmlTokens, ZIP_LIMITS, ZipError, type ZipLimits } from "../src/index.js";
+import { crc32, dateStyle, excelDate, fileContentText, officeText, OfficeFileError, openZip, resolvePartName, safeZipName, xmlDecode, xmlTokens, ZIP_LIMITS, ZipError, type ZipLimits } from "../src/index.js";
 
 /**
  * The ZIP and XML readers behind file search's Word, Excel and PowerPoint
@@ -276,7 +276,7 @@ describe("officeText", () => {
       { name: "xl/workbook.xml", data: `<workbook><sheets><sheet name="Out" r:id="rId1"/><sheet name="Ext" r:id="rId2"/><sheet name="Gone" r:id="rId3"/><sheet name="NoId"/><sheet name="Up" r:id="rId4"/></sheets></workbook>` },
       {
         name: "xl/_rels/workbook.xml.rels",
-        data: `<Relationships><Relationship Id="rId1" Target="../evil.xml"/><Relationship Id="rId2" Target="worksheets/sheet3.xml" TargetMode="External"/><Relationship Id="rId3" Target="worksheets/missing.xml"/><Relationship Id="rId4" Target="worksheets/../worksheets/sheet2.xml"/><Relationship Target="worksheets/sheet1.xml"/></Relationships>`,
+        data: `<Relationships><Relationship Id="rId1" Target="../evil.xml"/><Relationship Id="rId2" Target="worksheets/sheet3.xml" TargetMode="External"/><Relationship Id="rId3" Target="worksheets/missing.xml"/><Relationship Id="rId4" Target="worksheets/../../xl2/worksheets/sheet2.xml"/><Relationship Target="worksheets/sheet1.xml"/></Relationships>`,
       },
       { name: "evil.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>escaped</t></is></c></row></sheetData></worksheet>` },
       { name: "xl/worksheets/sheet3.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>three</t></is></c></row></sheetData></worksheet>` },
@@ -285,6 +285,18 @@ describe("officeText", () => {
     ]);
     // No sheet resolves inside xl/, so the sheets are read in their numbers' order, without names.
     expect(officeText("xlsx", zip, 1000)).toBe("two\n\nthree\n\nten");
+    // A target with .. parts that stays inside xl/ is followed, worked out; one that climbs past the archive's root isn't.
+    const up = (target: string) =>
+      syntheticZip([
+        { name: "xl/workbook.xml", data: `<workbook><sheets><sheet name="Up" r:id="rId1"/></sheets></workbook>` },
+        { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="${target}"/></Relationships>` },
+        { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>one</t></is></c></row></sheetData></worksheet>` },
+        { name: "xl/worksheets/sheet2.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>two</t></is></c></row></sheetData></worksheet>` },
+      ]);
+    expect(officeText("xlsx", up("worksheets/./../worksheets//sheet2.xml"), 1000)).toBe("Up\ntwo");
+    // The first relationship of an id stands.
+    expect(officeText("xlsx", up(`worksheets/sheet2.xml"/><Relationship Id="rId1" Target="worksheets/sheet1.xml`), 1000)).toBe("Up\ntwo");
+    expect(officeText("xlsx", up("../../../xl/worksheets/sheet2.xml"), 1000)).toBe("one\n\ntwo");
     const noRels = syntheticZip([
       { name: "xl/workbook.xml", data: `<workbook/>` },
       { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>` },
@@ -325,6 +337,336 @@ describe("officeText", () => {
     expect(() => officeText("docx", docx([{ name: "word/document.xml", data: `<!DOCTYPE x [<!ENTITY a "b">]><w:p><w:t>&a;</w:t></w:p>` }]), 100)).toThrow(OfficeFileError);
     expect(new OfficeFileError("x").name).toBe("OfficeFileError");
     expect(new ZipError("x").name).toBe("ZipError");
+  });
+});
+
+describe("Excel dates, times and hidden sheets", () => {
+  const D = { date: true, time: false, seconds: false, elapsed: false };
+  const DT = { date: true, time: true, seconds: false, elapsed: false };
+  const T = { date: false, time: true, seconds: false, elapsed: false };
+  const TS = { date: false, time: true, seconds: true, elapsed: false };
+  const DTS = { date: true, time: true, seconds: true, elapsed: false };
+  const E = { date: false, time: true, seconds: true, elapsed: true };
+  const one = (value: number, format: number | string, options: { date1904?: boolean } = {}) =>
+    officeText("xlsx", syntheticXlsx([{ name: "S", rows: [[{ value, format: 0 }]] }], { formats: [format], ...options }), 1000).split("\n")[1];
+
+  it("knows a date or time format from its code", () => {
+    expect(dateStyle("m/d/yyyy")).toEqual(D);
+    expect(dateStyle("mmm-yy")).toEqual(D);
+    expect(dateStyle("mmmm")).toEqual(D);
+    expect(dateStyle("dd/mm/yyyy hh:mm")).toEqual(DT);
+    expect(dateStyle("yyyy-mm-dd hh:mm:ss")).toEqual(DTS);
+    expect(dateStyle("h:mm AM/PM")).toEqual(T);
+    expect(dateStyle("h AM/PM")).toEqual(T);
+    expect(dateStyle("A/P")).toEqual(T);
+    expect(dateStyle("mm:ss")).toEqual(TS);
+    expect(dateStyle("[h]:mm:ss")).toEqual(E);
+    expect(dateStyle("[mm]:ss")).toEqual(E);
+    expect(dateStyle("[ss]")).toEqual(E);
+    expect(dateStyle("[H]:MM")).toEqual({ ...E, seconds: false });
+    expect(dateStyle("[mm]")).toEqual({ ...E, seconds: false });
+    expect(dateStyle("AM/PM")).toEqual(T);
+    expect(dateStyle("dddd")).toEqual(D);
+    expect(dateStyle("[$-409]mmmm d, yyyy;@")).toEqual(D);
+    expect(dateStyle('[Red]yyyy"x"')).toEqual(D);
+    for (const code of ["General", "0", "0.00", "#,##0.00_);(#,##0.00)", '0 "days"', '"due "0', "\\d0", "0.0E+00", "@", "[Red]0.00", "[$USD]#,##0", "*m0", "_m0", "", "0;yyyy", "m".repeat(256)]) {
+      expect(dateStyle(code), code).toBeUndefined();
+    }
+    expect(dateStyle("m".repeat(255))).toEqual(D);
+  });
+
+  it("writes a serial as the date Excel shows, keeping the 1900 leap year", () => {
+    expect(excelDate(1, D, false)).toBe("1900-01-01");
+    expect(excelDate(59, D, false)).toBe("1900-02-28");
+    expect(excelDate(60, D, false)).toBe("1900-02-29");
+    expect(excelDate(61, D, false)).toBe("1900-03-01");
+    expect(excelDate(45000, D, false)).toBe("2023-03-15");
+    expect(excelDate(2958465, D, false)).toBe("9999-12-31");
+    expect(excelDate(2958465.99999, DTS, false)).toBe("9999-12-31 23:59:59");
+    for (const outside of [2958466, 0, 0.5, -1, -0.25, Number.NaN, Number.POSITIVE_INFINITY]) expect(excelDate(outside, DT, false), String(outside)).toBeUndefined();
+    // The 1904 system: day 0 is 1904-01-01, and the same day is 1,462 lower.
+    expect(excelDate(0, D, true)).toBe("1904-01-01");
+    expect(excelDate(1462, D, true)).toBe("1908-01-02");
+    expect(excelDate(45000 - 1462, D, true)).toBe("2023-03-15");
+    expect(excelDate(60, D, true)).toBe("1904-03-01");
+    expect(excelDate(2957003, D, true)).toBe("9999-12-31");
+    expect(excelDate(2957004, D, true)).toBeUndefined();
+  });
+
+  it("writes a fraction of a day as the time, rounded to the second", () => {
+    expect(excelDate(45000.5, DT, false)).toBe("2023-03-15 12:00");
+    expect(excelDate(45000.75, DTS, false)).toBe("2023-03-15 18:00:00");
+    expect(excelDate(0.25, T, false)).toBe("06:00");
+    expect(excelDate(45000.25, T, true)).toBe("06:00");
+    expect(excelDate(0, TS, false)).toBe("00:00:00");
+    expect(excelDate(1 / 86400, TS, false)).toBe("00:00:01");
+    expect(excelDate(0.6 / 86400, TS, false)).toBe("00:00:01");
+    expect(excelDate(0.4 / 86400, TS, false)).toBe("00:00:00");
+    expect(excelDate((13 * 3600 + 7 * 60 + 9) / 86400, TS, false)).toBe("13:07:09");
+    // Rounding up to midnight moves to the next day.
+    expect(excelDate(45000.999999999, DT, false)).toBe("2023-03-16 00:00");
+    expect(excelDate(59.9999999, D, false)).toBe("1900-02-29");
+    expect(excelDate(0.99999999, TS, false)).toBe("00:00:00");
+    // Elapsed time counts the hours past a day.
+    expect(excelDate(1.5, E, false)).toBe("36:00:00");
+    expect(excelDate(125 / 86400, E, false)).toBe("00:02:05");
+    expect(excelDate(2958466, E, false)).toBeUndefined();
+  });
+
+  it("reads a workbook's dates by its cell formats, built-in and custom, in either date system", () => {
+    expect(one(45000, 14)).toBe("2023-03-15");
+    expect(one(60, 14)).toBe("1900-02-29");
+    expect(one(45000.5, 22)).toBe("2023-03-15 12:00");
+    expect(one(0.75, 19)).toBe("18:00:00");
+    expect(one(0.75, 18)).toBe("18:00");
+    expect(one(1.25, 46)).toBe("30:00:00");
+    expect(one(45000.75, "dd/mm/yyyy hh:mm")).toBe("2023-03-15 18:00");
+    expect(one(45000, "dd/mm/yyyy hh:mm", { date1904: true })).toBe("2027-03-16 00:00");
+    expect(one(43538, 14, { date1904: true })).toBe("2023-03-15");
+    expect(one(0, 14, { date1904: true })).toBe("1904-01-01");
+    for (const flag of ['date1904="0"', 'date1904="false"', 'date1904=""', ""]) {
+      const book = syntheticZip([
+        { name: "xl/workbook.xml", data: `<workbook><workbookPr ${flag}/><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>` },
+        { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>` },
+        { name: "xl/styles.xml", data: `<styleSheet><cellXfs><xf numFmtId="14"/></cellXfs></styleSheet>` },
+        { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>` },
+      ]);
+      expect(officeText("xlsx", book, 1000), flag).toBe("S\n1900-01-01");
+    }
+    expect(one(0, 14)).toBe("0");
+    expect(one(-3, 14)).toBe("-3");
+    expect(one(45000.5, 2)).toBe("45000.5");
+    expect(one(45000.5, "0.00")).toBe("45000.5");
+    for (const id of [13, 23, 44, 48]) expect(one(45000, id), String(id)).toBe("45000");
+    for (const id of [14, 15, 16, 17, 22]) expect(one(45000, id), String(id)).toMatch(/^2023-03-15/);
+    for (const id of [18, 19, 20, 21, 45, 46, 47]) expect(one(0.5, id), String(id)).toMatch(/^12:00/);
+
+    // Booleans, errors, strings and formula strings keep their text whatever the cell's format.
+    const mixed = syntheticZip([
+      { name: "xl/workbook.xml", data: `<workbook><workbookPr date1904="true"/><sheets><sheet name="M" r:id="rId1"/></sheets></workbook>` },
+      { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>` },
+      { name: "xl/styles.xml", data: `<styleSheet><cellXfs><xf numFmtId="14"/><xf numFmtId="14"/></cellXfs></styleSheet>` },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        data: `<worksheet><sheetData><row><c s="1" t="b"><v>1</v></c><c s="1" t="e"><v>#N/A</v></c><c s="1" t="str"><f>A1</f><v>45000</v></c><c s="1" t="inlineStr"><is><t>1462</t></is></c><c s="1" t="n"><v> 1462 </v></c><c><v>1</v></c><c s="1" t="d"><v>2026-01-02</v></c><c s="1"><v>0x10</v></c><c s="1"><v>1e3</v></c><c s="1"><v>.5</v></c><c s="1"><v>Infinity</v></c><c s="1"><v/></c></row></sheetData></worksheet>`,
+      },
+    ]);
+    // The default format (the first) applies to a cell without one.
+    expect(officeText("xlsx", mixed, 1000)).toBe("M\nTRUE | #N/A | 45000 | 1462 | 1908-01-02 | 1904-01-02 | 2026-01-02 | 0x10 | 1906-09-27 | 1904-01-01 | Infinity");
+  });
+
+  it("reads numbers as stored when styles.xml is missing, odd or hostile", () => {
+    const book = (styles: string | null, s = "1") =>
+      officeText(
+        "xlsx",
+        syntheticZip([
+          { name: "xl/workbook.xml", data: `<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>` },
+          { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>` },
+          ...(styles === null ? [] : [{ name: "xl/styles.xml", data: styles }]),
+          { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c s="${s}"><v>45000</v></c></row></sheetData></worksheet>` },
+        ]),
+        1000,
+      );
+    expect(book(null)).toBe("S\n45000");
+    expect(book(`<styleSheet/>`)).toBe("S\n45000");
+    expect(book(`<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`)).toBe("S\n2023-03-15");
+    expect(book(`<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`, "2")).toBe("S\n45000");
+    expect(book(`<styleSheet><cellXfs><xf numFmtId="14"/><xf numFmtId="0"/></cellXfs></styleSheet>`, "x")).toBe("S\n2023-03-15");
+    expect(book(`<styleSheet><cellXfs><xf numFmtId="14"/><xf numFmtId="0"/></cellXfs></styleSheet>`, "-1")).toBe("S\n2023-03-15");
+    expect(book(`<styleSheet><cellXfs><xf numFmtId="0"/><xf/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    expect(book(`<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId=" 14 "/></cellXfs></styleSheet>`)).toBe("S\n2023-03-15");
+    expect(book(`<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="014"/></cellXfs></styleSheet>`)).toBe("S\n2023-03-15");
+    for (const id of ["14.0", "1e1", "0x0E", "__proto__", "constructor", "-14", "99999", "1".repeat(10), ""]) {
+      expect(book(`<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="${id}"/></cellXfs></styleSheet>`), id).toBe("S\n45000");
+    }
+    // Only cellXfs count, not the cell style formats before them.
+    expect(book(`<styleSheet><cellStyleXfs><xf numFmtId="14"/><xf numFmtId="14"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="0"/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    // Only numFmts define formats, not a conditional format's numFmt; the first definition of an id stands, and it overrides a built-in one.
+    expect(book(`<styleSheet><dxfs><dxf><numFmt numFmtId="164" formatCode="yyyy"/></dxf></dxfs><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    expect(book(`<styleSheet><numFmts><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="164" formatCode="yyyy"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    expect(book(`<styleSheet><numFmts><numFmt numFmtId="14" formatCode="0.0"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    expect(book(`<styleSheet><numFmts><numFmt numFmtId="2" formatCode="d-m"/><numFmt formatCode="yyyy"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="2"/></cellXfs></styleSheet>`)).toBe("S\n2023-03-15");
+    expect(book(`<styleSheet><numFmts><numFmt numFmtId="x" formatCode="yyyy"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="y"/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    expect(book(`<styleSheet><numFmts><numFmt numFmtId="164"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    expect(book(`<styleSheet><numFmts><numFmt numFmtId="164" formatCode="${"y".repeat(300)}"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    // A cellXfs that is only opened still counts what follows; one that is closed stops.
+    expect(book(`<styleSheet><cellXfs/><xf numFmtId="14"/><xf numFmtId="14"/></styleSheet>`)).toBe("S\n45000");
+    // A DTD in styles.xml turns the file down, as in any other part; so does XML cut short.
+    expect(() => book(`<!DOCTYPE s [<!ENTITY f "14">]><styleSheet><cellXfs><xf numFmtId="&f;"/></cellXfs></styleSheet>`)).toThrow(new OfficeFileError("the document declares a DTD, which isn't read"));
+    expect(() => book(`<styleSheet><cellXfs><xf numFmtId="14"`)).toThrow(new OfficeFileError("the document's XML is cut short"));
+    // A bomb in styles.xml is turned down like any entry.
+    const bomb = syntheticXlsx([{ name: "S", rows: [[1]] }], { styles: `<styleSheet>${" ".repeat(1_000_000)}</styleSheet>` });
+    expect(() => officeText("xlsx", bomb, 1000)).toThrow(new ZipError("an entry is compressed too far to be a document"));
+  });
+
+  it("marks a hidden sheet, and still reads it", () => {
+    const book = syntheticXlsx(
+      [
+        { name: "Shown", rows: [["a"]] },
+        { name: "Old prices", rows: [["b"]], state: "hidden" },
+        { name: "Lookup", rows: [["c"]], state: "veryHidden" },
+        { name: " ", rows: [["d"]], state: "hidden" },
+      ],
+      { styles: null },
+    );
+    expect(officeText("xlsx", book, 1000)).toBe("Shown\na\n\nOld prices (hidden)\nb\n\nLookup (hidden)\nc\n\n(hidden)\nd");
+    const visible = syntheticZip([
+      { name: "xl/workbook.xml", data: `<workbook><sheets><sheet name="V" state="visible" r:id="rId1"/></sheets></workbook>` },
+      { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>` },
+      { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>` },
+    ]);
+    expect(officeText("xlsx", visible, 1000)).toBe("V\n1");
+  });
+});
+
+describe("Word headers, footers, notes and comments", () => {
+  it("reads them after the body, each kind under its label, from the document's relationships", () => {
+    const doc = syntheticDocx(["Appraisal", "Round brilliant"], [], {
+      headers: [["Main Street Jewelers"], ["Main Street Jewelers", ""], []],
+      footers: [["Page footer"], ["Insured value only"]],
+      footnotes: ["Graded by the lab", "Weight is approximate"],
+      endnotes: ["Valid one year"],
+      comments: ["Check the carat weight"],
+    });
+    expect(officeText("docx", doc, 1000)).toBe(
+      "Appraisal\nRound brilliant\n\nHeader:\nMain Street Jewelers\n\nFooter:\nPage footer\nInsured value only\n\nFootnotes:\nGraded by the lab\nWeight is approximate\n\nEndnotes:\nValid one year\n\nComments:\nCheck the carat weight",
+    );
+    // Labelled by kind, in this order, whatever order the relationships come in.
+    const reversed = syntheticDocx(["Body"], [{ name: "word/c.xml", data: `<w:comments><w:comment><w:p><w:r><w:t>Comment</w:t></w:r></w:p></w:comment></w:comments>` }, { name: "word/h.xml", data: `<w:hdr><w:p><w:r><w:t>Head</w:t></w:r></w:p></w:hdr>` }], {
+      rels: [
+        ["rId1", "c.xml", "comments"],
+        ["rId2", "h.xml", "header"],
+      ],
+    });
+    expect(officeText("docx", reversed, 1000)).toBe("Body\n\nHeader:\nHead\n\nComments:\nComment");
+    expect(officeText("docx", syntheticDocx(["Only body"]), 1000)).toBe("Only body");
+  });
+
+  it("reads only parts the relationships name inside word/, of the kinds it reads, each once", () => {
+    const part = (text: string) => `<w:hdr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:hdr>`;
+    const doc = syntheticDocx(
+      ["Body"],
+      [
+        { name: "word/header1.xml", data: part("Linked") },
+        { name: "word/header9.xml", data: part("Not linked") },
+        { name: "word/styles.xml", data: part("Styles") },
+        { name: "word/sub/header2.xml", data: part("In a folder") },
+        { name: "customXml/header3.xml", data: part("Outside word") },
+        { name: "word/header4.xml", data: part("External") },
+        { name: "word/header5.xml", data: part("Up and back") },
+        { name: "word/header6", data: part("Not XML") },
+        { name: "word/header7.xml", data: part("Header-ish") },
+      ],
+      {
+        rels: [
+          ["rId1", "header1.xml", "header"],
+          ["rId2", "header1.xml", "header"],
+          ["rId3", "styles.xml", "styles"],
+          ["rId4", "sub/header2.xml", "header"],
+          ["rId5", "../customXml/header3.xml", "header"],
+          ["rId6", "/customXml/header3.xml", "header"],
+          ["rId7", "../../word/header1.xml", "footer"],
+          ["rId8", "missing.xml", "footer"],
+          ["rId9", "./../word/header5.xml", "footer"],
+          ["rId10", "header6", "footer"],
+          ["rId11", "header1.xml", "headerish"],
+          ["rId12", "header7.xml", "headerish"],
+          ["rId13", "header1.xml", "comments"],
+        ],
+      },
+    );
+    expect(officeText("docx", doc, 1000)).toBe("Body\n\nHeader:\nLinked\n\nFooter:\nUp and back");
+    const external = syntheticZip([
+      { name: "word/document.xml", data: W("<w:p><w:r><w:t>Body</w:t></w:r></w:p>") },
+      { name: "word/_rels/document.xml.rels", data: `<Relationships><Relationship Id="rId1" Type="x/header" Target="header4.xml" TargetMode="External"/><Relationship Type="x/header" Target="header4.xml"/></Relationships>` },
+      { name: "word/header4.xml", data: part("External") },
+    ]);
+    expect(officeText("docx", external, 1000)).toBe("Body");
+  });
+
+  it("leaves out the footnote separators, field codes and deleted text, and turns down a DTD in a part", () => {
+    const notes = `<w:footnotes><w:footnote w:type="separator"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote><w:p><w:r><w:instrText>PAGE</w:instrText><w:delText>gone</w:delText><w:t>Kept</w:t></w:r></w:p></w:footnote></w:footnotes>`;
+    const doc = syntheticDocx(["Body"], [{ name: "word/footnotes.xml", data: notes }], { rels: [["rId1", "footnotes.xml", "footnotes"]] });
+    expect(officeText("docx", doc, 1000)).toBe("Body\n\nFootnotes:\nKept");
+    const hostile = syntheticDocx(["Body"], [{ name: "word/comments.xml", data: `<!DOCTYPE c [<!ENTITY x "y">]><w:comments/>` }], { rels: [["rId1", "comments.xml", "comments"]] });
+    expect(() => officeText("docx", hostile, 1000)).toThrow(new OfficeFileError("the document declares a DTD, which isn't read"));
+  });
+
+  it("keeps to the character limit across the body and the parts", () => {
+    const parts = { headers: [["Header text"]], footers: [["Footer one", "Footer two", "Footer three"]], comments: ["A comment"] };
+    expect(officeText("docx", syntheticDocx(["Long body paragraph", "second"], [], parts), 10)).toBe("Long body paragraph");
+    expect(officeText("docx", syntheticDocx(["Body"], [], parts), 20)).toBe("Body\n\nHeader:\nHeader text");
+    expect(officeText("docx", syntheticDocx(["Body"], [], parts), 40)).toBe("Body\n\nHeader:\nHeader text\n\nFooter:\nFooter one");
+    expect(officeText("docx", syntheticDocx(["Body"], [], parts), 50)).toBe("Body\n\nHeader:\nHeader text\n\nFooter:\nFooter one\nFooter two");
+  });
+});
+
+describe("PowerPoint speaker notes", () => {
+  it("reads each slide's notes right after it, without the notes page's slide number", () => {
+    const deck = syntheticPptx([["Trunk show", "April"], ["Pricing"], ["Thanks"]], { notes: [["Welcome everyone", "Mention parking"], null, []] });
+    expect(officeText("pptx", deck, 1000)).toBe("Trunk show\nApril\nNotes:\nWelcome everyone\nMention parking\n\nPricing\n\nThanks");
+    expect(officeText("pptx", syntheticPptx([[]], { notes: [["Only notes"]] }), 1000)).toBe("Notes:\nOnly notes");
+  });
+
+  it("reads notes only from ppt/notesSlides/, by the slide's own relationships", () => {
+    const notes = (text: string) => `<p:notes><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`;
+    const deck = (rels: string) =>
+      officeText(
+        "pptx",
+        syntheticZip([
+          { name: "ppt/presentation.xml", data: `<p:presentation><p:sldIdLst><p:sldId r:id="rId1"/></p:sldIdLst></p:presentation>` },
+          { name: "ppt/_rels/presentation.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>` },
+          { name: "ppt/slides/slide1.xml", data: `<p:sld><a:p><a:r><a:t>Slide</a:t></a:r></a:p></p:sld>` },
+          { name: "ppt/slides/_rels/slide1.xml.rels", data: `<Relationships>${rels}</Relationships>` },
+          { name: "ppt/notesSlides/notesSlide1.xml", data: notes("Real notes") },
+          { name: "ppt/notesSlides/sub/notesSlide2.xml", data: notes("In a folder") },
+          { name: "ppt/slides/slide2.xml", data: notes("Another slide") },
+          { name: "evil.xml", data: notes("Outside the archive's ppt") },
+          { name: "docProps/notes.xml", data: notes("Outside ppt") },
+        ]),
+        1000,
+      );
+    const NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
+    expect(deck(`<Relationship Id="rId1" Type="${NS}" Target="../notesSlides/notesSlide1.xml"/>`)).toBe("Slide\nNotes:\nReal notes");
+    expect(deck(`<Relationship Id="rId1" Type="${NS}" Target="/ppt/notesSlides/notesSlide1.xml"/>`)).toBe("Slide\nNotes:\nReal notes");
+    for (const target of ["../../evil.xml", "../../../../evil.xml", "/docProps/notes.xml", "../../docProps/notes.xml", "../notesSlides/../../evil.xml", "slide2.xml", "../notesSlides/sub/notesSlide2.xml", "../notesSlides/missing.xml"]) {
+      expect(deck(`<Relationship Id="rId1" Type="${NS}" Target="${target}"/>`), target).toBe("Slide");
+    }
+    expect(deck(`<Relationship Id="rId1" Type="${NS}" Target="../notesSlides/notesSlide1.xml" TargetMode="External"/>`)).toBe("Slide");
+    expect(deck(`<Relationship Id="rId1" Type="${NS}Master" Target="../notesSlides/notesSlide1.xml"/>`)).toBe("Slide");
+    expect(deck(`<Relationship Id="rId1" Type="x" Target="../notesSlides/notesSlide1.xml"/>`)).toBe("Slide");
+    expect(deck(`<Relationship Id="rId1" Target="../notesSlides/notesSlide1.xml"/><Relationship Id="rId2" Type="${NS}"/>`)).toBe("Slide");
+    // The first notes relationship that resolves is read.
+    expect(deck(`<Relationship Id="rId1" Type="${NS}" Target="../../evil.xml"/><Relationship Id="rId2" Type="${NS}" Target="../notesSlides/notesSlide1.xml"/>`)).toBe("Slide\nNotes:\nReal notes");
+  });
+
+  it("passes over the notes page's slide picture, number, date, header and footer, and reads other shapes", () => {
+    const sp = (type: string, text: string) => `<p:sp><p:nvSpPr><p:nvPr>${type ? `<p:ph type="${type}"/>` : ""}</p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`;
+    const page = `<p:notes><p:spTree>${sp("sldImg", "picture")}${sp("sldNum", "7")}${sp("dt", "date")}${sp("hdr", "header")}${sp("ftr", "footer")}<p:grpSp>${sp("", "grouped")}</p:grpSp>${sp("body", "Body notes")}<p:sp><p:nvSpPr><p:nvPr><p:ph type="ftr"/></p:nvPr></p:nvSpPr>${sp("body", "nested")}</p:sp>${sp("", "after")}<p:sp><p:nvSpPr><p:nvPr><p:ph idx="2"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>untyped</a:t></a:r></a:p></p:txBody></p:sp><p:ph type="sldNum"/><a:p><a:r><a:t>outside a shape</a:t></a:r></a:p><p:sp><p:nvSpPr><p:nvPr><p:ph type="hdr"/></p:nvPr></p:nvSpPr>${sp("dt", "inner date")}<p:txBody><a:p><a:r><a:t>outer header</a:t></a:r></a:p></p:txBody></p:sp></p:sp>${sp("ftr", "after a stray close")}</p:spTree></p:notes>`;
+    const deck = syntheticZip([
+      { name: "ppt/presentation.xml", data: `<p:presentation/>` },
+      { name: "ppt/slides/slide1.xml", data: `<p:sld>${sp("sldNum", "On the slide")}</p:sld>` },
+      { name: "ppt/slides/_rels/slide1.xml.rels", data: `<Relationships><Relationship Id="rId1" Type="x/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>` },
+      { name: "ppt/notesSlides/notesSlide1.xml", data: page },
+    ]);
+    // A slide's own placeholders are all read.
+    expect(officeText("pptx", deck, 1000)).toBe("On the slide\nNotes:\ngrouped\nBody notes\nafter\nuntyped\noutside a shape");
+  });
+
+  it("keeps to the character limit through the notes", () => {
+    const deck = syntheticPptx([["One"], ["Two"]], { notes: [["Note a", "Note b", "Note c"], ["Note d"]] });
+    expect(officeText("pptx", deck, 12)).toBe("One\nNotes:\nNote a");
+    expect(officeText("pptx", deck, 3)).toBe("One");
+    expect(officeText("pptx", deck, 30)).toBe("One\nNotes:\nNote a\nNote b\nNote c");
+  });
+
+  it("resolves a relationship's target against its part's folder", () => {
+    expect(resolvePartName("ppt/slides/", "../notesSlides/notesSlide1.xml")).toBe("ppt/notesSlides/notesSlide1.xml");
+    expect(resolvePartName("ppt/slides/", "/ppt/x.xml")).toBe("ppt/x.xml");
+    expect(resolvePartName("ppt/slides/", "./a//b/../c.xml")).toBe("ppt/slides/a/c.xml");
+    expect(resolvePartName("ppt/slides/", "../../x.xml")).toBe("x.xml");
+    expect(resolvePartName("ppt/slides/", "../../../x.xml")).toBeUndefined();
+    expect(resolvePartName("word/", "/../x.xml")).toBeUndefined();
   });
 });
 

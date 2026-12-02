@@ -115,19 +115,79 @@ const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main
 const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
 const RELS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';
 
-const rels = (targets: [string, string][]) => `${XML}<Relationships ${RELS}>${targets.map(([id, t]) => `<Relationship Id="${id}" Type="x" Target="${t}"/>`).join("")}</Relationships>`;
+const REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+const rels = (targets: [id: string, target: string, type?: string][]) =>
+  `${XML}<Relationships ${RELS}>${targets.map(([id, t, type]) => `<Relationship Id="${id}" Type="${type ? REL_TYPE + type : "x"}" Target="${esc(t)}"/>`).join("")}</Relationships>`;
+const wordParagraphs = (paragraphs: string[]) => paragraphs.map((p) => `<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t xml:space="preserve">${esc(p)}</w:t></w:r></w:p>`).join("");
 
-/** A Word document whose body is these paragraphs, one run each. */
-export function syntheticDocx(paragraphs: string[], extra: ZipEntrySpec[] = []): Uint8Array {
-  const body = paragraphs.map((p) => `<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t xml:space="preserve">${esc(p)}</w:t></w:r></w:p>`).join("");
+/** The parts of a Word document besides its body, each written with its relationship from the document. */
+export interface DocxParts {
+  /** Each header's paragraphs, written as word/header1.xml, word/header2.xml, ... */
+  headers?: string[][];
+  footers?: string[][];
+  /** Each footnote's text, after the separators Word writes first. */
+  footnotes?: string[];
+  endnotes?: string[];
+  /** Each comment's text, with a synthetic author. */
+  comments?: string[];
+  /** More relationships from the document, as [id, target, type] (type the end of Office's relationship type, such as "header"). */
+  rels?: [id: string, target: string, type: string][];
+}
+
+/** A Word document whose body is these paragraphs, one run each, with the other parts given. */
+export function syntheticDocx(paragraphs: string[], extra: ZipEntrySpec[] = [], parts: DocxParts = {}): Uint8Array {
+  const entries: ZipEntrySpec[] = [];
+  const links: [string, string, string][] = [];
+  const add = (type: string, name: string, xml: string) => {
+    links.push([`rId${links.length + 1}`, name, type]);
+    entries.push({ name: `word/${name}`, data: `${XML}${xml}` });
+  };
+  (parts.headers ?? []).forEach((h, i) => add("header", `header${i + 1}.xml`, `<w:hdr ${W}>${wordParagraphs(h)}</w:hdr>`));
+  (parts.footers ?? []).forEach((f, i) => add("footer", `footer${i + 1}.xml`, `<w:ftr ${W}>${wordParagraphs(f)}</w:ftr>`));
+  for (const [kind, notes] of [
+    ["footnote", parts.footnotes],
+    ["endnote", parts.endnotes],
+  ] as const) {
+    if (!notes) continue;
+    // Word writes two notes first that only draw the line above the notes.
+    const separators = ["separator", "continuationSeparator"].map((type, i) => `<w:${kind} w:type="${type}" w:id="${i - 1}"><w:p><w:r><w:${type}/></w:r></w:p></w:${kind}>`).join("");
+    const body = notes.map((n, i) => `<w:${kind} w:id="${i + 1}"><w:p><w:r><w:${kind}Ref/></w:r><w:r><w:t xml:space="preserve"> ${esc(n)}</w:t></w:r></w:p></w:${kind}>`).join("");
+    add(`${kind}s`, `${kind}s.xml`, `<w:${kind}s ${W}>${separators}${body}</w:${kind}s>`);
+  }
+  if (parts.comments) {
+    const body = parts.comments.map((c, i) => `<w:comment w:id="${i}" w:author="Sample Author" w:initials="SA"><w:p><w:r><w:annotationRef/></w:r><w:r><w:t>${esc(c)}</w:t></w:r></w:p></w:comment>`).join("");
+    add("comments", "comments.xml", `<w:comments ${W}>${body}</w:comments>`);
+  }
+  links.push(...(parts.rels ?? []));
   return syntheticZip([
     { name: "[Content_Types].xml", data: `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>` },
-    { name: "word/document.xml", data: `${XML}<w:document ${W}><w:body>${body}<w:sectPr/></w:body></w:document>` },
+    { name: "word/document.xml", data: `${XML}<w:document ${W}><w:body>${wordParagraphs(paragraphs)}<w:sectPr/></w:body></w:document>` },
+    ...(links.length ? [{ name: "word/_rels/document.xml.rels", data: rels(links) }] : []),
+    ...entries,
     ...extra,
   ]);
 }
 
-export type SheetCell = string | number | boolean | null;
+/** A number written with the workbook's cell format at `format`, an index into the workbook's `formats`. */
+export interface FormattedCell {
+  value: number;
+  format: number;
+}
+
+export type SheetCell = string | number | boolean | null | FormattedCell;
+
+export interface XlsxOptions {
+  /**
+   * The workbook's cell formats, written to xl/styles.xml after the default
+   * one: a number is a built-in number format id, a string a custom format
+   * code (ids from 164 on).
+   */
+  formats?: (number | string)[];
+  /** xl/styles.xml as written, in place of the one made from `formats`; null leaves it out. */
+  styles?: string | null;
+  /** The 1904 date system. */
+  date1904?: boolean;
+}
 
 /**
  * An Excel workbook with these sheets, in this order. Strings go in the
@@ -135,7 +195,7 @@ export type SheetCell = string | number | boolean | null;
  * files are numbered backwards, so a reader has to follow the workbook's
  * order rather than the files' numbers.
  */
-export function syntheticXlsx(sheets: { name: string; rows: SheetCell[][] }[]): Uint8Array {
+export function syntheticXlsx(sheets: { name: string; rows: SheetCell[][]; state?: "hidden" | "veryHidden" }[], options: XlsxOptions = {}): Uint8Array {
   const shared: string[] = [];
   const index = (s: string) => {
     const at = shared.indexOf(s);
@@ -150,6 +210,7 @@ export function syntheticXlsx(sheets: { name: string; rows: SheetCell[][] }[]): 
             if (cell === null) return `<c r="${ref}"/>`;
             if (typeof cell === "string") return `<c r="${ref}" t="s"><v>${index(cell)}</v></c>`;
             if (typeof cell === "boolean") return `<c r="${ref}" t="b"><v>${cell ? 1 : 0}</v></c>`;
+            if (typeof cell === "object") return `<c r="${ref}" s="${cell.format + 1}"><v>${cell.value}</v></c>`;
             return `<c r="${ref}"><v>${cell}</v></c>`;
           })
           .join("");
@@ -158,33 +219,59 @@ export function syntheticXlsx(sheets: { name: string; rows: SheetCell[][] }[]): 
       .join("");
     return { name: `xl/worksheets/sheet${sheets.length - i}.xml`, data: `${XML}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>` };
   });
-  const workbook = `${XML}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ${R}><sheets>${sheets.map((s, i) => `<sheet name="${esc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`;
+  const workbook = `${XML}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ${R}>${options.date1904 ? '<workbookPr date1904="1"/>' : "<workbookPr/>"}<sheets>${sheets
+    .map((s, i) => `<sheet name="${esc(s.name)}" sheetId="${i + 1}"${s.state ? ` state="${s.state}"` : ""} r:id="rId${i + 1}"/>`)
+    .join("")}</sheets></workbook>`;
+  const formats = options.formats ?? [];
+  const custom = formats.flatMap((f, i) => (typeof f === "string" ? [`<numFmt numFmtId="${164 + i}" formatCode="${esc(f)}"/>`] : []));
+  const styles =
+    options.styles !== undefined
+      ? options.styles
+      : `${XML}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="${custom.length}">${custom.join("")}</numFmts><cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs><cellXfs count="${formats.length + 1}"><xf numFmtId="0" xfId="0"/>${formats
+          .map((f, i) => `<xf numFmtId="${typeof f === "string" ? 164 + i : f}" xfId="0" applyNumberFormat="1"/>`)
+          .join("")}</cellXfs></styleSheet>`;
   const sst = `${XML}<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${shared.length}">${shared.map((s) => `<si><t>${esc(s)}</t></si>`).join("")}</sst>`;
   return syntheticZip([
     { name: "[Content_Types].xml", data: `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>` },
     { name: "xl/workbook.xml", data: workbook },
     { name: "xl/_rels/workbook.xml.rels", data: rels(files.map((f, i) => [`rId${i + 1}`, f.name.slice(3)])) },
     { name: "xl/sharedStrings.xml", data: sst },
+    ...(styles === null ? [] : [{ name: "xl/styles.xml", data: styles }]),
     ...files,
   ]);
 }
 
+const DRAWING = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+const shape = (paragraphs: string[], placeholder = "") =>
+  `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Shape"/><p:cNvSpPr/><p:nvPr>${placeholder ? `<p:ph type="${placeholder}"/>` : ""}</p:nvPr></p:nvSpPr><p:txBody>${paragraphs
+    .map((p) => `<a:p><a:r><a:rPr lang="en-US"/><a:t>${esc(p)}</a:t></a:r></a:p>`)
+    .join("")}</p:txBody></p:sp>`;
+
 /**
  * A PowerPoint deck with these slides, each a list of paragraphs, in this
  * order. As with syntheticXlsx, the slides' files are numbered backwards.
+ * `notes` gives each slide's speaker notes (null for none), written as a
+ * notes page with its slide picture and slide number, linked from the slide.
  */
-export function syntheticPptx(slides: string[][]): Uint8Array {
-  const files = slides.map((paragraphs, i) => ({
-    name: `ppt/slides/slide${slides.length - i}.xml`,
-    data: `${XML}<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody>${paragraphs
-      .map((p) => `<a:p><a:r><a:rPr lang="en-US"/><a:t>${esc(p)}</a:t></a:r></a:p>`)
-      .join("")}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
-  }));
+export function syntheticPptx(slides: string[][], options: { notes?: (string[] | null)[] } = {}): Uint8Array {
+  const notes: ZipEntrySpec[] = [];
+  const files = slides.map((paragraphs, i) => {
+    const n = slides.length - i;
+    const said = options.notes?.[i];
+    if (said) {
+      notes.push(
+        { name: `ppt/slides/_rels/slide${n}.xml.rels`, data: rels([["rId1", "../slideLayouts/slideLayout1.xml", "slideLayout"], ["rId2", `../notesSlides/notesSlide${n}.xml`, "notesSlide"]]) },
+        { name: `ppt/notesSlides/notesSlide${n}.xml`, data: `${XML}<p:notes ${DRAWING}><p:cSld><p:spTree>${shape([], "sldImg")}${shape(said, "body")}${shape([String(i + 1)], "sldNum")}</p:spTree></p:cSld></p:notes>` },
+      );
+    }
+    return { name: `ppt/slides/slide${n}.xml`, data: `${XML}<p:sld ${DRAWING}><p:cSld><p:spTree>${shape(paragraphs)}</p:spTree></p:cSld></p:sld>` };
+  });
   const presentation = `${XML}<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ${R}><p:sldIdLst>${files.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`).join("")}</p:sldIdLst></p:presentation>`;
   return syntheticZip([
     { name: "[Content_Types].xml", data: `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>` },
     { name: "ppt/presentation.xml", data: presentation },
     { name: "ppt/_rels/presentation.xml.rels", data: rels(files.map((f, i) => [`rId${i + 1}`, f.name.slice(4)])) },
     ...files,
+    ...notes,
   ]);
 }
