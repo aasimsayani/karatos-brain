@@ -52,6 +52,12 @@ function tx(n: number, extra: Partial<AvalaraMockTransaction> = {}): AvalaraMock
   return { ...avalaraTransaction.one(), ...extra };
 }
 
+/** tx(1) to tx(count), each built once. Building them with tx() would build 1 + 2 + … + count transactions, millions for a few pages. */
+function txs(count: number, extra: Partial<AvalaraMockTransaction> = {}): AvalaraMockTransaction[] {
+  avalaraTransaction.reset();
+  return avalaraTransaction.many(count, () => extra);
+}
+
 function account(extra: Partial<AvalaraMockData> = {}): AvalaraMockData {
   avalaraCompany.reset();
   return {
@@ -375,7 +381,7 @@ describe("the Avalara connector", () => {
   it("imports, replays, resumes and retries the mocked account", async () => {
     // Four transactions in the window, one of them unreadable; the one from 2020 is outside it.
     const big = account();
-    big.transactions[AVALARA_TEST_COMPANY] = Array.from({ length: 1003 }, (_, i) => tx(i + 1));
+    big.transactions[AVALARA_TEST_COMPANY] = txs(1003);
     const result = await checkConnectorSync({ makeConnector: () => connector({ ...big, transactions: structuredClone(big.transactions) }).c, expected: { ingested: 1003 } });
     expect(result.full.batches).toBe(2);
     const small = await checkConnectorSync({ makeConnector: () => connector(account()).c, expected: { ingested: 3, deadLettered: 1 } });
@@ -414,7 +420,7 @@ describe("the Avalara connector", () => {
 
   it("pages by the last id read and records it, then leaves a finished import finished", async () => {
     const data = account();
-    data.transactions[AVALARA_TEST_COMPANY] = Array.from({ length: 2001 }, (_, i) => tx(i + 1));
+    data.transactions[AVALARA_TEST_COMPANY] = txs(2001);
     const { c, fetch } = connector(data);
     const cursors: AvalaraCursor[] = [];
     for await (const batch of c.historicalImport({ organizationId: TEST_ORG, cursor: null })) cursors.push(JSON.parse(batch.cursor!));
@@ -471,7 +477,7 @@ describe("the Avalara connector", () => {
     // 1,002 transactions changed at the same moment, then two later ones.
     const same = "2026-10-27T09:00:00.0000000Z";
     data.transactions[AVALARA_TEST_COMPANY] = [
-      ...Array.from({ length: 1002 }, (_, i) => tx(i + 1, { modifiedDate: same })),
+      ...txs(1002, { modifiedDate: same }),
       tx(1003, { modifiedDate: "2026-10-27T10:00:00Z" }),
       tx(1004, { modifiedDate: "2026-10-27T11:00:00Z" }),
     ];
