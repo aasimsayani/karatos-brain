@@ -162,4 +162,39 @@ describe("the store's hours", () => {
     // Wednesday is a closed date: no open hours at all.
     expect(await awaiting({ storeHours: storeHours("America/Los_Angeles", "mon-fri 10:00-18:00", "2026-11-18"), awaitingReplyHours: 1 })).toEqual([]);
   });
+
+  it("runs the retail rules with the instance's own day limits, and the defaults without them", async () => {
+    const event = (n: number, type: string, payload: Record<string, unknown>, occurredAt: string) => ({
+      id: `evt_limits_${n}`,
+      organizationId: ORG,
+      source: "manual",
+      type,
+      occurredAt,
+      receivedAt: occurredAt,
+      idempotencyKey: `limits:${n}`,
+      payload,
+    });
+    const run = async (options: Partial<InstancePipelineOptions>) => {
+      const memory = new InMemoryStore();
+      const brain = createInstancePipeline({ memory, documentation: new StaticDocumentationSource([]), departments: ["inventory", "repairs", "custom_orders"], ...options });
+      await brain.ingest(event(1, "inventory.received", { sku: "OLD-1", title: "Bangle", category: "bracelet", costCents: 10_000, retailPriceCents: 25_000, quantity: 1 }, "2026-07-01T12:00:00Z"));
+      await brain.ingest(event(2, "repair.received", { ticketId: "R1", customerId: "c1", itemDescription: "Ring", work: "Size", promisedBy: "2027-01-01", estimateCents: 5_000 }, "2026-09-01T12:00:00Z"));
+      await brain.ingest(event(3, "repair.status_changed", { ticketId: "R1", status: "ready" }, "2026-09-20T12:00:00Z"));
+      await brain.ingest(event(4, "custom_order.created", { orderId: "CO1", customerId: "c1", description: "Pendant", quotedCents: 90_000, dueBy: "2027-06-01" }, "2026-09-24T12:00:00Z"));
+      vi.useFakeTimers({ now: new Date("2026-10-02T15:00:00Z"), toFake: ["Date"] });
+      try {
+        return (await brain.reason(ORG)).map((r) => r.id.replace(/_2026-10-02$/, "")).sort();
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    // 93 days in stock, 12 days ready, 8 days in design: none past 270, 30 or 14.
+    expect(await run({})).toEqual([]);
+    expect(await run({ retailLimits: { inventoryAgedDays: 90, repairPickupReminderDays: 12, customOrderStalledDays: 8 } })).toEqual([
+      "rec_custom_orders_stalled_CO1",
+      "rec_inventory_aged_OLD-1",
+      "rec_repairs_pickup_R1",
+    ]);
+    expect(await run({ retailLimits: { repairPickupReminderDays: 5, repairUnclaimedDays: 12 } })).toEqual(["rec_repairs_unclaimed_R1"]);
+  });
 });

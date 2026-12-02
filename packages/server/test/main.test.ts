@@ -192,3 +192,37 @@ describe("main: the running instance", () => {
     expect((await fetch(`http://127.0.0.1:${port}/v1/thresholds/suggestions`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
   });
 });
+
+// The retail rules' day limits, read by the same running instance. Kept apart from the test above so each can change on
+// its own: these settings are set while the file is collected, before that test starts the instance, and this test runs
+// after it, on the port and key it set.
+describe("main: the retail rules' day limits", () => {
+  Object.assign(process.env, { INVENTORY_AGED_DAYS: "90", REPAIR_PICKUP_REMINDER_DAYS: "5", REPAIR_UNCLAIMED_DAYS: "60", CUSTOM_ORDER_STALLED_DAYS: "7" });
+
+  it("runs the repairs rule with them, and threshold suggestions report them", async () => {
+    await import("../src/main.js");
+    const base = `http://127.0.0.1:${process.env.PORT}`;
+    const instance = { authorization: `Bearer ${process.env.INSTANCE_API_KEY}`, "content-type": "application/json" };
+    const at = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+    const send = async (n: number, type: string, payload: Record<string, unknown>, occurredAt: string) => {
+      const res = await fetch(`${base}/v1/events`, {
+        method: "POST",
+        headers: instance,
+        body: JSON.stringify({ id: `evt_limits_${n}`, source: "inventory_pos", type, occurredAt, receivedAt: occurredAt, idempotencyKey: `pos:limits:${n}`, payload }),
+      });
+      expect(res.status).toBe(202);
+    };
+    // Ready 6 days: past REPAIR_PICKUP_REMINDER_DAYS=5, where the default 30 would wait.
+    await send(1, "repair.received", { ticketId: "R-LIMITS", customerId: "pos:customer:limits", itemDescription: "Ring", work: "Sizing", promisedBy: "2099-01-01", estimateCents: 4_000 }, at(20));
+    await send(2, "repair.status_changed", { ticketId: "R-LIMITS", status: "ready" }, at(6));
+    const run = (await (await fetch(`${base}/v1/reason`, { method: "POST", headers: instance })).json()) as { recommendations: { id: string; summary: string }[] };
+    expect(run.recommendations.filter((r) => r.id.startsWith("rec_repairs_")).map((r) => r.summary)).toEqual([
+      "Repair R-LIMITS (Ring) has been ready for 6 days. Remind the customer to pick it up.",
+    ]);
+
+    const suggestions = await fetch(`${base}/v1/thresholds/suggestions?days=30`, { headers: instance });
+    const { thresholds } = (await suggestions.json()) as { thresholds: { suggestions: { setting: string; current: number }[] } };
+    const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.setting, s.current]));
+    expect(current).toMatchObject({ INVENTORY_AGED_DAYS: 90, REPAIR_PICKUP_REMINDER_DAYS: 5, CUSTOM_ORDER_STALLED_DAYS: 7 });
+  });
+});

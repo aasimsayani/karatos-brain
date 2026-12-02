@@ -98,7 +98,20 @@ The [bench department](../departments/bench.md) raises a job that sits in one st
 | `BENCH_STAGE_LIMIT_DAYS` | design 7, casting 4, setting 4, finishing 3, qc 2, on_hold 14 | Whole days, 1 to 365, a job can be in a stage before it is raised: one number for every stage (`5`), stages of their own (`casting=5, setting=3`), or both (`5, qc=1`) |
 | `BENCH_METAL_LOSS_PERCENT` | `3` | The metal a job may lose across its stages, as a percent of the most issued to it, above 0 and up to 50 |
 
-Once the store has some history, [threshold calibration](../thresholds.md) suggests these two settings and `AWAITING_REPLY_HOURS` from it, with the evidence. It changes nothing; the settings stay yours to set.
+Once the store has some history, [threshold calibration](../thresholds.md) suggests these two settings, `AWAITING_REPLY_HOURS` and the [retail day limits](#retail-day-limits) from it, with the evidence. It changes nothing; the settings stay yours to set.
+
+## Retail day limits
+
+[Three retail rules](../departments/README.md#retail-day-limits) raise something after a number of days: aged stock, a finished repair waiting for its customer, and a custom order stuck at one stage. Each is a plain setting checked when the instance starts; one it can't read stops it, naming the setting. Leaving them unset keeps the rules as they always were.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `INVENTORY_AGED_DAYS` | `270` | Days, 1 to 1095, a piece in stock sits, since it was first received and since it last sold, before inventory raises it |
+| `REPAIR_PICKUP_REMINDER_DAYS` | `30` | Days, 1 to 365, a finished repair waits before repairs says to remind the customer |
+| `REPAIR_UNCLAIMED_DAYS` | `180` | Days, 2 to 1825, a finished repair waits before repairs says to send a written final notice. Must be more than `REPAIR_PICKUP_REMINDER_DAYS`, or the reminder would never be sent; the instance won't start otherwise |
+| `CUSTOM_ORDER_STALLED_DAYS` | `14` | Days, 1 to 365, a custom order sits at one unfinished stage before custom orders raises it |
+
+[Threshold calibration](../thresholds.md) suggests all of these but `REPAIR_UNCLAIMED_DAYS` from the store's history. Set that one from the store's repair terms and its state's unclaimed property rules.
 
 ## Bench labor and hours
 

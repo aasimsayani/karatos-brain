@@ -9,7 +9,7 @@ import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
-import { instanceBenchSettings, instanceProductionSettings, instanceStoreHours, loadInstanceConfig } from "./config.js";
+import { instanceBenchSettings, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
 import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
@@ -60,6 +60,7 @@ const pipeline = createInstancePipeline({
   departments: config.ENABLED_DEPARTMENTS,
   storeHours,
   awaitingReplyHours: config.AWAITING_REPLY_HOURS,
+  retailLimits: instanceRetailLimits(config),
   bench: instanceBenchSettings(config),
   production: instanceProductionSettings(config),
   // What the store did with earlier recommendations shapes the next run: dismissed subjects wait out this cooldown.
@@ -165,7 +166,7 @@ const server = createServer(
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
-    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config) },
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config) },
     support: {
       instanceName: config.INSTANCE_NAME,
       version,

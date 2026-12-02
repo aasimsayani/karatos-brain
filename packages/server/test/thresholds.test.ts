@@ -8,13 +8,17 @@ import {
   BENCH_KINDS,
   confidenceFor,
   createBrainApp,
+  customOrderSpells,
   createInstancePipeline,
   percentile,
   benchStints,
   metalLosses,
   readThresholdSuggestions,
+  readySpells,
   replyWaits,
   REPLY_KINDS,
+  STOCK_KINDS,
+  stockSittings,
   suggestThresholds,
   SUPPORT_KEY_REFUSAL,
   THRESHOLD_MIN_SAMPLE,
@@ -201,7 +205,7 @@ describe("threshold suggestions from the store's history", () => {
 
     // An empty store: no suggestion anywhere, every one with a reason.
     const empty = await readThresholdSuggestions(new InMemoryStore(), ORG, SETTINGS, NOW, 180);
-    expect(empty.suggestions).toHaveLength(8);
+    expect(empty.suggestions).toHaveLength(11);
     for (const s of empty.suggestions) {
       expect(s.suggested, s.setting).toBeNull();
       expect(s.reason, s.setting).toMatch(/^there are no /);
@@ -252,12 +256,13 @@ describe("threshold suggestions from the store's history", () => {
     await history(send, ORG);
     const reply = await memory.recentSignals(ORG, 10_000, REPLY_KINDS);
     const bench = await memory.recentSignals(ORG, 10_000, BENCH_KINDS);
+    const stock = await memory.recentSignals(ORG, 10_000, STOCK_KINDS);
     const shuffle = (list: Signal[]) => list.map((s, i) => [((i * 7919) % 101) + i / 1e6, s] as const).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
-    const forward = suggestThresholds({ replySignals: reply, benchSignals: bench, settings: SETTINGS, now: NOW, days: 180 });
-    expect(suggestThresholds({ replySignals: shuffle(reply), benchSignals: [...bench].reverse(), settings: SETTINGS, now: NOW, days: 180 })).toEqual(forward);
+    const forward = suggestThresholds({ replySignals: reply, benchSignals: bench, stockSignals: stock, settings: SETTINGS, now: NOW, days: 180 });
+    expect(suggestThresholds({ replySignals: shuffle(reply), benchSignals: [...bench].reverse(), stockSignals: shuffle(stock), settings: SETTINGS, now: NOW, days: 180 })).toEqual(forward);
 
     // Either rule's history reaching the limit says so.
-    for (const kinds of [REPLY_KINDS, BENCH_KINDS]) {
+    for (const kinds of [REPLY_KINDS, BENCH_KINDS, STOCK_KINDS]) {
       const full = { recentSignals: async (_org: string, limit: number, asked?: readonly string[]) => (asked === kinds ? Array.from({ length: limit }, () => reply[0]!) : []) };
       expect((await readThresholdSuggestions(full, ORG, SETTINGS, NOW, 180)).truncated).toBe(true);
     }
@@ -477,5 +482,322 @@ describe("measured the way each rule measures", () => {
     expect(metal.distribution).toEqual({ median: 3, p90: 3, max: 3 });
     const { bench } = await read(memory);
     expect(metalLosses(bench, "2026-11-15T00:00:00.000Z", NOW)).toEqual([{ loss: 0.1, issued: 3, final: false }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Inventory, repairs and custom orders: the retail rules' day limits.
+
+const RETAIL_SETTINGS: ThresholdSettings = {
+  storeHours: HOURS,
+  retailLimits: { inventoryAgedDays: 270, repairPickupReminderDays: 30, repairUnclaimedDays: 180, customOrderStalledDays: 14 },
+};
+
+/** A SKU received at `at`, `quantity` of it, sold one at a time `soldAfter` days after the last sale or the receipt. */
+async function piece(send: Send, org: string, sku: string, at: string, soldAfter: number[], extra: Record<string, unknown> = {}) {
+  const quantity = Math.max(1, soldAfter.length + (extra.quantity === undefined ? 0 : Number(extra.quantity)));
+  await send(org, "inventory.received", { sku, title: `Piece ${sku}`, category: "ring", costCents: 20_000, retailPriceCents: 50_000, ...extra, quantity }, at);
+  let last = at;
+  for (const [i, days] of soldAfter.entries()) {
+    last = plus(last, days * DAY);
+    await send(org, "sale.completed", { saleId: `${sku}-S${i}`, channel: "store", lines: [{ sku, quantity: 1, unitPriceCents: 50_000 }], totalCents: 50_000, payments: [{ method: "card", amountCents: 50_000 }] }, last);
+  }
+}
+
+/** A repair taken in at `at`, ready the next day, and picked up `pickedUpAfter` days later, or not yet. */
+async function repair(send: Send, org: string, id: string, at: string, pickedUpAfter: number | null) {
+  await send(org, "repair.received", { ticketId: id, customerId: `shopify:customer:${id}`, itemDescription: "Ring", work: "Sizing", promisedBy: "2027-06-01", estimateCents: 6_000 }, at);
+  const ready = plus(at, DAY);
+  await send(org, "repair.status_changed", { ticketId: id, status: "ready" }, ready);
+  if (pickedUpAfter !== null) await send(org, "repair.status_changed", { ticketId: id, status: "picked_up" }, plus(ready, pickedUpAfter * DAY));
+}
+
+/** A custom order created at `at` (in design), moved to casting `designDays` later, then ready a day after that, or left in design. */
+async function customOrder(send: Send, org: string, id: string, at: string, designDays: number | null) {
+  await send(org, "custom_order.created", { orderId: id, customerId: `shopify:customer:${id}`, description: "Pendant", quotedCents: 120_000, dueBy: "2027-06-01" }, at);
+  if (designDays === null) return;
+  const casting = plus(at, designDays * DAY);
+  await send(org, "custom_order.stage_changed", { orderId: id, stage: "casting" }, casting);
+  await send(org, "custom_order.stage_changed", { orderId: id, stage: "ready" }, plus(casting, DAY));
+}
+
+/**
+ * 25 pieces sold once (20 after 30 days in stock, 3 after 60, 2 after 150) and one on hand since a year ago;
+ * 25 repairs picked up (20 after 5 days ready, 3 after 12, 2 after 40) and one ready for 11 days now;
+ * 25 custom orders through design (20 in 3 days, 3 in 10, 2 in 30) and a day of casting, and one in design for 7 days now.
+ */
+async function retailHistory(send: Send, org: string) {
+  const sold = [...Array(20).fill(30), ...Array(3).fill(60), ...Array(2).fill(150)] as number[];
+  for (const [i, days] of sold.entries()) await piece(send, org, `P${i}`, plus("2026-06-10T15:00:00.000Z", i * HOUR), [days]);
+  await piece(send, org, "STILL", "2025-12-01T22:00:00.000Z", []);
+  const pickups = [...Array(20).fill(5), ...Array(3).fill(12), ...Array(2).fill(40)] as number[];
+  for (const [i, days] of pickups.entries()) await repair(send, org, `R${i}`, plus("2026-09-01T15:00:00.000Z", i * DAY), days);
+  await repair(send, org, "ROPEN", "2026-11-19T22:00:00.000Z", null);
+  const design = [...Array(20).fill(3), ...Array(3).fill(10), ...Array(2).fill(30)] as number[];
+  for (const [i, days] of design.entries()) await customOrder(send, org, `CO${i}`, plus("2026-09-01T15:00:00.000Z", i * DAY), days);
+  await customOrder(send, org, "COOPEN", "2026-11-24T22:00:00.000Z", null);
+}
+
+describe("threshold suggestions for the retail rules' day limits", () => {
+  it("suggests aged stock, pickup reminders and stalled custom orders from their own percentiles, with the evidence", async () => {
+    const { memory, send } = brain();
+    await retailHistory(send, ORG);
+    const report = await readThresholdSuggestions(memory, ORG, RETAIL_SETTINGS, NOW, 180);
+
+    expect(find(report, "INVENTORY_AGED_DAYS")).toEqual({
+      setting: "INVENTORY_AGED_DAYS",
+      unit: "days",
+      current: 270,
+      suggested: 60,
+      change: "lower",
+      sample: 25,
+      minimumSample: 20,
+      confidence: "low",
+      distribution: { median: 30, p90: 60, max: 150 },
+      // At 270 days: only the piece on hand for a year. At 60: the 5 that sat 60 days or more before they sold too.
+      wouldRaise: { current: 1, suggested: 6, of: 26, what: "pieces sold in the period or on hand now" },
+      basis: expect.stringMatching(/^Whole days a piece had sat in stock, since it was first received or last sold, at the moment it sold.*90th percentile, at least 1 day\.$/),
+    });
+
+    expect(find(report, "REPAIR_PICKUP_REMINDER_DAYS")).toEqual({
+      setting: "REPAIR_PICKUP_REMINDER_DAYS",
+      unit: "days",
+      current: 30,
+      suggested: 12,
+      change: "lower",
+      sample: 25,
+      minimumSample: 20,
+      confidence: "low",
+      distribution: { median: 5, p90: 12, max: 40 },
+      // The repair ready 11 days now isn't past 12 yet.
+      wouldRaise: { current: 2, suggested: 5, of: 26, what: "finished repairs waiting for pickup" },
+      basis: expect.stringMatching(/from being marked ready to being picked up.*less than REPAIR_UNCLAIMED_DAYS\.$/),
+    });
+
+    expect(find(report, "CUSTOM_ORDER_STALLED_DAYS")).toEqual({
+      setting: "CUSTOM_ORDER_STALLED_DAYS",
+      unit: "days",
+      current: 14,
+      suggested: 3,
+      change: "lower",
+      // Each order's design and its day of casting; ready is finished and isn't judged.
+      sample: 50,
+      minimumSample: 20,
+      confidence: "medium",
+      distribution: { median: 1, p90: 3, max: 30 },
+      // At 3 days: the designs of 3 days or more, and the one in design for 7 days now.
+      wouldRaise: { current: 2, suggested: 26, of: 51, what: "custom order stages" },
+      basis: expect.stringMatching(/at an unfinished stage before its next stage was recorded.*90th percentile, at least 1 day\.$/),
+    });
+  });
+
+  it("uses the defaults when the instance sets nothing, and never suggests from too little", async () => {
+    const { memory, send } = brain();
+    for (let i = 0; i < 19; i++) await piece(send, ORG, `F${i}`, "2026-10-01T15:00:00.000Z", [10]);
+    for (let i = 0; i < 19; i++) await repair(send, ORG, `FR${i}`, "2026-10-01T15:00:00.000Z", 2);
+    const report = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180);
+    expect(find(report, "INVENTORY_AGED_DAYS")).toMatchObject({ current: 270, suggested: null, change: null, confidence: null, sample: 19, distribution: { median: 10, p90: 10, max: 10 } });
+    expect(find(report, "INVENTORY_AGED_DAYS").reason).toBe(`only 19 sales of stock received before them in the period; at least ${THRESHOLD_MIN_SAMPLE} are needed before a suggestion means anything`);
+    expect(find(report, "REPAIR_PICKUP_REMINDER_DAYS")).toMatchObject({ current: 30, suggested: null, sample: 19 });
+    expect(find(report, "REPAIR_PICKUP_REMINDER_DAYS").reason).toMatch(/^only 19 repairs picked up after being marked ready in the period/);
+    expect(find(report, "CUSTOM_ORDER_STALLED_DAYS")).toMatchObject({ current: 14, suggested: null, sample: 0, distribution: null, wouldRaise: { current: 0, suggested: null, of: 0 } });
+    expect(find(report, "CUSTOM_ORDER_STALLED_DAYS").reason).toBe("there are no finished custom order stages in the period, so there is nothing to suggest from");
+
+    // One more of each is enough.
+    await piece(send, ORG, "F19", "2026-10-01T15:00:00.000Z", [10]);
+    await repair(send, ORG, "FR19", "2026-10-01T15:00:00.000Z", 2);
+    const enough = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180);
+    expect(find(enough, "INVENTORY_AGED_DAYS")).toMatchObject({ suggested: 10, change: "lower", confidence: "low" });
+    expect(find(enough, "REPAIR_PICKUP_REMINDER_DAYS")).toMatchObject({ suggested: 2, change: "lower", confidence: "low" });
+  });
+
+  it("keeps each suggestion inside its setting's bounds, and a pickup reminder before the final notice", async () => {
+    const { memory, send } = brain();
+    // Picked up after 50 days, every time: past a final notice at 40.
+    for (let i = 0; i < 20; i++) await repair(send, ORG, `L${i}`, plus("2026-09-01T15:00:00.000Z", i * HOUR), 50);
+    expect(find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, retailLimits: { repairPickupReminderDays: 7, repairUnclaimedDays: 40 } }, NOW, 180), "REPAIR_PICKUP_REMINDER_DAYS")).toMatchObject({
+      current: 7,
+      suggested: 39,
+      change: "raise",
+      distribution: { p90: 50 },
+    });
+    expect(find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180), "REPAIR_PICKUP_REMINDER_DAYS")).toMatchObject({ current: 30, suggested: 50, change: "raise" });
+
+    // Sold the moment it came in, every time: never below 1 day.
+    const fast = brain();
+    for (let i = 0; i < 20; i++) await piece(fast.send, ORG, `Q${i}`, plus("2026-11-02T15:00:00.000Z", i * HOUR), [0]);
+    for (let i = 0; i < 20; i++) await customOrder(fast.send, ORG, `Q${i}`, plus("2026-11-02T15:00:00.000Z", i * HOUR), 0);
+    const quick = await readThresholdSuggestions(fast.memory, ORG, { storeHours: HOURS }, NOW, 60);
+    expect(find(quick, "INVENTORY_AGED_DAYS")).toMatchObject({ suggested: 1, distribution: { max: 0 } });
+    expect(find(quick, "CUSTOM_ORDER_STALLED_DAYS")).toMatchObject({ suggested: 1, sample: 40 });
+
+    // Picked up the moment it was ready: never below 1 day.
+    const collected = brain();
+    for (let i = 0; i < 20; i++) await repair(collected.send, ORG, `Y${i}`, plus("2026-11-02T15:00:00.000Z", i * HOUR), 0);
+    expect(find(await readThresholdSuggestions(collected.memory, ORG, { storeHours: HOURS }, NOW, 60), "REPAIR_PICKUP_REMINDER_DAYS")).toMatchObject({ suggested: 1, distribution: { max: 0 } });
+
+    // A year and more in design: never above 365 days.
+    const stuck = brain();
+    for (let i = 0; i < 20; i++) await customOrder(stuck.send, ORG, `Y${i}`, plus("2025-06-02T15:00:00.000Z", i * HOUR), 500);
+    expect(find(await readThresholdSuggestions(stuck.memory, ORG, { storeHours: HOURS }, NOW, 730), "CUSTOM_ORDER_STALLED_DAYS")).toMatchObject({ suggested: 365, distribution: { p90: 500 } });
+
+    // Sat four years before selling: never above 1095 days.
+    const slow = brain();
+    for (let i = 0; i < 20; i++) await piece(slow.send, ORG, `Z${i}`, plus("2022-11-02T15:00:00.000Z", i * HOUR), [1460]);
+    expect(find(await readThresholdSuggestions(slow.memory, ORG, { storeHours: HOURS }, NOW, 60), "INVENTORY_AGED_DAYS")).toMatchObject({ suggested: 1095, distribution: { p90: 1460 } });
+  });
+
+  it("reads only the organization's own history", async () => {
+    const { memory, send } = brain();
+    await retailHistory(send, ORG);
+    // Another store whose stock sits 200 days, whose customers take 25 days to collect, and whose designs take 20, in the same database.
+    for (let i = 0; i < 30; i++) await piece(send, OTHER, `O${i}`, plus("2026-04-01T15:00:00.000Z", i * HOUR), [200]);
+    for (let i = 0; i < 30; i++) await repair(send, OTHER, `OR${i}`, plus("2026-09-01T15:00:00.000Z", i * HOUR), 25);
+    for (let i = 0; i < 30; i++) await customOrder(send, OTHER, `OC${i}`, plus("2026-09-01T15:00:00.000Z", i * HOUR), 20);
+
+    const ours = await readThresholdSuggestions(memory, ORG, RETAIL_SETTINGS, NOW, 180);
+    const alone = brain();
+    await retailHistory(alone.send, ORG);
+    expect(ours).toEqual(await readThresholdSuggestions(alone.memory, ORG, RETAIL_SETTINGS, NOW, 180));
+
+    const theirs = await readThresholdSuggestions(memory, OTHER, RETAIL_SETTINGS, NOW, 180);
+    expect(find(theirs, "INVENTORY_AGED_DAYS")).toMatchObject({ sample: 30, suggested: 200 });
+    expect(find(theirs, "REPAIR_PICKUP_REMINDER_DAYS")).toMatchObject({ sample: 30, suggested: 25 });
+    expect(find(theirs, "CUSTOM_ORDER_STALLED_DAYS")).toMatchObject({ sample: 60, suggested: 20 });
+
+    // A store that hands back another organization's signals anyway has them dropped.
+    const leaky = { recentSignals: async (_org: string, limit: number, kinds?: readonly string[]) => memory.recentSignals(OTHER, limit, kinds).then(async (o) => [...o, ...(await memory.recentSignals(ORG, limit, kinds))]) };
+    expect(await readThresholdSuggestions(leaky, ORG, RETAIL_SETTINGS, NOW, 180)).toEqual(ours);
+  });
+
+  it("gives the same report whatever order the signals come in", async () => {
+    const { memory, send } = brain();
+    await retailHistory(send, ORG);
+    // Two lines of one SKU in one sale, and a ticket marked ready twice at the same moment: ties broken the same way every time.
+    await piece(send, ORG, "TIE", "2026-10-01T15:00:00.000Z", []);
+    await send(ORG, "sale.completed", { saleId: "TIE-S", channel: "store", lines: [{ sku: "TIE", quantity: 1, unitPriceCents: 1 }, { sku: "TIE", quantity: 1, unitPriceCents: 1 }], totalCents: 2, payments: [{ method: "card", amountCents: 2 }] }, "2026-10-05T15:00:00.000Z");
+    await repair(send, ORG, "RTIE", "2026-10-01T15:00:00.000Z", null);
+    await send(ORG, "repair.status_changed", { ticketId: "RTIE", status: "picked_up" }, "2026-10-02T15:00:00.000Z");
+    const reply = await memory.recentSignals(ORG, 10_000, REPLY_KINDS);
+    const bench = await memory.recentSignals(ORG, 10_000, BENCH_KINDS);
+    const stock = await memory.recentSignals(ORG, 10_000, STOCK_KINDS);
+    const shuffle = (list: Signal[]) => list.map((s, i) => [((i * 7919) % 101) + i / 1e6, s] as const).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
+    const forward = suggestThresholds({ replySignals: reply, benchSignals: bench, stockSignals: stock, settings: RETAIL_SETTINGS, now: NOW, days: 180 });
+    expect(suggestThresholds({ replySignals: reply, benchSignals: shuffle(bench), stockSignals: [...stock].reverse(), settings: RETAIL_SETTINGS, now: NOW, days: 180 })).toEqual(forward);
+    expect(suggestThresholds({ replySignals: reply, benchSignals: [...bench].reverse(), stockSignals: shuffle(stock), settings: RETAIL_SETTINGS, now: NOW, days: 180 })).toEqual(forward);
+    expect(find(forward, "INVENTORY_AGED_DAYS").sample).toBe(26);
+  });
+});
+
+describe("measured the way the retail rules measure", () => {
+  const FROM = "2026-11-01T00:00:00.000Z";
+  const stockOf = (memory: InMemoryStore) => memory.recentSignals(ORG, 10_000, STOCK_KINDS);
+  const benchOf = (memory: InMemoryStore) => memory.recentSignals(ORG, 10_000, BENCH_KINDS);
+  const sell = (send: Send, sku: string, at: string, quantity = 1) =>
+    send(ORG, "sale.completed", { saleId: `${sku}-${at}`, channel: "store", lines: [{ sku, quantity, unitPriceCents: 1 }], totalCents: quantity, payments: [{ method: "card", amountCents: quantity }] }, at);
+
+  it("counts a piece's days in stock from its last sale, or its receipt, to the moment it sells", async () => {
+    const { memory, send } = brain();
+    // Received October 2nd, sold November 1st (30 days), again November 11th (10 days), and 2 left on hand.
+    await piece(send, ORG, "A", "2026-10-02T15:00:00.000Z", [], { quantity: 3 });
+    await sell(send, "A", "2026-11-01T15:00:00.000Z");
+    await sell(send, "A", "2026-11-11T15:00:00.000Z");
+    // Restocked after it sold: the clock still runs from the first receipt and the last sale, as the rule's does.
+    await send(ORG, "inventory.received", { sku: "A", title: "Piece A", category: "ring", costCents: 1, retailPriceCents: 1, quantity: 1 }, "2026-11-20T15:00:00.000Z");
+    // Sold before the period, then again in it: measured from that earlier sale, which isn't in the sample itself.
+    await piece(send, ORG, "B", "2026-08-01T15:00:00.000Z", [], { quantity: 2 });
+    await sell(send, "B", "2026-10-01T15:00:00.000Z");
+    await sell(send, "B", "2026-11-05T15:00:00.000Z");
+    // Sold out: nothing on hand to judge now.
+    expect(stockSittings(await stockOf(memory), FROM, NOW)).toEqual([
+      { days: 30, sold: true },
+      { days: 10, sold: true },
+      // A, on hand now: 20 days since it last sold.
+      { days: 20, sold: false },
+      { days: 35, sold: true },
+    ]);
+  });
+
+  it("leaves out memo goods and stock it never saw come in, and counts one sale once however many lines it had", async () => {
+    const { memory, send } = brain();
+    // On memo: sold in the period and some still on hand, but never judged.
+    await piece(send, ORG, "MEMO", "2026-10-02T15:00:00.000Z", [40], { onMemo: true, quantity: 2 });
+    // Sold before any receipt KaratOS knows of: the rule has no age for it then. Received later, it counts from that sale.
+    await sell(send, "LATE", "2026-11-02T15:00:00.000Z");
+    await piece(send, ORG, "LATE", "2026-11-03T15:00:00.000Z", [], { quantity: 2 });
+    await sell(send, "LATE", "2026-11-10T15:00:00.000Z");
+    // Two lines of one SKU in one sale.
+    await piece(send, ORG, "PAIR", "2026-11-02T15:00:00.000Z", [], { quantity: 2 });
+    await send(ORG, "sale.completed", { saleId: "PAIR-S", channel: "store", lines: [{ sku: "PAIR", quantity: 1, unitPriceCents: 1 }, { sku: "PAIR", quantity: 1, unitPriceCents: 1 }], totalCents: 2, payments: [{ method: "card", amountCents: 2 }] }, "2026-11-06T15:00:00.000Z");
+    // Returned after it sold: back on hand, and judged from that sale.
+    await piece(send, ORG, "BACK", "2026-11-02T15:00:00.000Z", [3]);
+    await send(ORG, "sale.returned", { saleId: "BACK-S0", returnId: "BACK-X", lines: [{ sku: "BACK", quantity: 1, refundCents: 1 }] }, "2026-11-08T15:00:00.000Z");
+    // Counted down to nothing: not on hand.
+    await piece(send, ORG, "GONE", "2026-11-02T15:00:00.000Z", []);
+    await send(ORG, "inventory.adjusted", { sku: "GONE", delta: -1, reason: "damage" }, "2026-11-03T15:00:00.000Z");
+    // Received after now: not yet.
+    await piece(send, ORG, "NEXT", "2026-12-02T15:00:00.000Z", []);
+    expect(stockSittings(await stockOf(memory), FROM, NOW)).toEqual([
+      // BACK sold after 3 days, and is back on hand: 26 days since it sold.
+      { days: 3, sold: true },
+      { days: 26, sold: false },
+      // LATE: 7 days since its first receipt, which is less than the 8 since the sale before it. Both sales leave none on hand.
+      { days: 7, sold: true },
+      { days: 4, sold: true },
+    ]);
+  });
+
+  it("follows a ready repair to its pickup, and judges a spell that ended otherwise without sampling it", async () => {
+    const { memory, send } = brain();
+    const status = (id: string, s: string, at: string) => send(ORG, "repair.status_changed", { ticketId: id, status: s }, at);
+    await repair(send, ORG, "BACK", "2026-11-01T15:00:00.000Z", null);
+    // Ready November 2nd, back to the bench on the 6th, ready again on the 10th, picked up on the 13th.
+    await status("BACK", "at_bench", "2026-11-06T15:00:00.000Z");
+    await status("BACK", "ready", "2026-11-10T15:00:00.000Z");
+    await status("BACK", "picked_up", "2026-11-13T15:00:00.000Z");
+    // Marked ready twice: the rule's clock starts again at the second.
+    await repair(send, ORG, "TWICE", "2026-11-01T15:00:00.000Z", null);
+    await status("TWICE", "ready", "2026-11-12T15:00:00.000Z");
+    // Ready before the period: not counted.
+    await repair(send, ORG, "OLD", "2026-10-01T15:00:00.000Z", 40);
+    // A status with no ticket: the rule never sees it.
+    await status("STRAY", "ready", "2026-11-02T15:00:00.000Z");
+    // Picked up after now: still waiting now.
+    await repair(send, ORG, "SOON", "2026-11-20T15:00:00.000Z", 15);
+    expect(readySpells(await benchOf(memory), FROM, NOW)).toEqual([
+      { days: 4, pickedUp: false },
+      { days: 3, pickedUp: true },
+      { days: 10, pickedUp: false },
+      { days: 10, pickedUp: false },
+      { days: 19, pickedUp: false },
+    ]);
+  });
+
+  it("follows a custom order through its unfinished stages, ending a spell at the next record of any stage", async () => {
+    const { memory, send } = brain();
+    const stage = (id: string, s: string, at: string) => send(ORG, "custom_order.stage_changed", { orderId: id, stage: s }, at);
+    await customOrder(send, ORG, "A", "2026-11-02T15:00:00.000Z", null);
+    await stage("A", "cad", "2026-11-04T15:00:00.000Z");
+    // Recorded at cad again: the rule's clock starts again.
+    await stage("A", "cad", "2026-11-09T15:00:00.000Z");
+    await stage("A", "delivered", "2026-11-10T15:00:00.000Z");
+    // Ready, then back for changes: ready isn't judged, the stage after it is.
+    await customOrder(send, ORG, "B", "2026-11-02T15:00:00.000Z", null);
+    await stage("B", "ready", "2026-11-03T15:00:00.000Z");
+    await stage("B", "finishing", "2026-11-20T15:00:00.000Z");
+    // Recorded after now: not yet, so finishing is still open.
+    await stage("B", "ready", "2026-12-03T15:00:00.000Z");
+    // A stage with no order: the rule never sees it.
+    await stage("STRAY", "casting", "2026-11-02T15:00:00.000Z");
+    // Created before the period: its first stage isn't counted.
+    await customOrder(send, ORG, "C", "2026-10-25T15:00:00.000Z", 10);
+    expect(customOrderSpells(await benchOf(memory), FROM, NOW)).toEqual([
+      { days: 2, ended: true },
+      { days: 5, ended: true },
+      { days: 1, ended: true },
+      { days: 1, ended: true },
+      { days: 11, ended: false },
+      { days: 1, ended: true },
+    ]);
   });
 });

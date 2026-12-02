@@ -24,10 +24,10 @@ A department's events are only validated when it is enabled, and departments tha
 | Id | Department | Events it owns | What it raises |
 | --- | --- | --- | --- |
 | `sales` | Sales and POS | `sale.completed`, `sale.returned` | SKUs returned 25% of the time or more (once 4 or more have sold) |
-| `inventory` | Inventory and Merchandising | `inventory.received`, `inventory.adjusted`, `inventory.counted` | Pieces unsold for 270 days, with their gold melt value; reorders when 1 or fewer are left and 2 or more sold in 60 days; items whose stock counts disagree between systems (see [checking stock counts agree](#checking-stock-counts-agree)) |
+| `inventory` | Inventory and Merchandising | `inventory.received`, `inventory.adjusted`, `inventory.counted` | Pieces unsold for 270 days (`INVENTORY_AGED_DAYS`), with their gold melt value; reorders when 1 or fewer are left and 2 or more sold in 60 days; items whose stock counts disagree between systems (see [checking stock counts agree](#checking-stock-counts-agree)) |
 | `clienteling` | Clienteling and CRM | `customer.profile_updated`, `customer.occasion_recorded`, `wishlist.item_added` | Birthdays and anniversaries within 21 days (only for customers who consented to marketing), with their wish list; VIPs with $5,000+ lifetime spend and no purchase in a year; customers whose message has had no answer on any channel for 4 of the store's open hours (`STORE_HOURS`, `AWAITING_REPLY_HOURS`), a past buyer on their own with what they have spent (see [customers waiting on a reply](#customers-waiting-on-a-reply)) |
-| `repairs` | Repairs and Service | `repair.received`, `repair.status_changed` | Repairs past their promised date; pickup reminders after 30 days ready; a final-notice review after 180 days |
-| `custom_orders` | Custom and Special Orders | `custom_order.created`, `custom_order.stage_changed`, `custom_order.payment_received` | Orders stuck 14 days in one stage; orders due within 7 days (or overdue) that haven't reached finishing; balances due when ready |
+| `repairs` | Repairs and Service | `repair.received`, `repair.status_changed` | Repairs past their promised date; pickup reminders after 30 days ready (`REPAIR_PICKUP_REMINDER_DAYS`); a final-notice review after 180 days (`REPAIR_UNCLAIMED_DAYS`) |
+| `custom_orders` | Custom and Special Orders | `custom_order.created`, `custom_order.stage_changed`, `custom_order.payment_received` | Orders stuck 14 days in one stage (`CUSTOM_ORDER_STALLED_DAYS`); orders due within 7 days (or overdue) that haven't reached finishing; balances due when ready |
 | `appraisals` | Appraisals | `appraisal.completed` | Insurance appraisals more than 3 years old |
 | `buying` | Buying, Vendors and Memo | `memo.received`, `memo.settled`, `purchase_order.created`, `purchase_order.received` | Memo goods due back within 14 days (pay if sold, return if not); late purchase orders |
 | `metals` | Metals and Gold Buying | `metal.price_updated`, `gold_purchase.completed` | Spot moves of 5% or more, with the pieces affected; gold bought at more than 85% of melt |
@@ -170,6 +170,18 @@ What the records allow, and what they don't:
 - A system's last read is the latest count it stored. A system whose sync has stopped keeps its last counts, and when nothing changed in it for a day, its counts are no longer compared with a system read since.
 - Places are added up from their latest count, so a location that stops reporting an item keeps its last count in that system's total.
 - Like every rule, the check sees the most recent signals in the reasoning window, so in a large catalog the items compared are those counted most recently.
+
+## Retail day limits
+
+Three retail rules raise something once enough days have passed. Each limit is an instance setting, so a store can set its own; left unset, each keeps the default below. See [retail day limits](../deployment/instances.md#retail-day-limits) for setting them.
+
+| Rule | What it counts | Raised at | Setting |
+| --- | --- | --- | --- |
+| `inventory.aged-stock` | Whole days since a SKU was first received, and since it last sold. Both must reach the limit, so a piece that sold lately isn't aged. SKUs with nothing on hand, and SKUs whose first receipt was on memo, are left alone | 270 days or more | `INVENTORY_AGED_DAYS`, 1 to 1095 |
+| `repairs.follow-up` | Whole days since the ticket's latest status, while that status is ready. A ticket marked ready again starts again | A pickup reminder from 30 days, and a final-notice review instead from 180 days | `REPAIR_PICKUP_REMINDER_DAYS`, 1 to 365, and `REPAIR_UNCLAIMED_DAYS`, 2 to 1825, which must be more than the reminder |
+| `custom-orders.progress` | Whole days since the order's latest stage record, while that stage isn't ready, delivered or cancelled | 14 days or more | `CUSTOM_ORDER_STALLED_DAYS`, 1 to 365 |
+
+The recommendation says how many days it counted, so a changed limit needs no other change. [Threshold calibration](../thresholds.md) suggests `INVENTORY_AGED_DAYS`, `REPAIR_PICKUP_REMINDER_DAYS` and `CUSTOM_ORDER_STALLED_DAYS` from the store's own history. `REPAIR_UNCLAIMED_DAYS` isn't suggested: when a piece counts as unclaimed comes from the store's repair terms and its state's unclaimed property rules, not from how long its customers usually take. In code, `agedStockReasoner(days)`, `repairFollowUpReasoner({ reminderDays, unclaimedDays })` and `customOrderProgressReasoner(days)` build the rules, and `selectDepartments(ids, { inventoryAgedDays, repairPickupReminderDays, repairUnclaimedDays, customOrderStalledDays })` puts them in place of the defaults.
 
 ## Customers waiting on a reply
 
