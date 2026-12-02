@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { catalogDocuments } from "@karatos/core";
 import type { ScheduledConnector, SupportStatus } from "../src/index.js";
 
 // The real entry point, with pg backed by an in-process PGlite and one scheduled connector that can't reach its vendor.
@@ -11,7 +14,11 @@ const db = vi.hoisted(() => ({ current: undefined as PGlite | undefined }));
 vi.mock("pg", async () => {
   const { PGlite } = await import("@electric-sql/pglite");
   db.current = new PGlite();
+  // Real pg answers each query over a socket, so the event loop turns between queries. PGlite answers in this process
+  // without ever turning it, so the startup documentation index sync (hundreds of queries) would hold off every HTTP
+  // request, and every timer, for seconds. Letting the loop turn first keeps requests interleaved as they are in production.
   const query = async (text: string, params?: unknown[]) => {
+    await new Promise((turn) => setImmediate(turn));
     if (params === undefined || params.length === 0) return { rows: (await db.current!.exec(text)).at(-1)?.rows ?? [] };
     return { rows: (await db.current!.query(text, params)).rows };
   };
@@ -47,12 +54,19 @@ const freePort = () =>
     });
   });
 
+// The instance indexes one small document beside the catalog, not the repository's docs/: those are indexed in
+// doc-search.test.ts, and the generated docs/integrations.md alone is one insert of several megabytes, which PGlite
+// runs on this test's own thread, holding up the requests below for as long as it takes.
+const docsDir = mkdtempSync(join(tmpdir(), "karatos-main-docs-"));
+writeFileSync(join(docsDir, "opening.md"), "# Opening the store\n\nTurn off the alarm, then count the cases.\n");
+
 const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
 afterAll(async () => {
   process.emit("SIGTERM");
   await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
   exit.mockRestore();
   await db.current?.close();
+  rmSync(docsDir, { recursive: true, force: true });
 });
 
 describe("main: the running instance", () => {
@@ -68,6 +82,7 @@ describe("main: the running instance", () => {
       SUPPORT_API_KEY: supportKey,
       SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres",
       PORT: String(port),
+      DOCS_DIR: docsDir,
       ENABLED_INTEGRATIONS: "stripe, shopify",
       ENABLED_DEPARTMENTS: "repairs, sales, clienteling, bench",
       RAW_RETENTION_DAYS: "45",
@@ -154,6 +169,14 @@ describe("main: the running instance", () => {
       const stripe = (await status()).integrations.find((i) => i.id === "stripe");
       expect(stripe?.lastSync).toMatchObject({ mode: "historical", outcome: "failed", error: "Error: vendor unreachable" });
     });
+    // Documentation search indexed DOCS_DIR and the catalog at startup. That is one save per document, 250 and more,
+    // which takes PGlite over a second here, so this wait allows for the whole sync rather than the default second.
+    await vi.waitFor(
+      async () => {
+        expect((await status()).docSearch).toMatchObject({ syncing: false, lastSync: { outcome: "succeeded", result: { documents: catalogDocuments().length + 1 } } });
+      },
+      { timeout: 10_000 },
+    );
     // Business file search synced at startup, with the exclusions from FILE_SEARCH_EXCLUDE; no file connector has brought anything in.
     await vi.waitFor(async () => {
       expect((await status()).fileSearch).toMatchObject({ embedder: "local-hash-v1", exclusions: 2, lastSync: { outcome: "succeeded", counts: { files: 0, events: 0 } } });
