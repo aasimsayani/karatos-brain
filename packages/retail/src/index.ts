@@ -3,11 +3,19 @@ import type { DepartmentModule } from "./department.js";
 import { AWAITING_REPLY_RULE, awaitingReplyReasoner, REPLY_BUSINESS_HOURS } from "./departments/customer-match.js";
 import { STORE_HOURS, type StoreHours } from "./store-hours.js";
 import { appraisals } from "./departments/appraisals.js";
-import { buying } from "./departments/buying.js";
-import { clienteling } from "./departments/clienteling.js";
+import { buying, MEMO_DUE_RULE, memoDueReasoner } from "./departments/buying.js";
+import {
+  clienteling,
+  LAPSED_VIP_RULE,
+  lapsedVipReasoner,
+  MISSED_CALLS_RULE,
+  missedCallsReasoner,
+  UPCOMING_OCCASIONS_RULE,
+  upcomingOccasionsReasoner,
+} from "./departments/clienteling.js";
 import { compliance } from "./departments/compliance.js";
 import { CUSTOM_ORDER_PROGRESS_RULE, customOrderProgressReasoner, customOrders } from "./departments/custom-orders.js";
-import { finance } from "./departments/finance.js";
+import { CASH_DEPOSITS_RULE, cashDepositsReasoner, finance, OVERDUE_RECEIVABLES_RULE, overdueReceivablesReasoner } from "./departments/finance.js";
 import { AGED_STOCK_RULE, agedStockReasoner, inventory } from "./departments/inventory.js";
 import { marketing } from "./departments/marketing.js";
 import { metals } from "./departments/metals.js";
@@ -77,6 +85,20 @@ export {
 export { AGED_STOCK_RULE, agedStockReasoner, INVENTORY_AGED_DAYS } from "./departments/inventory.js";
 export { REPAIR_FOLLOW_UP_RULE, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS, repairFollowUpReasoner, type RepairPickupLimits } from "./departments/repairs.js";
 export { CUSTOM_DONE_STAGES, CUSTOM_ORDER_PROGRESS_RULE, CUSTOM_ORDER_STALLED_DAYS, customOrderProgressReasoner } from "./departments/custom-orders.js";
+export {
+  LAPSED_VIP_RULE,
+  lapsedVipReasoner,
+  MISSED_CALL_DAYS,
+  MISSED_CALLS_RULE,
+  missedCallsReasoner,
+  OCCASION_LEAD_DAYS,
+  UPCOMING_OCCASIONS_RULE,
+  upcomingOccasionsReasoner,
+  VIP_LAPSED_DAYS,
+  VIP_LIFETIME_CENTS,
+} from "./departments/clienteling.js";
+export { MEMO_DUE_RULE, MEMO_WARNING_DAYS, memoDueReasoner } from "./departments/buying.js";
+export { CASH_DEPOSIT_LAG_DAYS, CASH_DEPOSITS_RULE, cashDepositsReasoner, INVOICE_OVERDUE_DAYS, OVERDUE_RECEIVABLES_RULE, overdueReceivablesReasoner } from "./departments/finance.js";
 export { appraisals, buying, clienteling, compliance, customOrders, finance, inventory, marketing, metals, repairs, sales };
 
 /** Every retail jewelry department, in the order a store usually adopts them. */
@@ -128,7 +150,22 @@ export interface RetailSettings {
   repairUnclaimedDays?: number;
   /** CUSTOM_ORDER_STALLED_DAYS: how many days a custom order sits at one stage before custom orders raises it as stalled. */
   customOrderStalledDays?: number;
+  /** MISSED_CALL_DAYS: how many days back clienteling raises a missed call nobody has returned. */
+  missedCallDays?: number;
+  /** VIP_LAPSED_DAYS: how many days since a VIP's last purchase before clienteling raises them as lapsed. */
+  vipLapsedDays?: number;
+  /** OCCASION_LEAD_DAYS: how many days ahead clienteling raises a customer's occasion. */
+  occasionLeadDays?: number;
+  /** MEMO_WARNING_DAYS: how many days before a memo is due back buying raises it. */
+  memoWarningDays?: number;
+  /** INVOICE_OVERDUE_DAYS: how many days past due an unpaid invoice counts as overdue. */
+  invoiceOverdueDays?: number;
+  /** CASH_DEPOSIT_LAG_DAYS: how many days cash sales have before finance expects them in the bank. */
+  cashDepositLagDays?: number;
 }
+
+/** The retail rules' day limits: every retail setting but the store's hours and the awaiting-reply wait. */
+export type RetailDayLimits = Omit<RetailSettings, "storeHours" | "awaitingReplyHours">;
 
 /** The rules the instance's settings rebuild, by name. A rule whose settings are all left out keeps its default. */
 function configuredRules(settings: RetailSettings): Map<string, Reasoner> {
@@ -147,6 +184,12 @@ function configuredRules(settings: RetailSettings): Map<string, Reasoner> {
     );
   }
   if (settings.customOrderStalledDays !== undefined) rules.set(CUSTOM_ORDER_PROGRESS_RULE, customOrderProgressReasoner(settings.customOrderStalledDays));
+  if (settings.missedCallDays !== undefined) rules.set(MISSED_CALLS_RULE, missedCallsReasoner(settings.missedCallDays));
+  if (settings.vipLapsedDays !== undefined) rules.set(LAPSED_VIP_RULE, lapsedVipReasoner(settings.vipLapsedDays));
+  if (settings.occasionLeadDays !== undefined) rules.set(UPCOMING_OCCASIONS_RULE, upcomingOccasionsReasoner(settings.occasionLeadDays));
+  if (settings.memoWarningDays !== undefined) rules.set(MEMO_DUE_RULE, memoDueReasoner(settings.memoWarningDays));
+  if (settings.invoiceOverdueDays !== undefined) rules.set(OVERDUE_RECEIVABLES_RULE, overdueReceivablesReasoner(settings.invoiceOverdueDays));
+  if (settings.cashDepositLagDays !== undefined) rules.set(CASH_DEPOSITS_RULE, cashDepositsReasoner(settings.cashDepositLagDays));
   return rules;
 }
 

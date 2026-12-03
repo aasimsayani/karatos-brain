@@ -3,12 +3,15 @@ import { BENCH_METAL_LOSS_SHARE, BENCH_STAGE_LIMIT_DAYS, benchJobs, LIMIT_STAGES
 import {
   addDays,
   businessHoursBetween,
+  calendarDaysSince,
+  CASH_DEPOSIT_LAG_DAYS,
   CUSTOM_DONE_STAGES,
   CUSTOM_ORDER_STALLED_DAYS,
   customerLinks,
   daysBetween,
   dayBounds,
   INVENTORY_AGED_DAYS,
+  INVOICE_OVERDUE_DAYS,
   latestBySubject,
   localDay,
   REPAIR_PICKUP_REMINDER_DAYS,
@@ -16,8 +19,10 @@ import {
   REPLY_BUSINESS_HOURS,
   REPLY_LOOKBACK_DAYS,
   value,
+  VIP_LAPSED_DAYS,
+  VIP_LIFETIME_CENTS,
   type CustomerTouch,
-  type RetailSettings,
+  type RetailDayLimits,
   type StoreHours,
 } from "@karatos/retail";
 
@@ -36,6 +41,9 @@ export const CALIBRATED_SETTINGS = [
   "INVENTORY_AGED_DAYS",
   "REPAIR_PICKUP_REMINDER_DAYS",
   "CUSTOM_ORDER_STALLED_DAYS",
+  "VIP_LAPSED_DAYS",
+  "INVOICE_OVERDUE_DAYS",
+  "CASH_DEPOSIT_LAG_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -60,6 +68,9 @@ const LOSS_PERCENT_RANGE = { min: 0.1, max: 50 };
 const AGED_DAYS_RANGE = { min: 1, max: 1095 };
 const PICKUP_DAYS_RANGE = { min: 1, max: 365 };
 const STALLED_DAYS_RANGE = { min: 1, max: 365 };
+const LAPSED_DAYS_RANGE = { min: 30, max: 1825 };
+const OVERDUE_DAYS_RANGE = { min: 1, max: 365 };
+const DEPOSIT_LAG_RANGE = { min: 1, max: 14 };
 
 const DAY_MS = 86_400_000;
 
@@ -68,8 +79,8 @@ export interface ThresholdSettings {
   storeHours: StoreHours;
   awaitingReplyHours?: number;
   bench?: BenchSettings;
-  /** INVENTORY_AGED_DAYS, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS and CUSTOM_ORDER_STALLED_DAYS. */
-  retailLimits?: Pick<RetailSettings, "inventoryAgedDays" | "repairPickupReminderDays" | "repairUnclaimedDays" | "customOrderStalledDays">;
+  /** INVENTORY_AGED_DAYS through CASH_DEPOSIT_LAG_DAYS: the retail rules' day limits. */
+  retailLimits?: RetailDayLimits;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -385,6 +396,124 @@ export function customOrderSpells(signals: readonly Signal[], from: string, to: 
 }
 
 // ---------------------------------------------------------------------------
+// Clienteling and finance
+
+/** One gap between a VIP's purchases: whole days, as the lapsed-VIP rule counts them, and whether a purchase ended it. */
+interface Gap {
+  days: number;
+  ended: boolean;
+}
+
+/**
+ * The gaps between purchases of each customer the lapsed-VIP rule would judge: one who consented to marketing
+ * and whose purchases read come to VIP_LIFETIME_CENTS or more, as the rule works it out today. A gap is the
+ * whole days from one purchase to the next, and belongs to the period its later purchase was made in; purchases
+ * at the same moment count once. Then each such customer's days since their last purchase, up to now, because
+ * the rule judges every one of them, whenever they last bought.
+ */
+export function vipGaps(signals: readonly Signal[], from: string, to: string): Gap[] {
+  const seen = signals.filter((s) => s.observedAt <= to);
+  const consent = new Set(
+    [...latestBySubject([...seen], ["customer.profile"]).values()].filter((s) => value<{ marketingConsent?: boolean }>(s).marketingConsent === true).map((s) => s.subject.id),
+  );
+  const purchases = new Map<string, Signal[]>();
+  for (const s of seen) if (s.kind === "sale.customer_purchase") purchases.set(s.subject.id, [...(purchases.get(s.subject.id) ?? []), s]);
+  const out: Gap[] = [];
+  for (const customer of [...purchases.keys()].sort()) {
+    const list = purchases.get(customer)!;
+    const lifetime = list.reduce((sum, s) => sum + (value<{ totalCents?: number }>(s).totalCents ?? 0), 0);
+    if (!consent.has(customer) || lifetime < VIP_LIFETIME_CENTS) continue;
+    const times = [...new Set(list.map((s) => s.observedAt))].sort();
+    for (let i = 1; i < times.length; i++) if (inPeriod(times[i]!, from, to)) out.push({ days: daysBetween(times[i - 1]!, times[i]!), ended: true });
+    out.push({ days: daysBetween(times.at(-1)!, to), ended: false });
+  }
+  return out;
+}
+
+/** Statuses (Xero's, lowercased) the overdue rule treats as owing nothing; only "paid" means the customer paid. */
+const INVOICE_CLOSED = new Set(["paid", "voided", "deleted", "draft"]);
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** How late an invoice was paid, or is so far: whole calendar days past its due date, as the overdue rule counts them. */
+interface Lateness {
+  days: number;
+  paid: boolean;
+}
+
+/**
+ * Every US dollar invoice due in the period, as the overdue-receivables rule judges invoices: whole calendar
+ * days past its due date. An invoice the books showed as owed and then as paid, by a nil balance or a paid
+ * status, counts to the first record that showed it paid, and one paid by its due date counts 0. An invoice
+ * still owed counts to now. One deleted, voided or left in draft is left out, as is one first seen already paid,
+ * since when it was paid isn't known.
+ */
+export function invoiceLateness(signals: readonly Signal[], to: string, period: { startDay: string; endDay: string }): Lateness[] {
+  const byInvoice = new Map<string, Signal[]>();
+  for (const s of signals) {
+    if ((s.kind !== "receivable.invoice" && s.kind !== "receivable.removed") || s.observedAt > to) continue;
+    byInvoice.set(subjectKey(s), [...(byInvoice.get(subjectKey(s)) ?? []), s]);
+  }
+  type Invoice = { balanceCents?: number | null; dueDate?: string; status?: string; currency?: string };
+  const out: (Lateness & { due: string })[] = [];
+  for (const key of [...byInvoice.keys()].sort()) {
+    const list = byInvoice.get(key)!.sort(byTime);
+    let due: string | undefined;
+    let owed = false;
+    let found: (Lateness & { due: string }) | undefined;
+    let dropped = false;
+    for (const s of list) {
+      const v = s.kind === "receivable.invoice" ? value<Invoice>(s) : undefined;
+      const status = v?.status ?? "";
+      if (!v || (v.currency ?? "USD") !== "USD" || (INVOICE_CLOSED.has(status) && status !== "paid")) {
+        dropped = true;
+        break;
+      }
+      if (typeof v.dueDate === "string" && DATE.test(v.dueDate)) due = v.dueDate;
+      if (status === "paid" || v.balanceCents === 0) {
+        if (owed && due !== undefined) found = { days: Math.max(0, calendarDaysSince(due, s.observedAt)), paid: true, due };
+        else dropped = true;
+        break;
+      }
+      if (typeof v.balanceCents === "number" && v.balanceCents > 0) owed = true;
+    }
+    if (dropped) continue;
+    if (!found) {
+      // Still owed: judged as the rule judges it, by its latest record.
+      const latest = value<Invoice>(list.at(-1)!);
+      if (due === undefined || !(typeof latest.balanceCents === "number" && latest.balanceCents > 0)) continue;
+      found = { days: Math.max(0, calendarDaysSince(due, to)), paid: false, due };
+    }
+    if (found.due >= period.startDay && found.due <= period.endDay) out.push(found);
+  }
+  return out.map(({ days, paid }) => ({ days, paid }));
+}
+
+/** How long a cash sale took to reach the bank: whole days, as the cash-deposits rule counts a sale's age, and whether it has. */
+interface DepositLag {
+  days: number;
+  deposited: boolean;
+}
+
+/**
+ * For each cash sale in the period, the whole days until the first cash deposit the bank recorded at or after
+ * it, or to now when none has come yet. This is the store's rhythm of taking cash to the bank. Whether the
+ * amounts match is the cash-deposits rule's own check, so amounts aren't compared here.
+ */
+export function cashDepositLags(signals: readonly Signal[], from: string, to: string): DepositLag[] {
+  const deposits = signals
+    .filter((s) => s.kind === "bank.transaction" && s.observedAt <= to && value<{ category?: string; amountCents?: number }>(s).category === "cash_deposit" && (value<{ amountCents?: number }>(s).amountCents ?? 0) > 0)
+    .map((s) => s.observedAt)
+    .sort();
+  return signals
+    .filter((s) => s.kind === "payment.cash_received" && inPeriod(s.observedAt, from, to))
+    .sort(byTime)
+    .map((s) => {
+      const next = deposits.find((d) => d >= s.observedAt);
+      return { days: daysBetween(s.observedAt, next ?? to), deposited: next !== undefined };
+    });
+}
+
+// ---------------------------------------------------------------------------
 // The report
 
 /** The signal kinds each rule's history is read from. */
@@ -392,11 +521,19 @@ export const REPLY_KINDS = ["customer.touch", "customer.identity", "sale.custome
 /** Bench's history also holds the repair tickets and custom orders the repairs and custom-order rules read. */
 export const BENCH_KINDS = ["bench.job", "bench.stage", "repair.ticket", "repair.status", "custom.order", "custom.stage"] as const;
 export const STOCK_KINDS = ["inventory.received", "inventory.adjusted", "sale.line", "sale.return_line"] as const;
+/** The lapsed-VIP rule's: who consented, and what each customer bought. */
+export const CUSTOMER_KINDS = ["customer.profile", "sale.customer_purchase"] as const;
+/** The cash-deposits and overdue-receivables rules': cash taken, the bank's records, and invoices. */
+export const FINANCE_KINDS = ["payment.cash_received", "bank.transaction", "receivable.invoice", "receivable.removed"] as const;
 
 export interface ThresholdInput {
   replySignals: Signal[];
   benchSignals: Signal[];
   stockSignals: Signal[];
+  /** CUSTOMER_KINDS. Absent: none. */
+  customerSignals?: Signal[];
+  /** FINANCE_KINDS. Absent: none. */
+  financeSignals?: Signal[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -530,6 +667,57 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  const gaps = vipGaps(input.customerSignals ?? [], from, to);
+  suggestions.push(
+    suggestion({
+      setting: "VIP_LAPSED_DAYS",
+      unit: "days",
+      current: limits.vipLapsedDays ?? VIP_LAPSED_DAYS,
+      sample: gaps.filter((g) => g.ended).map((g) => g.days),
+      judged: gaps.map((g) => g.days),
+      raises: (days, limit) => days >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), LAPSED_DAYS_RANGE),
+      shown: (n) => n,
+      what: "gaps between VIP purchases, and VIPs' days since their last",
+      basis: `Whole days between one purchase and the next by a customer the lapsed-VIP rule treats as a VIP, for purchases in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from 30 to 1825 days.`,
+      tooFew: "gaps between VIP purchases",
+    }),
+  );
+
+  const invoices = invoiceLateness(input.financeSignals ?? [], to, period);
+  suggestions.push(
+    suggestion({
+      setting: "INVOICE_OVERDUE_DAYS",
+      unit: "days",
+      current: limits.invoiceOverdueDays ?? INVOICE_OVERDUE_DAYS,
+      sample: invoices.filter((i) => i.paid).map((i) => i.days),
+      judged: invoices.map((i) => i.days),
+      raises: (days, limit) => days >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), OVERDUE_DAYS_RANGE),
+      shown: (n) => n,
+      what: "US dollar invoices due in the period",
+      basis: `Whole calendar days past its due date a US dollar invoice was paid, 0 when paid by then, for invoices due in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, at least 1 day.`,
+      tooFew: "invoices paid after the books showed them owed",
+    }),
+  );
+
+  const lags = cashDepositLags(input.financeSignals ?? [], from, to);
+  suggestions.push(
+    suggestion({
+      setting: "CASH_DEPOSIT_LAG_DAYS",
+      unit: "days",
+      current: limits.cashDepositLagDays ?? CASH_DEPOSIT_LAG_DAYS,
+      sample: lags.filter((l) => l.deposited).map((l) => l.days),
+      judged: lags.map((l) => l.days),
+      raises: (days, limit) => days >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), DEPOSIT_LAG_RANGE),
+      shown: (n) => n,
+      what: "cash sales in the period",
+      basis: `Whole days from a cash sale to the first cash deposit the bank recorded after it, for cash sales in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from 1 to 14 days.`,
+      tooFew: "cash sales followed by a cash deposit",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -549,10 +737,12 @@ export async function readThresholdSuggestions(
   now: string,
   days: number = THRESHOLD_DEFAULT_DAYS,
 ): Promise<ThresholdReport> {
-  const [replySignals, benchSignals, stockSignals] = await Promise.all([
+  const [replySignals, benchSignals, stockSignals, customerSignals, financeSignals] = await Promise.all([
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, REPLY_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, BENCH_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, STOCK_KINDS),
+    memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, CUSTOMER_KINDS),
+    memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, FINANCE_KINDS),
   ]);
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
@@ -560,9 +750,11 @@ export async function readThresholdSuggestions(
     replySignals: own(replySignals),
     benchSignals: own(benchSignals),
     stockSignals: own(stockSignals),
+    customerSignals: own(customerSignals),
+    financeSignals: own(financeSignals),
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

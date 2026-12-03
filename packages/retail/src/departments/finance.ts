@@ -1,3 +1,4 @@
+import type { Reasoner } from "@karatos/core";
 import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
 import { ASSUMPTIONS, calendarDaysSince, daysBetween, dollars, estimate, extractor, latestBySubject, pct, recommend, signalFrom, value } from "../department.js";
@@ -77,11 +78,17 @@ const EmployeePaid = z.object({
   paymentMethod: z.string().optional(),
 });
 
+/** The days of cash sales and deposits compared, and how recent a payroll must be to be checked. */
 const WINDOW_DAYS = 30;
-const DEPOSIT_LAG_DAYS = 3;
+/** Days cash sales have before they should be in the bank: CASH_DEPOSIT_LAG_DAYS's default. */
+export const CASH_DEPOSIT_LAG_DAYS = 3;
+/** Days past its due date an unpaid invoice counts as overdue: INVOICE_OVERDUE_DAYS's default. */
+export const INVOICE_OVERDUE_DAYS = 30;
+/** The rules' names, by which an instance's own settings put its rules in place of the defaults. */
+export const CASH_DEPOSITS_RULE = "finance.cash-deposits";
+export const OVERDUE_RECEIVABLES_RULE = "finance.overdue-receivables";
 const TOLERANCE = 0.95;
 const MIN_GAP_CENTS = 20_000;
-const OVERDUE_DAYS = 30;
 const MIN_OVERDUE_CENTS = 50_000;
 /** A regular payroll this much above the average of the ones before it gets a second look. */
 const PAYROLL_JUMP = 1.25;
@@ -89,6 +96,91 @@ const MIN_PAYROLL_JUMP_CENTS = 50_000;
 const PAYROLL_HISTORY = 3;
 /** Invoice statuses (Xero's, lowercased) that mean nothing more is owed. */
 const CLOSED_STATUSES = new Set(["paid", "voided", "deleted", "draft"]);
+
+/**
+ * Finance's cash-deposits rule: cash sales taken in from `lagDays` to 30 days ago, against the cash deposits
+ * of the last 30 days. CASH_DEPOSIT_LAG_DAYS sets the days; it stays under the 30-day window.
+ */
+export function cashDepositsReasoner(lagDays: number = CASH_DEPOSIT_LAG_DAYS): Reasoner {
+  if (!(lagDays >= 1 && lagDays < WINDOW_DAYS)) throw new RangeError(`the deposit lag must be at least 1 day and less than the ${WINDOW_DAYS}-day window`);
+  return {
+    name: CASH_DEPOSITS_RULE,
+    reason: ({ organizationId, signals, now }) => {
+      // Cash taken in long enough ago that it should have been deposited.
+      const taken = signals.filter((s) => {
+        const age = daysBetween(s.observedAt, now);
+        return s.kind === "payment.cash_received" && age >= lagDays && age <= WINDOW_DAYS;
+      });
+      const deposits = signals.filter(
+        (s) =>
+          s.kind === "bank.transaction" &&
+          value<{ category: string }>(s).category === "cash_deposit" &&
+          daysBetween(s.observedAt, now) <= WINDOW_DAYS,
+      );
+      const received = taken.reduce((sum, s) => sum + value<{ amountCents: number }>(s).amountCents, 0);
+      const deposited = deposits.reduce((sum, s) => sum + value<{ amountCents: number }>(s).amountCents, 0);
+      if (received === 0 || deposited >= received * TOLERANCE || received - deposited < MIN_GAP_CENTS) return [];
+      return [
+        recommend({
+          department: "finance",
+          key: "cash_gap",
+          organizationId,
+          summary: `${dollars(received)} in cash sales over the last ${WINDOW_DAYS} days but only ${dollars(deposited)} in cash deposits. Reconcile the drawer logs and deposits.`,
+          confidence: 0.7,
+          expectedImpact: `Accounts for ${dollars(received - deposited)} of cash`,
+          impact: estimate("protects", `The ${dollars(received - deposited)} of cash sales with no matching deposit.`, () => received - deposited),
+          basedOn: [...taken, ...deposits],
+          now,
+        }),
+      ];
+    },
+  };
+}
+
+/**
+ * Finance's overdue-receivables rule: US dollar invoices still owed `overdueDays` or more calendar days past
+ * their due date, once together they reach $500. INVOICE_OVERDUE_DAYS sets the days.
+ */
+export function overdueReceivablesReasoner(overdueDays: number = INVOICE_OVERDUE_DAYS): Reasoner {
+  if (!(overdueDays >= 1)) throw new RangeError("the overdue limit must be at least 1 day");
+  return {
+    name: OVERDUE_RECEIVABLES_RULE,
+    reason: ({ organizationId, signals, now }) => {
+      // The latest word on each invoice: still open and owed, or deleted from the books.
+      const overdue = [...latestBySubject(signals, ["receivable.invoice", "receivable.removed"]).values()].filter((s) => {
+        if (s.kind !== "receivable.invoice") return false;
+        const v = value<{ balanceCents?: number | null; dueDate?: string; status?: string; currency?: string }>(s);
+        return (
+          (v.currency ?? "USD") === "USD" &&
+          typeof v.balanceCents === "number" && v.balanceCents > 0 &&
+          !CLOSED_STATUSES.has(v.status ?? "") &&
+          // A due date that doesn't read gives NaN days, which is never overdue.
+          typeof v.dueDate === "string" &&
+          calendarDaysSince(v.dueDate, now) >= overdueDays
+        );
+      });
+      const owed = overdue.reduce((sum, s) => sum + value<{ balanceCents: number }>(s).balanceCents, 0);
+      if (owed < MIN_OVERDUE_CENTS) return [];
+      return [
+        recommend({
+          department: "finance",
+          key: "overdue_receivables",
+          organizationId,
+          summary: `${dollars(owed)} across ${overdue.length} ${overdue.length === 1 ? "invoice is" : "invoices are"} more than ${overdueDays} days past due. Follow up with those customers, oldest first.`,
+          confidence: 0.8,
+          expectedImpact: `Brings in up to ${dollars(owed)} owed`,
+          impact: estimate(
+            "protects",
+            `${pct(ASSUMPTIONS.collectRate.likely)} of the ${dollars(owed)} past due, brought in by following up.`,
+            (a) => owed * a("collectRate"),
+          ),
+          basedOn: overdue,
+          now,
+        }),
+      ];
+    },
+  };
+}
 
 /**
  * Finance: bank activity checked against what the store took in.
@@ -149,75 +241,8 @@ export const finance: DepartmentModule = {
     payoutExtractor,
   ],
   reasoners: [
-    {
-      name: "finance.cash-deposits",
-      reason: ({ organizationId, signals, now }) => {
-        // Cash taken in long enough ago that it should have been deposited.
-        const taken = signals.filter((s) => {
-          const age = daysBetween(s.observedAt, now);
-          return s.kind === "payment.cash_received" && age >= DEPOSIT_LAG_DAYS && age <= WINDOW_DAYS;
-        });
-        const deposits = signals.filter(
-          (s) =>
-            s.kind === "bank.transaction" &&
-            value<{ category: string }>(s).category === "cash_deposit" &&
-            daysBetween(s.observedAt, now) <= WINDOW_DAYS,
-        );
-        const received = taken.reduce((sum, s) => sum + value<{ amountCents: number }>(s).amountCents, 0);
-        const deposited = deposits.reduce((sum, s) => sum + value<{ amountCents: number }>(s).amountCents, 0);
-        if (received === 0 || deposited >= received * TOLERANCE || received - deposited < MIN_GAP_CENTS) return [];
-        return [
-          recommend({
-            department: "finance",
-            key: "cash_gap",
-            organizationId,
-            summary: `${dollars(received)} in cash sales over the last ${WINDOW_DAYS} days but only ${dollars(deposited)} in cash deposits. Reconcile the drawer logs and deposits.`,
-            confidence: 0.7,
-            expectedImpact: `Accounts for ${dollars(received - deposited)} of cash`,
-            impact: estimate("protects", `The ${dollars(received - deposited)} of cash sales with no matching deposit.`, () => received - deposited),
-            basedOn: [...taken, ...deposits],
-            now,
-          }),
-        ];
-      },
-    },
-      {
-      name: "finance.overdue-receivables",
-      reason: ({ organizationId, signals, now }) => {
-        // The latest word on each invoice: still open and owed, or deleted from the books.
-        const overdue = [...latestBySubject(signals, ["receivable.invoice", "receivable.removed"]).values()].filter((s) => {
-          if (s.kind !== "receivable.invoice") return false;
-          const v = value<{ balanceCents?: number | null; dueDate?: string; status?: string; currency?: string }>(s);
-          return (
-            (v.currency ?? "USD") === "USD" &&
-            typeof v.balanceCents === "number" && v.balanceCents > 0 &&
-            !CLOSED_STATUSES.has(v.status ?? "") &&
-            // A due date that doesn't read gives NaN days, which is never overdue.
-            typeof v.dueDate === "string" &&
-            calendarDaysSince(v.dueDate, now) >= OVERDUE_DAYS
-          );
-        });
-        const owed = overdue.reduce((sum, s) => sum + value<{ balanceCents: number }>(s).balanceCents, 0);
-        if (owed < MIN_OVERDUE_CENTS) return [];
-        return [
-          recommend({
-            department: "finance",
-            key: "overdue_receivables",
-            organizationId,
-            summary: `${dollars(owed)} across ${overdue.length} ${overdue.length === 1 ? "invoice is" : "invoices are"} more than ${OVERDUE_DAYS} days past due. Follow up with those customers, oldest first.`,
-            confidence: 0.8,
-            expectedImpact: `Brings in up to ${dollars(owed)} owed`,
-            impact: estimate(
-              "protects",
-              `${pct(ASSUMPTIONS.collectRate.likely)} of the ${dollars(owed)} past due, brought in by following up.`,
-              (a) => owed * a("collectRate"),
-            ),
-            basedOn: overdue,
-            now,
-          }),
-        ];
-      },
-    },
+    cashDepositsReasoner(),
+    overdueReceivablesReasoner(),
     {
       name: "finance.payroll-jump",
       reason: ({ organizationId, signals, now }) => {

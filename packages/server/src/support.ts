@@ -151,6 +151,32 @@ export function scrubSupportText(text: string, max: number = MAX_SUPPORT_ERROR_C
   return scrubbed.length > max ? `${scrubbed.slice(0, max)}…` : scrubbed;
 }
 
+/**
+ * One tunable rule setting as the instance runs it: a number, or for BENCH_STAGE_LIMIT_DAYS days by stage.
+ * For BENCH_LABOR_RATE and BENCH_DAILY_HOURS, `value` is everyone's figure and `jewelers` counts jewelers
+ * with their own, whose names and figures are never shown.
+ */
+export interface SupportLimit {
+  value: number | Readonly<Record<string, number>>;
+  default: number | Readonly<Record<string, number>>;
+  isDefault: boolean;
+  jewelers?: number;
+}
+
+/** Only numbers, booleans and setting or stage names, whatever the caller passes. */
+function supportLimits(limits: Readonly<Record<string, SupportLimit>>): Record<string, SupportLimit> {
+  const figure = (v: SupportLimit["value"]): SupportLimit["value"] =>
+    typeof v === "number" ? v : Object.fromEntries(Object.entries(v).filter(([k, n]) => LABEL.test(k) && typeof n === "number"));
+  return Object.fromEntries(
+    Object.entries(limits)
+      .filter(([name]) => /^[A-Z][A-Z0-9_]{0,63}$/.test(name))
+      .map(([name, l]) => [
+        name,
+        { value: figure(l.value), default: figure(l.default), isDefault: l.isDefault === true, ...(typeof l.jewelers === "number" ? { jewelers: l.jewelers } : {}) },
+      ]),
+  );
+}
+
 export interface SupportStatusOptions {
   instanceName: string;
   /** The image's package version. */
@@ -159,6 +185,8 @@ export interface SupportStatusOptions {
   retentionDays: number;
   /** Settings the rules read: the store's hours and the awaiting-reply wait. Absent: the status reports settings as null. */
   settings?: { storeHours: StoreHours; awaitingReplyHours: number };
+  /** Every tunable rule setting's effective value and whether it is the default, by setting name. Absent: the status reports limits as null. */
+  limits?: Readonly<Record<string, SupportLimit>>;
   /** Department ids the instance runs. */
   departments: readonly string[];
   /** ENABLED_INTEGRATIONS. */
@@ -211,6 +239,11 @@ export interface SupportStatus {
   retention: { rawRetentionDays: number };
   /** The store's hours as the instance read them, and the awaiting-reply wait. Settings only, never business data. Null when not reported. */
   settings: SupportSettings | null;
+  /**
+   * Every tunable rule setting (AWAITING_REPLY_HOURS, BENCH_*, the retail day limits) by name: its effective value, its
+   * default and whether it is the default. Setting values only, never business data. Null when not reported.
+   */
+  limits: Record<string, SupportLimit> | null;
   departments: string[];
   integrations: SupportIntegrationStatus[];
   /** Scheduled reasoning: whether it is on, and its last run as times, outcome and counts. Null when not reported. */
@@ -280,6 +313,7 @@ export async function supportStatus(
     migrations: { count: migrations.length, applied: migrations },
     retention: { rawRetentionDays: options.retentionDays },
     settings: options.settings ? { storeHours: describeStoreHours(options.settings.storeHours), awaitingReplyHours: options.settings.awaitingReplyHours } : null,
+    limits: options.limits ? supportLimits(options.limits) : null,
     departments: [...options.departments],
     integrations: [...new Set(options.enabledIntegrations)].map((id) => {
       const run = runs.get(id);

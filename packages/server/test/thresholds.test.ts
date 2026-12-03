@@ -6,7 +6,11 @@ import { InMemoryStore, type Signal } from "@karatos/core";
 import { dayBounds, storeHours } from "@karatos/retail";
 import {
   BENCH_KINDS,
+  cashDepositLags,
   confidenceFor,
+  CUSTOMER_KINDS,
+  FINANCE_KINDS,
+  invoiceLateness,
   createBrainApp,
   customOrderSpells,
   createInstancePipeline,
@@ -27,6 +31,7 @@ import {
   type ThresholdReport,
   type ThresholdSettings,
   type ThresholdSuggestion,
+  vipGaps,
 } from "../src/index.js";
 
 /**
@@ -205,7 +210,7 @@ describe("threshold suggestions from the store's history", () => {
 
     // An empty store: no suggestion anywhere, every one with a reason.
     const empty = await readThresholdSuggestions(new InMemoryStore(), ORG, SETTINGS, NOW, 180);
-    expect(empty.suggestions).toHaveLength(11);
+    expect(empty.suggestions).toHaveLength(14);
     for (const s of empty.suggestions) {
       expect(s.suggested, s.setting).toBeNull();
       expect(s.reason, s.setting).toMatch(/^there are no /);
@@ -262,7 +267,7 @@ describe("threshold suggestions from the store's history", () => {
     expect(suggestThresholds({ replySignals: shuffle(reply), benchSignals: [...bench].reverse(), stockSignals: shuffle(stock), settings: SETTINGS, now: NOW, days: 180 })).toEqual(forward);
 
     // Either rule's history reaching the limit says so.
-    for (const kinds of [REPLY_KINDS, BENCH_KINDS, STOCK_KINDS]) {
+    for (const kinds of [REPLY_KINDS, BENCH_KINDS, STOCK_KINDS, CUSTOMER_KINDS, FINANCE_KINDS]) {
       const full = { recentSignals: async (_org: string, limit: number, asked?: readonly string[]) => (asked === kinds ? Array.from({ length: limit }, () => reply[0]!) : []) };
       expect((await readThresholdSuggestions(full, ORG, SETTINGS, NOW, 180)).truncated).toBe(true);
     }
@@ -798,6 +803,336 @@ describe("measured the way the retail rules measure", () => {
       { days: 1, ended: true },
       { days: 11, ended: false },
       { days: 1, ended: true },
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Clienteling's and finance's day limits
+
+const LIMIT_SETTINGS: ThresholdSettings = { storeHours: HOURS, retailLimits: { vipLapsedDays: 365, invoiceOverdueDays: 30, cashDepositLagDays: 3 } };
+
+/** A customer's profile, saying whether they consented to marketing. */
+const profileOf = (send: Send, org: string, id: string, consent = true) => send(org, "customer.profile_updated", { customerId: id, name: `Customer ${id}`, marketingConsent: consent }, "2024-01-01T15:00:00.000Z");
+/** A card purchase by a customer. */
+const buy = (send: Send, org: string, id: string, saleId: string, at: string, totalCents = 300_000) =>
+  send(org, "sale.completed", { saleId, customerId: id, channel: "store", lines: [{ sku: `SKU-${saleId}`, quantity: 1, unitPriceCents: totalCents }], totalCents, payments: [{ method: "card", amountCents: totalCents }] }, at);
+/** A consenting VIP who bought at `last`, and `gapDays` before that. */
+async function vip(send: Send, org: string, id: string, last: string, gapDays: number) {
+  await profileOf(send, org, id);
+  await buy(send, org, id, `${id}-1`, plus(last, -gapDays * DAY));
+  await buy(send, org, id, `${id}-2`, last);
+}
+/** An invoice the books show owed, due on `due`, then paid `lateDays` after it, or not yet. */
+async function bill(send: Send, org: string, id: string, due: string, lateDays: number | null, extra: Record<string, unknown> = {}) {
+  const base = { invoiceId: id, dueDate: due, totalCents: 90_000, currency: "USD", ...extra };
+  await send(org, "accounting.invoice_updated", { ...base, balanceCents: 90_000, status: "open" }, plus(`${due}T15:00:00.000Z`, -20 * DAY));
+  if (lateDays !== null) await send(org, "accounting.invoice_updated", { ...base, balanceCents: 0, status: "paid" }, plus(`${due}T15:00:00.000Z`, lateDays * DAY));
+}
+/** A cash sale at `at`, and the cash deposit the bank recorded `lagDays` later, or none yet. */
+async function cash(send: Send, org: string, id: string, at: string, lagDays: number | null) {
+  await send(org, "sale.completed", { saleId: id, channel: "store", lines: [{ sku: `SKU-${id}`, quantity: 1, unitPriceCents: 40_000 }], totalCents: 40_000, payments: [{ method: "cash", amountCents: 40_000 }] }, at);
+  if (lagDays !== null) await send(org, "bank.transaction_imported", { transactionId: `dep-${id}`, accountId: "acct-ops", amountCents: 40_000, description: "Cash deposit", category: "cash_deposit" }, plus(at, lagDays * DAY));
+}
+const iso = (day: string) => `${day}T15:00:00.000Z`;
+const addDay = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
+
+/**
+ * 25 consenting VIPs whose last two purchases were 60 days apart (20 of them), 120 (3) and 300 (2), the later one
+ * from September 1st; 25 invoices paid 5 days late (20), 20 (3) and 60 (2), and one owed since October 1st;
+ * 25 cash sales deposited after 1 day (20), 2 (3) and 5 (2), and one 2 days ago not deposited yet.
+ */
+async function limitHistory(send: Send, org: string) {
+  const gaps = [...Array(20).fill(60), ...Array(3).fill(120), ...Array(2).fill(300)] as number[];
+  for (const [i, days] of gaps.entries()) await vip(send, org, `V${i}`, plus("2026-09-01T15:00:00.000Z", i * HOUR), days);
+  const late = [...Array(20).fill(5), ...Array(3).fill(20), ...Array(2).fill(60)] as number[];
+  for (const [i, days] of late.entries()) await bill(send, org, `I${i}`, addDay("2026-07-01", i * 3), days);
+  await bill(send, org, "IOPEN", "2026-10-01", null);
+  const lags = [...Array(20).fill(1), ...Array(3).fill(2), ...Array(2).fill(5)] as number[];
+  for (const [i, days] of lags.entries()) await cash(send, org, `C${i}`, plus("2026-06-10T15:00:00.000Z", i * 6 * DAY), days);
+  await cash(send, org, "COPEN", "2026-11-29T22:00:00.000Z", null);
+}
+
+describe("threshold suggestions for clienteling's and finance's day limits", () => {
+  it("suggests the lapsed-VIP, overdue and deposit-lag limits from their own percentiles, with the evidence", async () => {
+    const { memory, send } = brain();
+    await limitHistory(send, ORG);
+    const report = await readThresholdSuggestions(memory, ORG, LIMIT_SETTINGS, NOW, 180);
+
+    expect(find(report, "VIP_LAPSED_DAYS")).toEqual({
+      setting: "VIP_LAPSED_DAYS",
+      unit: "days",
+      current: 365,
+      suggested: 120,
+      change: "lower",
+      sample: 25,
+      minimumSample: 20,
+      confidence: "low",
+      distribution: { median: 60, p90: 120, max: 300 },
+      // At 365 days: none. At 120: the 5 gaps of 120 days or more; each VIP's 91 days since September 1st is under both.
+      wouldRaise: { current: 0, suggested: 5, of: 50, what: "gaps between VIP purchases, and VIPs' days since their last" },
+      basis: expect.stringMatching(/^Whole days between one purchase and the next by a customer the lapsed-VIP rule treats as a VIP.*from 30 to 1825 days\.$/),
+    });
+
+    expect(find(report, "INVOICE_OVERDUE_DAYS")).toEqual({
+      setting: "INVOICE_OVERDUE_DAYS",
+      unit: "days",
+      current: 30,
+      suggested: 20,
+      change: "lower",
+      sample: 25,
+      minimumSample: 20,
+      confidence: "low",
+      distribution: { median: 5, p90: 20, max: 60 },
+      // At 30: the 2 paid 60 days late and the one owed 61 days now. At 20: the 3 paid 20 days late too.
+      wouldRaise: { current: 3, suggested: 6, of: 26, what: "US dollar invoices due in the period" },
+      basis: expect.stringMatching(/^Whole calendar days past its due date a US dollar invoice was paid, 0 when paid by then.*at least 1 day\.$/),
+    });
+
+    expect(find(report, "CASH_DEPOSIT_LAG_DAYS")).toEqual({
+      setting: "CASH_DEPOSIT_LAG_DAYS",
+      unit: "days",
+      current: 3,
+      suggested: 2,
+      change: "lower",
+      sample: 25,
+      minimumSample: 20,
+      confidence: "low",
+      distribution: { median: 1, p90: 2, max: 5 },
+      // At 3: the 2 deposited after 5 days. At 2: the 3 after 2 days, and the sale 2 days ago not deposited yet.
+      wouldRaise: { current: 2, suggested: 6, of: 26, what: "cash sales in the period" },
+      basis: expect.stringMatching(/^Whole days from a cash sale to the first cash deposit the bank recorded after it.*from 1 to 14 days\.$/),
+    });
+  });
+
+  it("judges against the instance's own limits, not the defaults", async () => {
+    const { memory, send } = brain();
+    await limitHistory(send, ORG);
+    const report = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, retailLimits: { vipLapsedDays: 90, invoiceOverdueDays: 10, cashDepositLagDays: 1 } }, NOW, 180);
+    // At 90 days: the 5 long gaps and all 25 VIPs 91 days since September 1st. At 10: the 5 paid 20 or 60 late, and the one owed.
+    expect(find(report, "VIP_LAPSED_DAYS")).toMatchObject({ current: 90, suggested: 120, change: "raise", wouldRaise: { current: 30, suggested: 5 } });
+    expect(find(report, "INVOICE_OVERDUE_DAYS")).toMatchObject({ current: 10, suggested: 20, change: "raise", wouldRaise: { current: 6, suggested: 6 } });
+    // At 1 day: every sale deposited after a day or more, and the one 2 days ago.
+    expect(find(report, "CASH_DEPOSIT_LAG_DAYS")).toMatchObject({ current: 1, suggested: 2, change: "raise", wouldRaise: { current: 26, suggested: 6 } });
+  });
+
+  it("makes no suggestion for the limits that are a choice", async () => {
+    const { memory, send } = brain();
+    await limitHistory(send, ORG);
+    const settings = (await readThresholdSuggestions(memory, ORG, LIMIT_SETTINGS, NOW, 180)).suggestions.map((s) => s.setting);
+    for (const choice of ["MISSED_CALL_DAYS", "OCCASION_LEAD_DAYS", "MEMO_WARNING_DAYS", "REPAIR_UNCLAIMED_DAYS"]) expect(settings).not.toContain(choice);
+  });
+
+  it("uses the defaults when the instance sets nothing, and never suggests from too little", async () => {
+    const { memory, send } = brain();
+    for (let i = 0; i < 19; i++) await vip(send, ORG, `F${i}`, plus("2026-10-01T15:00:00.000Z", i * HOUR), 40);
+    for (let i = 0; i < 19; i++) await bill(send, ORG, `FI${i}`, "2026-10-01", 4);
+    // Four days apart, so each sale's own deposit is the first after it.
+    for (let i = 0; i < 19; i++) await cash(send, ORG, `FC${i}`, plus("2026-07-01T15:00:00.000Z", i * 4 * DAY), 3);
+    const report = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180);
+    expect(find(report, "VIP_LAPSED_DAYS")).toMatchObject({ current: 365, suggested: null, change: null, confidence: null, sample: 19, distribution: { median: 40, p90: 40, max: 40 } });
+    expect(find(report, "VIP_LAPSED_DAYS").reason).toBe(`only 19 gaps between VIP purchases in the period; at least ${THRESHOLD_MIN_SAMPLE} are needed before a suggestion means anything`);
+    expect(find(report, "INVOICE_OVERDUE_DAYS")).toMatchObject({ current: 30, suggested: null, sample: 19 });
+    expect(find(report, "INVOICE_OVERDUE_DAYS").reason).toMatch(/^only 19 invoices paid after the books showed them owed in the period/);
+    expect(find(report, "CASH_DEPOSIT_LAG_DAYS")).toMatchObject({ current: 3, suggested: null, sample: 19 });
+    expect(find(report, "CASH_DEPOSIT_LAG_DAYS").reason).toMatch(/^only 19 cash sales followed by a cash deposit in the period/);
+
+    const empty = await readThresholdSuggestions(new InMemoryStore(), ORG, { storeHours: HOURS }, NOW, 180);
+    expect(find(empty, "VIP_LAPSED_DAYS").reason).toBe("there are no gaps between VIP purchases in the period, so there is nothing to suggest from");
+    expect(find(empty, "INVOICE_OVERDUE_DAYS")).toMatchObject({ current: 30, sample: 0, distribution: null, wouldRaise: { current: 0, suggested: null, of: 0 } });
+    expect(find(empty, "CASH_DEPOSIT_LAG_DAYS")).toMatchObject({ current: 3, sample: 0, distribution: null });
+
+    // One more of each is enough.
+    await vip(send, ORG, "F19", plus("2026-10-01T15:00:00.000Z", 19 * HOUR), 40);
+    await bill(send, ORG, "FI19", "2026-10-01", 4);
+    await cash(send, ORG, "FC19", plus("2026-07-01T15:00:00.000Z", 19 * 4 * DAY), 3);
+    const enough = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180);
+    expect(find(enough, "VIP_LAPSED_DAYS")).toMatchObject({ suggested: 40, change: "lower", confidence: "low" });
+    expect(find(enough, "INVOICE_OVERDUE_DAYS")).toMatchObject({ suggested: 4, change: "lower", confidence: "low" });
+    expect(find(enough, "CASH_DEPOSIT_LAG_DAYS")).toMatchObject({ suggested: 3, change: "keep", confidence: "low" });
+  });
+
+  it("keeps each suggestion inside its setting's bounds", async () => {
+    // Back the next day, paid early, deposited the same day: never below the settings' minimums.
+    const fast = brain();
+    for (let i = 0; i < 20; i++) await vip(fast.send, ORG, `Q${i}`, plus("2026-11-02T15:00:00.000Z", i * HOUR), 1);
+    for (let i = 0; i < 20; i++) await bill(fast.send, ORG, `QI${i}`, "2026-11-10", -5);
+    for (let i = 0; i < 20; i++) await cash(fast.send, ORG, `QC${i}`, plus("2026-11-02T15:00:00.000Z", i * HOUR), 0.1);
+    const quick = await readThresholdSuggestions(fast.memory, ORG, { storeHours: HOURS }, NOW, 60);
+    expect(find(quick, "VIP_LAPSED_DAYS")).toMatchObject({ suggested: 30, distribution: { max: 1 } });
+    expect(find(quick, "INVOICE_OVERDUE_DAYS")).toMatchObject({ suggested: 1, distribution: { max: 0 } });
+    expect(find(quick, "CASH_DEPOSIT_LAG_DAYS")).toMatchObject({ suggested: 1, distribution: { max: 0 } });
+
+    // Six years between purchases, a year and more to pay, three weeks to the bank: never above the maximums.
+    const slow = brain();
+    for (let i = 0; i < 20; i++) await vip(slow.send, ORG, `Z${i}`, plus("2026-11-02T15:00:00.000Z", i * HOUR), 2190);
+    for (let i = 0; i < 20; i++) await bill(slow.send, ORG, `ZI${i}`, "2025-10-01", 400);
+    for (let i = 0; i < 20; i++) await cash(slow.send, ORG, `ZC${i}`, plus("2025-06-01T15:00:00.000Z", i * 22 * DAY), 21);
+    const long = await readThresholdSuggestions(slow.memory, ORG, { storeHours: HOURS }, NOW, 730);
+    expect(find(long, "VIP_LAPSED_DAYS")).toMatchObject({ suggested: 1825, distribution: { p90: 2190 } });
+    expect(find(long, "INVOICE_OVERDUE_DAYS")).toMatchObject({ suggested: 365, distribution: { p90: 400 } });
+    expect(find(long, "CASH_DEPOSIT_LAG_DAYS")).toMatchObject({ suggested: 14, distribution: { p90: 21 } });
+  });
+
+  it("reads only the organization's own history", async () => {
+    const { memory, send } = brain();
+    await limitHistory(send, ORG);
+    // Another store whose VIPs come back every 200 days, whose customers pay 45 days late and whose cash takes 4 days to the bank.
+    for (let i = 0; i < 30; i++) await vip(send, OTHER, `O${i}`, plus("2026-09-01T15:00:00.000Z", i * HOUR), 200);
+    for (let i = 0; i < 30; i++) await bill(send, OTHER, `OI${i}`, "2026-08-01", 45);
+    for (let i = 0; i < 30; i++) await cash(send, OTHER, `OC${i}`, plus("2026-06-10T15:00:00.000Z", i * 5 * DAY), 4);
+
+    const ours = await readThresholdSuggestions(memory, ORG, LIMIT_SETTINGS, NOW, 180);
+    const alone = brain();
+    await limitHistory(alone.send, ORG);
+    expect(ours).toEqual(await readThresholdSuggestions(alone.memory, ORG, LIMIT_SETTINGS, NOW, 180));
+
+    const theirs = await readThresholdSuggestions(memory, OTHER, LIMIT_SETTINGS, NOW, 180);
+    expect(find(theirs, "VIP_LAPSED_DAYS")).toMatchObject({ sample: 30, suggested: 200 });
+    expect(find(theirs, "INVOICE_OVERDUE_DAYS")).toMatchObject({ sample: 30, suggested: 45 });
+    expect(find(theirs, "CASH_DEPOSIT_LAG_DAYS")).toMatchObject({ sample: 30, suggested: 4 });
+
+    // A store that hands back another organization's signals anyway has them dropped.
+    const leaky = { recentSignals: async (_org: string, limit: number, kinds?: readonly string[]) => memory.recentSignals(OTHER, limit, kinds).then(async (o) => [...o, ...(await memory.recentSignals(ORG, limit, kinds))]) };
+    expect(await readThresholdSuggestions(leaky, ORG, LIMIT_SETTINGS, NOW, 180)).toEqual(ours);
+  });
+
+  it("gives the same report whatever order the signals come in", async () => {
+    const { memory, send } = brain();
+    await limitHistory(send, ORG);
+    const read = (kinds: readonly string[]) => memory.recentSignals(ORG, 10_000, kinds);
+    const [reply, bench, stock, customers, finance] = await Promise.all([read(REPLY_KINDS), read(BENCH_KINDS), read(STOCK_KINDS), read(CUSTOMER_KINDS), read(FINANCE_KINDS)]);
+    const shuffle = (list: Signal[]) => list.map((s, i) => [((i * 7919) % 101) + i / 1e6, s] as const).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
+    const input = { replySignals: reply, benchSignals: bench, stockSignals: stock, settings: LIMIT_SETTINGS, now: NOW, days: 180 };
+    const forward = suggestThresholds({ ...input, customerSignals: customers, financeSignals: finance });
+    expect(suggestThresholds({ ...input, customerSignals: shuffle(customers), financeSignals: [...finance].reverse() })).toEqual(forward);
+    expect(suggestThresholds({ ...input, customerSignals: [...customers].reverse(), financeSignals: shuffle(finance) })).toEqual(forward);
+    expect(find(forward, "VIP_LAPSED_DAYS").sample).toBe(25);
+  });
+});
+
+describe("measured the way the clienteling and finance rules measure", () => {
+  const FROM = "2026-11-01T00:00:00.000Z";
+  const PERIOD = { startDay: "2026-11-01", endDay: "2026-12-01" };
+  const customersOf = (memory: InMemoryStore) => memory.recentSignals(ORG, 10_000, CUSTOMER_KINDS);
+  const financeOf = (memory: InMemoryStore) => memory.recentSignals(ORG, 10_000, FINANCE_KINDS);
+
+  it("follows only the VIPs the rule would judge, one gap per purchase moment, by the period of the purchase that ends it", async () => {
+    const { memory, send } = brain();
+    // A VIP across three purchases: the first gap ended before the period, the second in it.
+    await profileOf(send, ORG, "A");
+    await buy(send, ORG, "A", "A1", "2026-08-01T15:00:00.000Z");
+    await buy(send, ORG, "A", "A2", "2026-10-01T15:00:00.000Z");
+    await buy(send, ORG, "A", "A3", "2026-11-11T15:00:00.000Z");
+    // Two sales at one moment are one purchase moment, and together make a VIP of a $2,500-a-sale customer.
+    await profileOf(send, ORG, "B");
+    await buy(send, ORG, "B", "B1", "2026-11-05T15:00:00.000Z", 250_000);
+    await buy(send, ORG, "B", "B2", "2026-11-05T15:00:00.000Z", 250_000);
+    // Under $5,000 in all, or no consent: the rule never raises them, so they aren't measured.
+    await profileOf(send, ORG, "SMALL");
+    await buy(send, ORG, "SMALL", "S1", "2026-10-01T15:00:00.000Z", 200_000);
+    await buy(send, ORG, "SMALL", "S2", "2026-11-11T15:00:00.000Z", 200_000);
+    await profileOf(send, ORG, "NOPE", false);
+    await buy(send, ORG, "NOPE", "N1", "2026-10-01T15:00:00.000Z");
+    await buy(send, ORG, "NOPE", "N2", "2026-11-11T15:00:00.000Z");
+    // A customer who withdrew consent later is left out too, as the rule reads the latest profile.
+    await profileOf(send, ORG, "WITHDREW");
+    await send(ORG, "customer.profile_updated", { customerId: "WITHDREW", name: "Customer WITHDREW", marketingConsent: false }, "2026-06-01T15:00:00.000Z");
+    await buy(send, ORG, "WITHDREW", "W1", "2026-10-01T15:00:00.000Z");
+    await buy(send, ORG, "WITHDREW", "W2", "2026-11-11T15:00:00.000Z");
+    // A purchase after now isn't seen yet.
+    await buy(send, ORG, "A", "A4", "2026-12-05T15:00:00.000Z");
+    expect(vipGaps(await customersOf(memory), FROM, NOW)).toEqual([
+      { days: 41, ended: true },
+      { days: 20, ended: false },
+      { days: 26, ended: false },
+    ]);
+  });
+
+  it("follows an invoice from owed to paid, and leaves out what the rule leaves out", async () => {
+    const { memory, send } = brain();
+    const update = (id: string, at: string, fields: Record<string, unknown>) => send(ORG, "accounting.invoice_updated", { invoiceId: id, totalCents: 90_000, currency: "USD", ...fields }, at);
+    // Paid 12 days late, by a nil balance with no status.
+    await update("NIL", iso("2026-10-20"), { dueDate: "2026-11-05", balanceCents: 90_000 });
+    await update("NIL", iso("2026-11-17"), { dueDate: "2026-11-05", balanceCents: 0 });
+    // Paid early: 0 days.
+    await bill(send, ORG, "EARLY", "2026-11-20", -3);
+    // Paid in part, then in full: from its due date to the record that showed it paid.
+    await update("PART", iso("2026-10-20"), { dueDate: "2026-11-02", balanceCents: 90_000 });
+    await update("PART", iso("2026-11-09"), { dueDate: "2026-11-02", balanceCents: 30_000 });
+    await update("PART", iso("2026-11-16"), { dueDate: "2026-11-02", balanceCents: 0, status: "paid" });
+    // Still owed: counted to now.
+    await bill(send, ORG, "OWED", "2026-11-10", null);
+    // First seen paid: when it was paid isn't known.
+    await update("CASHSALE", iso("2026-11-10"), { dueDate: "2026-11-10", balanceCents: 0, status: "paid" });
+    // Voided, deleted, in another currency, or with a due date that doesn't read: the rule never raises them.
+    await bill(send, ORG, "VOID", "2026-11-03", null);
+    await update("VOID", iso("2026-11-20"), { dueDate: "2026-11-03", balanceCents: 90_000, status: "voided" });
+    await bill(send, ORG, "GONE", "2026-11-03", null);
+    await send(ORG, "accounting.record_deleted", { recordId: "GONE", entity: "invoice" }, iso("2026-11-20"));
+    await bill(send, ORG, "EURO", "2026-11-03", 50, { currency: "EUR" });
+    await update("ODD", iso("2026-10-20"), { dueDate: "soon", balanceCents: 90_000 });
+    await update("ODD", iso("2026-11-20"), { dueDate: "soon", balanceCents: 0 });
+    // Due before the period, or paid after now.
+    await bill(send, ORG, "BEFORE", "2026-10-20", 20);
+    await update("LATER", iso("2026-10-20"), { dueDate: "2026-11-25", balanceCents: 90_000 });
+    await update("LATER", iso("2026-12-04"), { dueDate: "2026-11-25", balanceCents: 0 });
+    // Owed, but the latest record has no balance: the rule doesn't count it as owed.
+    await update("BLANK", iso("2026-10-20"), { dueDate: "2026-11-04", balanceCents: 90_000 });
+    await update("BLANK", iso("2026-11-06"), { dueDate: "2026-11-04", balanceCents: null });
+    expect(invoiceLateness(await financeOf(memory), NOW, PERIOD)).toEqual([
+      { days: 0, paid: true },
+      { days: 6, paid: false },
+      { days: 12, paid: true },
+      { days: 21, paid: false },
+      { days: 14, paid: true },
+    ]);
+  });
+
+  it("takes invoices due on the period's first and last days, and leaves out one deleted before it was paid or due on no real day", async () => {
+    const { memory, send } = brain();
+    const update = (id: string, at: string, fields: Record<string, unknown>) => send(ORG, "accounting.invoice_updated", { invoiceId: id, totalCents: 90_000, currency: "USD", ...fields }, at);
+    await bill(send, ORG, "FIRST", "2026-11-01", 3);
+    await bill(send, ORG, "LAST", "2026-12-01", null);
+    // Deleted from the books, then seen again as paid: the rule dropped it when it was deleted, so it isn't a payment.
+    await bill(send, ORG, "REVIVED", "2026-11-05", null);
+    await send(ORG, "accounting.record_deleted", { recordId: "REVIVED", entity: "invoice" }, iso("2026-11-08"));
+    await update("REVIVED", iso("2026-11-20"), { dueDate: "2026-11-05", balanceCents: 0, status: "paid" });
+    // A due date that only looks like a day in the period.
+    await update("ODDER", iso("2026-10-20"), { dueDate: "2026-11-15th", balanceCents: 90_000 });
+    await update("ODDER", iso("2026-11-20"), { dueDate: "2026-11-15th", balanceCents: 0 });
+    expect(invoiceLateness(await financeOf(memory), NOW, PERIOD)).toEqual([
+      { days: 3, paid: true },
+      { days: 0, paid: false },
+    ]);
+  });
+
+  it("counts a deposit recorded at the very moment of the sale as the same day", async () => {
+    const { memory, send } = brain();
+    await cash(send, ORG, "SAME", "2026-11-10T15:00:00.000Z", 0);
+    expect(cashDepositLags(await financeOf(memory), FROM, NOW)).toEqual([{ days: 0, deposited: true }]);
+  });
+
+  it("follows each cash sale to the next cash deposit, and only cash deposits", async () => {
+    const { memory, send } = brain();
+    const bank = (id: string, at: string, amountCents: number, category: string) =>
+      send(ORG, "bank.transaction_imported", { transactionId: id, accountId: "acct-ops", amountCents, description: "Bank", category }, at);
+    await bank("EARLIER", "2026-11-02T12:00:00.000Z", 40_000, "cash_deposit");
+    await cash(send, ORG, "A", "2026-11-02T15:00:00.000Z", null);
+    await cash(send, ORG, "B", "2026-11-03T15:00:00.000Z", null);
+    // A card settlement and a withdrawal labelled as a cash deposit aren't the cash reaching the bank.
+    await bank("CARD", "2026-11-04T15:00:00.000Z", 40_000, "card_settlement");
+    await bank("BACK", "2026-11-05T15:00:00.000Z", -40_000, "cash_deposit");
+    await bank("DEP", "2026-11-06T16:00:00.000Z", 80_000, "cash_deposit");
+    // Not deposited yet; and one before the period.
+    await cash(send, ORG, "C", "2026-11-28T15:00:00.000Z", null);
+    await cash(send, ORG, "OLD", "2026-10-28T15:00:00.000Z", 2);
+    // A deposit after now isn't seen yet.
+    await bank("LATER", "2026-12-03T15:00:00.000Z", 40_000, "cash_deposit");
+    expect(cashDepositLags(await financeOf(memory), FROM, NOW)).toEqual([
+      { days: 4, deposited: true },
+      { days: 3, deposited: true },
+      { days: 3, deposited: false },
     ]);
   });
 });
