@@ -358,6 +358,8 @@ describe("Notion content", () => {
   const DB = "9f8e7d6c-0000-4000-8000-00000000dcba";
   const PAGE = "aaaaaaaa-0000-4000-8000-000000000001";
   const TOGGLE = "bbbbbbbb-0000-4000-8000-000000000002";
+  const SUB = "cccccccc-0000-4000-8000-000000000003";
+  const INLINE = "dddddddd-0000-4000-8000-000000000004";
   const text = (type: string, content: string, extra: Record<string, unknown> = {}) => ({ id: `${type}-${content.length}`, type, [type]: { rich_text: [{ type: "text", plain_text: content }] }, ...extra });
   const data = (extra: Partial<NotionMockData> = {}): NotionMockData => ({
     token: TOKEN,
@@ -370,8 +372,10 @@ describe("Notion content", () => {
         { id: TOGGLE, type: "toggle", toggle: { rich_text: [{ plain_text: "Platinum" }] }, has_children: true },
         { id: "img", type: "image", image: { type: "external", external: { url: "https://example.test/x.png" } } },
         { id: "row", type: "table_row", table_row: { cells: [[{ plain_text: "14k" }], [{ plain_text: "Yes" }]] } },
-        { id: "sub", type: "child_page", child_page: { title: "Polishing" }, has_children: true },
+        { id: SUB, type: "child_page", child_page: { title: "Polishing" }, has_children: true, last_edited_time: "2026-11-03T08:30:00.000Z" },
+        { id: INLINE, type: "child_database", child_database: { title: "Stock" }, has_children: true },
       ],
+      [SUB]: [text("paragraph", "Tripoli, then rouge.")],
       [TOGGLE]: [text("bulleted_list_item", "Use a platinum welder")],
     },
     ...extra,
@@ -381,6 +385,7 @@ describe("Notion content", () => {
     ["GET", /^https:\/\/api\.notion\.com\/v1\/data_sources\/[0-9a-f-]+$/],
     ["POST", /^https:\/\/api\.notion\.com\/v1\/data_sources\/[0-9a-f-]+\/query\?filter_properties=/],
     ["GET", /^https:\/\/api\.notion\.com\/v1\/blocks\/[0-9a-f-]+\/children\?page_size=100(&start_cursor=cursor-\d+)?$/],
+    ["GET", /^https:\/\/api\.notion\.com\/v1\/blocks\/[0-9a-f-]+$/],
   ];
 
   it("reads the blocks of the pages its sync found, nested ones too, as text, with GETs only", async () => {
@@ -388,13 +393,86 @@ describe("Notion content", () => {
     const connector = notionConnector({ token: TOKEN, fetch, sleep: noSleep, now: () => new Date("2026-11-10T00:00:00Z") });
     const events = await synced("notion", connector.historicalImport({ organizationId: ORG, cursor: null }));
     const { candidates } = fileDocuments(events);
-    expect(candidates).toEqual([{ documentId: `files/notion/notion:page:${PAGE}`, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: "time:2026-11-01T10:00:00.000Z" }]);
+    expect(candidates).toEqual([{ documentId: `files/notion/notion:page:${PAGE}`, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: "time:2026-11-01T10:00:00.000Z", folders: ["Repair procedures"] }]);
     const listed = fetch.calls.length;
     const got = await notionContentFetcher({ token: TOKEN, fetch, sleep: noSleep }).fetch(candidates[0]!, LIMITS);
-    expect(got).toEqual({ text: "# Re-tipping prongs\nCheck each prong under the loupe.\nPlatinum\n- Use a platinum welder\n14k | Yes\nPolishing", truncated: false, bytes: 106 });
+    expect(got).toEqual({
+      text: "# Re-tipping prongs\nCheck each prong under the loupe.\nPlatinum\n- Use a platinum welder\n14k | Yes\nPolishing\nStock",
+      truncated: false,
+      bytes: 112,
+      // A child page is handed back to be read as a page of its own, with its title and last edit time.
+      children: [{ ref: `notion:page:${SUB}`, title: "Polishing", version: "time:2026-11-03T08:30:00.000Z" }],
+    });
     expectReads(fetch.calls, NOTION_READS);
-    // The page and its toggle; a child page is a page of its own, never read as part of this one.
-    expect(fetch.calls.slice(listed).map((c) => c.method)).toEqual(["GET", "GET"]);
+    // The page and its toggle; a child page is never read as part of this one, and an inline database isn't read through the page.
+    expect(fetch.calls.slice(listed).map((c) => new URL(c.url).pathname)).toEqual([`/v1/blocks/${PAGE}/children`, `/v1/blocks/${TOGGLE}/children`]);
+  });
+
+  it("hands back each child page once, wherever it sits, and none in the trash, itself, or without a Notion id", async () => {
+    const other = "eeeeeeee-0000-4000-8000-000000000005";
+    const undated = "ffffffff-0000-4000-8000-000000000006";
+    const fetch = docMockFetch(
+      notionDocMock(
+        data({
+          blocks: {
+            [PAGE]: [
+              { id: TOGGLE, type: "toggle", toggle: { rich_text: [{ plain_text: "More" }] }, has_children: true },
+              { id: SUB.toUpperCase().replace(/-/g, ""), type: "child_page", child_page: { title: " Polishing " }, last_edited_time: "2026-11-03T08:30:00.000Z" },
+              { id: other, type: "child_page", child_page: { title: "Old notes" }, in_trash: true },
+              { id: PAGE, type: "child_page", child_page: { title: "Itself" } },
+              { id: "not-an-id", type: "child_page", child_page: { title: "Odd" } },
+              { id: undated, type: "child_page", child_page: { title: "Undated" }, last_edited_time: "yesterday" },
+              { id: INLINE, type: "child_database", child_database: { title: "Stock" } },
+            ],
+            [TOGGLE]: [{ id: SUB, type: "child_page", child_page: { title: "Polishing" }, last_edited_time: "2026-11-04T08:30:00.000Z" }],
+          },
+        }),
+      ),
+    );
+    const got = await notionContentFetcher({ token: TOKEN, fetch, sleep: noSleep }).fetch({ documentId: "d", source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: "v" }, LIMITS);
+    expect(got.children).toEqual([
+      { ref: `notion:page:${SUB}`, title: "Polishing", version: "time:2026-11-04T08:30:00.000Z" },
+      { ref: `notion:page:${undated}`, title: "Undated" },
+    ]);
+    expectReads(fetch.calls, NOTION_READS);
+  });
+
+  it("checks a child page's last edit time and title with one GET of its block, and knows when it is gone", async () => {
+    const trashed = "eeeeeeee-0000-4000-8000-000000000005";
+    const archived = "abababab-0000-4000-8000-000000000007";
+    const undated = "ffffffff-0000-4000-8000-000000000006";
+    const mock = data({
+      blocks: {
+        [PAGE]: [
+          { id: SUB, type: "child_page", child_page: { title: " Polishing " }, last_edited_time: "2026-11-03T08:30:00.000Z" },
+          { id: trashed, type: "child_page", child_page: { title: "Old" }, in_trash: true },
+          { id: archived, type: "child_page", child_page: { title: "Older" }, archived: true },
+          { id: INLINE, type: "child_database", child_database: { title: "Stock" } },
+          { id: undated, type: "child_page", child_page: {}, last_edited_time: "soon" },
+          { id: TOGGLE, type: "child_page" },
+        ],
+      },
+    });
+    const fetch = docMockFetch(notionDocMock(mock));
+    const fetcher = notionContentFetcher({ token: TOKEN, fetch, sleep: noSleep });
+    expect(await fetcher.check!(`notion:page:${SUB}`)).toEqual({ version: "time:2026-11-03T08:30:00.000Z", title: "Polishing" });
+    expect(await fetcher.check!(`notion:page:${trashed}`)).toBeNull();
+    expect(await fetcher.check!(`notion:page:${archived}`)).toBeNull();
+    // Not a page (any more), or not shared: Notion answers 404.
+    expect(await fetcher.check!(`notion:page:${INLINE}`)).toBeNull();
+    expect(await fetcher.check!("notion:page:99999999-0000-4000-8000-000000000009")).toBeNull();
+    expect(await fetcher.check!(`notion:page:${TOGGLE}`)).toEqual({ version: "time:2026-11-01T10:00:00.000Z", title: "" });
+    await expect(fetcher.check!(`notion:page:${undated}`)).rejects.toThrow("without a last edit time");
+    await expect(fetcher.check!("notion:database:x")).rejects.toThrow("isn't a Notion page");
+    expect(fetch.calls.every((c) => c.method === "GET" && /^\/v1\/blocks\/[0-9a-f-]+$/.test(new URL(c.url).pathname) && new URL(c.url).search === "")).toBe(true);
+    expect(fetch.calls).toHaveLength(7);
+    // Still rate-limited after the client's retries: the 429 goes to the sync, which waits.
+    mock.rateLimited = 4;
+    await expect(fetcher.check!(`notion:page:${SUB}`)).rejects.toMatchObject({ status: 429 });
+    // A token Notion turns down isn't a page that is gone.
+    const denied = notionContentFetcher({ token: ["ntn", "z".repeat(46)].join("_"), fetch, sleep: noSleep });
+    await expect(denied.check!(`notion:page:${SUB}`)).rejects.toMatchObject({ status: 401 });
+    expectReads(fetch.calls, NOTION_READS);
   });
 
   it("pages through a long page and waits out a 429", async () => {
@@ -423,6 +501,7 @@ describe("Notion content", () => {
     const client = notionClient({ token: TOKEN, fetch, sleep: noSleep });
     await expect(client.blockChildren(PAGE, "bad cursor!")).rejects.toThrow("isn't in the expected shape");
     await expect(client.blockChildren("../users")).rejects.toThrow("block id is not a Notion id");
+    await expect(client.block("../users")).rejects.toThrow("block id is not a Notion id");
     expect(fetch.calls).toHaveLength(0);
   });
 

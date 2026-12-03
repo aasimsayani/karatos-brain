@@ -1,6 +1,6 @@
 import { documentDetails, textVersion, type DocSearchHit, type IndexedDocument, type SearchableDocument } from "./doc-search.js";
 import type { StoredEvent } from "./retention.js";
-import { contentLines, FILE_CONTENT_EXTENSIONS, FILE_CONTENT_MAX_CHARS, isFileContentSource, type FileContentCandidate, type FileContentFormat } from "./file-content.js";
+import { contentLines, FILE_CONTENT_EXTENSIONS, FILE_CONTENT_MAX_CHARS, isFileContentSource, pageTitleFromText, type FileContentCandidate, type FileContentFormat, type FileContentSource } from "./file-content.js";
 
 /**
  * Searching the business's own files: what its read-only file connectors
@@ -21,8 +21,10 @@ import { contentLines, FILE_CONTENT_EXTENSIONS, FILE_CONTENT_MAX_CHARS, isFileCo
  * Where the owner turns content on (FILE_CONTENT_FETCH), the text inside
  * Dropbox and OneDrive text files and PDFs, and Notion pages' blocks, is
  * read by a separate, read-only fetch (see file-content.ts) and handed in
- * here as `contents`, keyed by document id. Google Drive and Airtable stay
- * metadata-only. See docs/file-search.md.
+ * here as `contents`, keyed by document id. The child pages that fetch
+ * finds inside Notion pages are handed in as `pages`, each a document of its
+ * own under its parent. Google Drive and Airtable stay metadata-only. See
+ * docs/file-search.md.
  */
 
 /** The connectors whose events are indexed. */
@@ -139,6 +141,29 @@ interface FileState {
   undownloadable?: boolean;
 }
 
+/**
+ * A page found inside another page (a Notion child page), as handed to
+ * fileDocuments: a document of its own, with its parent page as its folder.
+ * Given parents first.
+ */
+export interface FileChildPage {
+  documentId: string;
+  source: FileContentSource;
+  ref: string;
+  /** Its title, from its parent's block; "" when it has none. */
+  title: string;
+  /** The folders above it, outermost first: its parent's, then its parent's title. */
+  folders: string[];
+  /** The document id of the page it was found in. */
+  parent: string;
+  /** The document id of the page its connector found, at the top of its chain. */
+  root: string;
+  modifiedAt?: string;
+}
+
+/** A page's title as the folder name of the pages inside it: on one line, or "Untitled page". */
+export const pageFolderName = (title: string) => flat(title) || "Untitled page";
+
 /** A file's text, read, as handed to fileDocuments. */
 export interface FileText {
   text: string;
@@ -222,7 +247,12 @@ function cellText(value: unknown): string {
  * retention cleared is passed over: the file it was about keeps what the
  * index already holds for it (see keepIndexedFile).
  */
-export function fileDocuments(events: readonly StoredEvent[], exclusions: readonly FileExclusion[] = [], contents?: ReadonlyMap<string, FileText>): FileCorpus {
+export function fileDocuments(
+  events: readonly StoredEvent[],
+  exclusions: readonly FileExclusion[] = [],
+  contents?: ReadonlyMap<string, FileText>,
+  pages: readonly FileChildPage[] = [],
+): FileCorpus {
   const counts: FileCorpus["counts"] = { events: 0, cleared: 0, removed: 0, excluded: 0, skipped: 0 };
   const files = new Map<string, FileState>();
   const folders = new Map<string, FolderState>();
@@ -353,7 +383,16 @@ export function fileDocuments(events: readonly StoredEvent[], exclusions: readon
     }
     const format = contentFormat(file);
     if (format && isFileContentSource(file.source) && file.contentVersion) {
-      candidates.push({ documentId: id, source: file.source, ref: file.ref, format, version: file.contentVersion, ...(file.sizeBytes !== undefined ? { sizeBytes: file.sizeBytes } : {}) });
+      candidates.push({
+        documentId: id,
+        source: file.source,
+        ref: file.ref,
+        format,
+        version: file.contentVersion,
+        ...(file.sizeBytes !== undefined ? { sizeBytes: file.sizeBytes } : {}),
+        // A page's folders go to the pages found inside it.
+        ...(file.kind === "page" && folderNames.length ? { folders: [...folderNames] } : {}),
+      });
     }
     const content = format ? contents?.get(id) : undefined;
     // A Notion page has nothing to be found by but its text; a file whose name was withheld, nothing but its text or Sheets cells.
@@ -375,6 +414,21 @@ export function fileDocuments(events: readonly StoredEvent[], exclusions: readon
       continue;
     }
     documents.push(fileDocument(file, [], [], ranges));
+  }
+  // Child pages found inside pages: each a document of its own, with its parent page as its folder. A page the events speak of is never one.
+  for (const page of pages) {
+    if (page.documentId === page.root || files.has(key(page.source, page.ref))) continue;
+    seen.add(page.documentId);
+    if (isExcluded(exclusions, page.source, page.folders, [])) {
+      counts.excluded++;
+      continue;
+    }
+    const content = contents?.get(page.documentId);
+    const title = flat(page.title);
+    // Found by its title even before its text is read.
+    if (!title && !content?.text.trim()) continue;
+    const file: FileState = { source: page.source, ref: page.ref, removed: false, kind: "page", ...(title ? { name: title } : {}), ...(page.modifiedAt ? { modifiedAt: page.modifiedAt } : {}) };
+    documents.push(fileDocument(file, page.folders, [], undefined, content, { parentPage: page.parent, rootPage: page.root }));
   }
   documents.sort((a, b) => a.id.localeCompare(b.id));
   candidates.sort((a, b) => a.documentId.localeCompare(b.documentId));
@@ -411,12 +465,13 @@ function fileDocument(
   folderRefs: readonly string[],
   ranges: Map<string, { values: unknown[]; truncated: boolean }> | undefined,
   content?: FileText,
+  placement?: { parentPage: string; rootPage: string },
 ): SearchableDocument {
   const system = SYSTEM_NAMES[file.source];
   const kind = file.kind ?? "file";
   const body = content ? contentLines(content.text, content.format) : [];
-  // A Notion page's title is never read, so it goes by its first line of text.
-  const firstLine = kind === "page" ? body.find((l) => l !== "")?.replace(/^### /, "").slice(0, 80).trim() : undefined;
+  // A page its connector found in a database has no title read, so it goes by its first line of text. A child page has its title.
+  const firstLine = kind === "page" && content ? pageTitleFromText(content.text) : undefined;
   const title = file.name ? flat(file.name) : firstLine || `Untitled ${(KIND_LABELS[kind] ?? kind).toLowerCase()}`;
   const folder = folderNames.join(" / ");
   const describe = [
@@ -465,6 +520,7 @@ function fileDocument(
     ...(file.modifiedAt ? { modifiedAt: file.modifiedAt } : {}),
     ...(folder ? { folder } : {}),
     ...(folderRefs.length ? { folderRefs: folderRefs.join(" ") } : {}),
+    ...(placement ?? {}),
     ...(truncated ? { truncated: "true" } : {}),
   })!;
   const text = lines.join("\n");
@@ -474,11 +530,17 @@ function fileDocument(
 /**
  * Whether the index keeps a file the events no longer say anything readable
  * about: true unless an exclusion now covers it. A file the events do speak
- * of (kept, removed or excluded) is never kept this way.
+ * of (kept, removed or excluded) is never kept this way, nor is a child page
+ * whose top page they speak of: that sync decided whether it stays. Given
+ * the connectors whose content is on, a page of any other isn't kept either.
  */
-export function keepIndexedFile(document: IndexedDocument, corpus: Pick<FileCorpus, "seen">, exclusions: readonly FileExclusion[]): boolean {
+export function keepIndexedFile(document: IndexedDocument, corpus: Pick<FileCorpus, "seen">, exclusions: readonly FileExclusion[], contentOn?: ReadonlySet<string>): boolean {
   if (corpus.seen.has(document.id)) return false;
   const details = document.details ?? {};
+  // A page is indexed only for its text (or, a child page, its title read with it): none once its connector's content is off.
+  if (contentOn && details.kind === "page" && !contentOn.has(document.source)) return false;
+  // A child page goes with the page at the top of its chain: kept only while the events say nothing about that page.
+  if (details.rootPage && corpus.seen.has(details.rootPage)) return false;
   const names = details.folder ? details.folder.split(" / ") : [];
   const refs = details.folderRefs ? details.folderRefs.split(" ") : [];
   return !isExcluded(exclusions, document.source, names, refs);

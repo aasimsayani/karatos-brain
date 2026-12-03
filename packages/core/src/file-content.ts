@@ -18,7 +18,9 @@ import { sha256Hex } from "./vendor-docs.js";
  *   app already holds on its one site.
  * - Notion (`notion`): the text blocks of the pages in the shared
  *   databases, with `GET /blocks/{id}/children` and the Read content
- *   capability the connection already has.
+ *   capability the connection already has. A child page (a `child_page`
+ *   block) is a document of its own, with its title from that block and
+ *   its parent page as its folder, checked with `GET /blocks/{id}`.
  *
  * Google Drive and Airtable stay metadata-only; see FILE_CONTENT_METADATA_ONLY.
  */
@@ -54,6 +56,10 @@ export const FILE_CONTENT_SYNC_MAX_FILES = 200;
 export const FILE_CONTENT_SYNC_MAX_BYTES = 100 * 1024 * 1024;
 /** Times one version of a file is tried before it is left until it changes. */
 export const FILE_CONTENT_MAX_ATTEMPTS = 3;
+/** How many levels of child pages are read below a page its connector found: 3 is a child's child's child. */
+export const FILE_CONTENT_MAX_PAGE_DEPTH = 3;
+/** The most child pages whose version is checked in one sync; the rest keep their text until a later sync. */
+export const FILE_CONTENT_SYNC_MAX_CHECKS = 200;
 
 /** The limits a sync reads content under. Tests lower them. */
 export interface FileContentLimits {
@@ -62,6 +68,10 @@ export interface FileContentLimits {
   maxFilesPerSync: number;
   maxBytesPerSync: number;
   maxAttempts: number;
+  /** Levels of child pages read below a page its connector found. */
+  maxPageDepth: number;
+  /** Child pages whose version is checked in one sync. */
+  maxChecksPerSync: number;
 }
 
 export const FILE_CONTENT_LIMITS: FileContentLimits = {
@@ -70,6 +80,8 @@ export const FILE_CONTENT_LIMITS: FileContentLimits = {
   maxFilesPerSync: FILE_CONTENT_SYNC_MAX_FILES,
   maxBytesPerSync: FILE_CONTENT_SYNC_MAX_BYTES,
   maxAttempts: FILE_CONTENT_MAX_ATTEMPTS,
+  maxPageDepth: FILE_CONTENT_MAX_PAGE_DEPTH,
+  maxChecksPerSync: FILE_CONTENT_SYNC_MAX_CHECKS,
 };
 
 export const isFileContentSource = (value: unknown): value is FileContentSource => typeof value === "string" && (FILE_CONTENT_SOURCES as readonly string[]).includes(value);
@@ -107,6 +119,8 @@ export interface FileContentCandidate {
   version: string;
   /** Its size as its connector reported it, when it did. */
   sizeBytes?: number;
+  /** The folders above it, outermost first, as the files index names them: where a child page found inside it goes. */
+  folders?: string[];
 }
 
 /** A file's text as read, or why it couldn't be. */
@@ -124,6 +138,14 @@ export interface StoredFileContent {
   /** Bytes downloaded for it. */
   bytes: number;
   fetchedAt: string;
+  /** For a child page: the document id of the page it was found in. Deleting or excluding that page drops this one. */
+  parent?: string;
+  /** For a child page: its title, from the `child_page` block it was found by. */
+  title?: string;
+  /** For a child page: when its version was last checked. The least recently checked are checked first. */
+  checkedAt?: string;
+  /** For a page: the pages its last read found inside it, so they are found again while it doesn't change. */
+  children?: FileContentChild[];
 }
 
 /** Where file text is kept between syncs, per organization: Postgres in an instance, memory in tests. */
@@ -133,7 +155,7 @@ export interface FileContentStore {
   remove(organizationId: string, documentIds: readonly string[]): Promise<void>;
 }
 
-const copy = (c: StoredFileContent): StoredFileContent => ({ ...c });
+const copy = (c: StoredFileContent): StoredFileContent => ({ ...c, ...(c.children ? { children: c.children.map((child) => ({ ...child })) } : {}) });
 
 export class InMemoryFileContentStore implements FileContentStore {
   private readonly orgs = new Map<string, Map<string, StoredFileContent>>();
@@ -154,18 +176,50 @@ export class InMemoryFileContentStore implements FileContentStore {
   }
 }
 
+/** A page found inside another (a Notion `child_page` block): a document of its own. */
+export interface FileContentChild {
+  /** The connector's reference, such as notion:page:…. */
+  ref: string;
+  /** Its title, as the parent's block holds it; "" when it has none. */
+  title: string;
+  /** What says its content changed (its last edit time), when the block said. */
+  version?: string;
+}
+
 /** A file's text, read: what a fetcher gives back. */
 export interface FetchedFileContent {
   text: string;
   truncated: boolean;
   /** Bytes downloaded for it. */
   bytes: number;
+  /** Pages found inside it, each a document of its own, in the order found. */
+  children?: FileContentChild[];
 }
+
+/** A child page's version and title now, or null when it is gone (deleted, in the trash, or no longer shared). */
+export type FileContentCheck = { version: string; title: string } | null;
 
 /** Reads one connector's files' text. Only ever reads. */
 export interface FileContentFetcher {
   readonly source: FileContentSource;
   fetch(candidate: FileContentCandidate, limits: Pick<FileContentLimits, "maxFileBytes" | "maxChars">): Promise<FetchedFileContent>;
+  /** A child page's version now, without reading its text: so an unchanged child isn't read again. */
+  check?(ref: string): Promise<FileContentCheck>;
+}
+
+/**
+ * A Notion page's title from its text: its first line, without heading
+ * marks, at most 80 characters, or "" when it has no text. The pages a
+ * connector finds in a database have no title read, so they go by this.
+ */
+export function pageTitleFromText(text: string): string {
+  return (
+    contentLines(text, "notion_blocks")
+      .find((l) => l !== "")
+      ?.replace(/^### /, "")
+      .slice(0, 80)
+      .trim() ?? ""
+  );
 }
 
 /** A file over the per-file limit: left at its name until it changes. */

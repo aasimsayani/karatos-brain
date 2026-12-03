@@ -42,7 +42,7 @@ const FILE_SEARCH_STATUS: FileSearchStatus = {
     startedAt: "2026-11-12T13:00:03.000Z",
     finishedAt: "2026-11-12T13:00:04.000Z",
     counts: { events: 12, cleared: 0, files: 4, bySystem: { dropbox: 3, notion: 1 }, saved: 4, unchanged: 0, dropped: 0, held: 0, removed: 1, excluded: 2, skipped: 3, passages: 4, embedded: 4, reused: 0,
-      content: { files: 2, fetched: 1, unchanged: 1, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 120 } },
+      content: { files: 2, fetched: 1, unchanged: 1, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 120, pages: 0, checked: 0, passedOver: 0 } },
     error: null,
   },
 };
