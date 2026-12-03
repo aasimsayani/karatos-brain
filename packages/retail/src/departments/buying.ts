@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Signal } from "@karatos/core";
+import type { Reasoner, Signal } from "@karatos/core";
 import type { DepartmentModule } from "../department.js";
 import { ASSUMPTIONS, calendarDaysSince, daysBetween, dollars, estimate, extractor, latestBySubject, pct, recommend, signalFrom, value } from "../department.js";
 
@@ -58,7 +58,10 @@ const WatchOfferSeen = z
 type Memo = z.infer<typeof MemoReceived>;
 type PurchaseOrder = z.infer<typeof PurchaseOrderCreated>;
 type WatchOffer = z.infer<typeof WatchOfferSeen>;
-const MEMO_WARNING_DAYS = 14;
+/** Days before a memo is due back that buying raises it: MEMO_WARNING_DAYS's default. */
+export const MEMO_WARNING_DAYS = 14;
+/** The memo-due rule's name, by which an instance's own MEMO_WARNING_DAYS puts its rule in place of the default. */
+export const MEMO_DUE_RULE = "buying.memo-due";
 /** How far back the trade's offers count, and how many dealers looking for one reference make it worth acting on. */
 const WATCH_MARKET_DAYS = 14;
 const WATCH_WANTED_DEALERS = 3;
@@ -74,6 +77,47 @@ function lowestAsks(offers: WatchOffer[]): string | null {
   if (!best) return null;
   const [currency, prices] = best;
   return `${money(Math.min(...prices), currency)} (lowest of ${prices.length} ${prices.length === 1 ? "ask" : "asks"})`;
+}
+
+/**
+ * Buying's memo-due rule: an open memo due back within `warningDays` days, or already past due, with
+ * whether to pay or return it. MEMO_WARNING_DAYS sets the days.
+ */
+export function memoDueReasoner(warningDays: number = MEMO_WARNING_DAYS): Reasoner {
+  if (!(warningDays >= 1)) throw new RangeError("the memo warning must be at least 1 day");
+  return {
+    name: MEMO_DUE_RULE,
+    reason: ({ organizationId, signals, now }) => {
+      const settled = latestBySubject(signals, ["memo.settled"]);
+      const sold = new Set(signals.filter((s) => s.kind === "sale.line").map((s) => value<{ sku: string }>(s).sku));
+      return [...latestBySubject(signals, ["memo.open"]).entries()].flatMap(([key, s]) => {
+        if (settled.has(key)) return [];
+        const m = value<Memo>(s);
+        const daysLeft = -calendarDaysSince(m.dueBack, now);
+        if (daysLeft > warningDays) return [];
+        const when = daysLeft < 0 ? `was due back ${-daysLeft} days ago` : `is due back in ${daysLeft} days`;
+        const action = sold.has(m.sku)
+          ? `It has sold, so settle the memo and pay ${dollars(m.costCents)}.`
+          : `It hasn't sold. Return it, or buy it for ${dollars(m.costCents)} if you want to keep it.`;
+        return [
+          recommend({
+            department: "buying",
+            key: `memo_${m.memoId}`,
+            organizationId,
+            summary: `Memo ${m.memoId} (${m.sku}) from ${m.vendorId} ${when}. ${action}`,
+            confidence: 0.9,
+            expectedImpact: "Keeps vendor terms and avoids paying for goods by default",
+            // A piece that sold is owed either way; one that hasn't would be bought by default.
+            impact: sold.has(m.sku)
+              ? undefined
+              : estimate("protects", `The ${dollars(m.costCents)} cost of a piece that hasn't sold, owed if the memo runs past its due date.`, () => m.costCents),
+            basedOn: [s],
+            now,
+          }),
+        ];
+      });
+    },
+  };
 }
 
 /** Buying, vendors and memo (consignment) goods. */
@@ -123,39 +167,7 @@ export const buying: DepartmentModule = {
     }),
   ],
   reasoners: [
-    {
-      name: "buying.memo-due",
-      reason: ({ organizationId, signals, now }) => {
-        const settled = latestBySubject(signals, ["memo.settled"]);
-        const sold = new Set(signals.filter((s) => s.kind === "sale.line").map((s) => value<{ sku: string }>(s).sku));
-        return [...latestBySubject(signals, ["memo.open"]).entries()].flatMap(([key, s]) => {
-          if (settled.has(key)) return [];
-          const m = value<Memo>(s);
-          const daysLeft = -calendarDaysSince(m.dueBack, now);
-          if (daysLeft > MEMO_WARNING_DAYS) return [];
-          const when = daysLeft < 0 ? `was due back ${-daysLeft} days ago` : `is due back in ${daysLeft} days`;
-          const action = sold.has(m.sku)
-            ? `It has sold, so settle the memo and pay ${dollars(m.costCents)}.`
-            : `It hasn't sold. Return it, or buy it for ${dollars(m.costCents)} if you want to keep it.`;
-          return [
-            recommend({
-              department: "buying",
-              key: `memo_${m.memoId}`,
-              organizationId,
-              summary: `Memo ${m.memoId} (${m.sku}) from ${m.vendorId} ${when}. ${action}`,
-              confidence: 0.9,
-              expectedImpact: "Keeps vendor terms and avoids paying for goods by default",
-              // A piece that sold is owed either way; one that hasn't would be bought by default.
-              impact: sold.has(m.sku)
-                ? undefined
-                : estimate("protects", `The ${dollars(m.costCents)} cost of a piece that hasn't sold, owed if the memo runs past its due date.`, () => m.costCents),
-              basedOn: [s],
-              now,
-            }),
-          ];
-        });
-      },
-    },
+    memoDueReasoner(),
     {
       name: "buying.late-purchase-orders",
       reason: ({ organizationId, signals, now }) => {

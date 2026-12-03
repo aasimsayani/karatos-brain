@@ -1,6 +1,6 @@
 import { BrainPipeline, type DocumentationSource, type MemoryStore, type ModelReasoner } from "@karatos/core";
 import { MANUFACTURING_DEPARTMENTS, manufacturingDepartments, type BenchSettings, type ProductionSettings } from "@karatos/manufacturing";
-import { combineDepartments, RETAIL_DEPARTMENTS, selectDepartments, type DepartmentModule, type RetailSettings, type StoreHours } from "@karatos/retail";
+import { combineDepartments, RETAIL_DEPARTMENTS, selectDepartments, type DepartmentModule, type RetailDayLimits, type StoreHours } from "@karatos/retail";
 
 /** Every department an instance can run: retail's, then manufacturing's. */
 export const INSTANCE_DEPARTMENTS: DepartmentModule[] = [...RETAIL_DEPARTMENTS, ...MANUFACTURING_DEPARTMENTS];
@@ -11,10 +11,11 @@ export interface InstanceDepartmentSettings {
   /** AWAITING_REPLY_HOURS. Absent: 4. */
   awaitingReplyHours?: number;
   /**
-   * INVENTORY_AGED_DAYS, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS and CUSTOM_ORDER_STALLED_DAYS.
-   * Absent, or any of them absent: 270, 30, 180 and 14 days.
+   * INVENTORY_AGED_DAYS, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS, CUSTOM_ORDER_STALLED_DAYS, MISSED_CALL_DAYS,
+   * VIP_LAPSED_DAYS, OCCASION_LEAD_DAYS, MEMO_WARNING_DAYS, INVOICE_OVERDUE_DAYS and CASH_DEPOSIT_LAG_DAYS.
+   * Absent, or any of them absent: 270, 30, 180, 14, 7, 365, 21, 14, 30 and 3 days.
    */
-  retailLimits?: Pick<RetailSettings, "inventoryAgedDays" | "repairPickupReminderDays" | "repairUnclaimedDays" | "customOrderStalledDays">;
+  retailLimits?: RetailDayLimits;
   /** FEEDBACK_COOLDOWN_DAYS: days a dismissed recommendation's rule and subject is held back. Absent: 14. 0 turns the cooldown off. */
   feedbackCooldownDays?: number;
   /** BENCH_STAGE_LIMIT_DAYS and BENCH_METAL_LOSS_PERCENT. Absent: the bench rules' defaults. */

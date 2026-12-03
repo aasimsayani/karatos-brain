@@ -8,6 +8,8 @@ import {
   brainRoutes,
   createBrainApp,
   inMemoryDiagnostics,
+  instanceLimits,
+  loadInstanceConfig,
   StaticDocumentationSource,
   SUPPORT_KEY_REFUSAL,
   type BrainAppOptions,
@@ -27,6 +29,18 @@ const SUPPORT_KEY = newKey("s");
 const SUPPORT_ROUTES = ["GET /v1/integrations", "GET /v1/support/status"];
 
 const NOW = new Date("2026-11-12T15:30:00Z");
+/** The store tuned two limits, and gave one jeweler (named like the seeded customer) a rate of their own. */
+const LIMITS = instanceLimits(
+  loadInstanceConfig({
+    INSTANCE_NAME: "Example Jewelers",
+    ORGANIZATION_ID: ORG,
+    INSTANCE_API_KEY: "b".repeat(64),
+    SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres",
+    VIP_LAPSED_DAYS: "200",
+    CASH_DEPOSIT_LAG_DAYS: "5",
+    BENCH_LABOR_RATE: "50, Zephyrine=81",
+  }),
+);
 const DOC_SEARCH_STATUS: DocSearchStatus = {
   embedder: "local-hash-v1",
   syncing: false,
@@ -74,6 +88,7 @@ function appOptions(memory: InMemoryStore, overrides: Partial<BrainAppOptions> =
     startedAt: STARTED,
     retentionDays: 30,
     settings: { storeHours: storeHours("America/Chicago", "mon-fri 10:00-18:00; sat 10:00-17:00; sun closed", "2026-12-25"), awaitingReplyHours: 6 },
+    limits: LIMITS,
     departments: ["sales", "inventory"],
     enabledIntegrations: ["stripe", "shopify"],
     skipped: [{ id: "shopify", reason: "missing SHOPIFY_SHOP_DOMAIN, SHOPIFY_ADMIN_ACCESS_TOKEN" }],
@@ -155,8 +170,8 @@ describe("support access: which routes the support key reaches", () => {
     expect(await res.json()).toEqual({ error: SUPPORT_KEY_REFUSAL });
     expect(read).toEqual([]);
     expect((await call("/v1/thresholds/suggestions", { auth: INSTANCE_KEY })).status).toBe(200);
-    // One read each for replies, bench work and stock.
-    expect(read).toEqual([ORG, ORG, ORG]);
+    // One read each for replies, bench work, stock, customers and finance.
+    expect(read).toEqual([ORG, ORG, ORG, ORG, ORG]);
   });
 
   it("turns the support key down on a search of the business's files, before searching", async () => {
@@ -382,6 +397,27 @@ describe("GET /v1/support/status", () => {
         },
         awaitingReplyHours: 6,
       },
+      limits: {
+        AWAITING_REPLY_HOURS: { value: 4, default: 4, isDefault: true },
+        BENCH_STAGE_LIMIT_DAYS: {
+          value: { design: 7, casting: 4, setting: 4, finishing: 3, qc: 2, on_hold: 14 },
+          default: { design: 7, casting: 4, setting: 4, finishing: 3, qc: 2, on_hold: 14 },
+          isDefault: true,
+        },
+        BENCH_METAL_LOSS_PERCENT: { value: 3, default: 3, isDefault: true },
+        BENCH_LABOR_RATE: { value: 50, default: 45, isDefault: false, jewelers: 1 },
+        BENCH_DAILY_HOURS: { value: 6, default: 6, isDefault: true, jewelers: 0 },
+        INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
+        REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
+        REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },
+        CUSTOM_ORDER_STALLED_DAYS: { value: 14, default: 14, isDefault: true },
+        MISSED_CALL_DAYS: { value: 7, default: 7, isDefault: true },
+        VIP_LAPSED_DAYS: { value: 200, default: 365, isDefault: false },
+        OCCASION_LEAD_DAYS: { value: 21, default: 21, isDefault: true },
+        MEMO_WARNING_DAYS: { value: 14, default: 14, isDefault: true },
+        INVOICE_OVERDUE_DAYS: { value: 30, default: 30, isDefault: true },
+        CASH_DEPOSIT_LAG_DAYS: { value: 5, default: 3, isDefault: false },
+      },
       departments: ["sales", "inventory"],
       integrations: [
         {
@@ -447,6 +483,28 @@ describe("GET /v1/support/status", () => {
         for (const marker of MARKERS) expect(text, `${marker} with ${query || "no query"}`).not.toContain(marker);
       }
     }
+  });
+
+  it("lists limits as setting names, numbers and stage names only, whatever it is handed", async () => {
+    const handed = {
+      VIP_LAPSED_DAYS: { value: 200, default: 365, isDefault: false },
+      "zephyrine@example.test": { value: 1, default: 1, isDefault: true },
+      BENCH_STAGE_LIMIT_DAYS: { value: { casting: 5, "Halo ring": 9, qc: "two" as unknown as number }, default: { casting: 4 }, isDefault: "no" as unknown as boolean },
+      BENCH_LABOR_RATE: { value: 50, default: 45, isDefault: false, jewelers: "Quillfeather" as unknown as number },
+    };
+    const { call } = await start({ support: { ...appOptions(new InMemoryStore()).support!, limits: handed } });
+    const body = (await (await call("/v1/support/status", { auth: SUPPORT_KEY })).json()) as { limits: unknown };
+    expect(body.limits).toEqual({
+      VIP_LAPSED_DAYS: { value: 200, default: 365, isDefault: false },
+      BENCH_STAGE_LIMIT_DAYS: { value: { casting: 5 }, default: { casting: 4 }, isDefault: false },
+      BENCH_LABOR_RATE: { value: 50, default: 45, isDefault: false },
+    });
+  });
+
+  it("reports limits as null when the instance wasn't given them", async () => {
+    const { limits: _, ...rest } = appOptions(new InMemoryStore()).support!;
+    const { call } = await start({ support: rest });
+    expect(((await (await call("/v1/support/status", { auth: SUPPORT_KEY })).json()) as { limits: unknown }).limits).toBeNull();
   });
 
   it("counts events for the days asked, from 1 to 90", async () => {

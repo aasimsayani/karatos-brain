@@ -226,3 +226,69 @@ describe("main: the retail rules' day limits", () => {
     expect(current).toMatchObject({ INVENTORY_AGED_DAYS: 90, REPAIR_PICKUP_REMINDER_DAYS: 5, CUSTOM_ORDER_STALLED_DAYS: 7 });
   });
 });
+
+// Clienteling's, buying's and finance's day limits, read by the same running instance, and every tunable rule setting
+// on the support status. Kept apart like the block above: these settings are set while the file is collected, and this
+// test runs after both above, on the port and keys they set.
+describe("main: clienteling, buying and finance day limits", () => {
+  Object.assign(process.env, { MISSED_CALL_DAYS: "14", VIP_LAPSED_DAYS: "200", OCCASION_LEAD_DAYS: "30", MEMO_WARNING_DAYS: "21", INVOICE_OVERDUE_DAYS: "45", CASH_DEPOSIT_LAG_DAYS: "5" });
+
+  it("runs the missed-calls rule with its window, lists every limit for support, and threshold suggestions report them", async () => {
+    await import("../src/main.js");
+    const base = `http://127.0.0.1:${process.env.PORT}`;
+    const instance = { authorization: `Bearer ${process.env.INSTANCE_API_KEY}`, "content-type": "application/json" };
+    // Missed 10 days ago and never returned: inside MISSED_CALL_DAYS=14, where the default 7 would have dropped it.
+    const occurredAt = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const res = await fetch(`${base}/v1/events`, {
+      method: "POST",
+      headers: instance,
+      body: JSON.stringify({
+        id: "evt_more_limits_1",
+        source: "twilio",
+        type: "communication.call_logged",
+        occurredAt,
+        receivedAt: occurredAt,
+        idempotencyKey: "twilio:more-limits:1",
+        payload: { callId: "CA-more-limits", contactRef: "twilio:contact:more-limits", direction: "inbound", status: "no-answer", missed: true },
+      }),
+    });
+    expect(res.status).toBe(202);
+    const run = (await (await fetch(`${base}/v1/reason`, { method: "POST", headers: instance })).json()) as { recommendations: { id: string; summary: string }[] };
+    expect(run.recommendations.filter((r) => r.id.startsWith("rec_clienteling_missed_calls")).map((r) => r.summary)).toEqual([
+      expect.stringMatching(/^1 caller rang the store once in the last 14 days without getting through.*The oldest missed call was 10 days ago\./),
+    ]);
+
+    // The support key sees each tunable rule setting's value and whether it is the default: settings, nothing more.
+    const status = (await (await fetch(`${base}/v1/support/status`, { headers: { authorization: `Bearer ${process.env.SUPPORT_API_KEY}` } })).json()) as SupportStatus;
+    expect(Object.keys(status).sort()).toEqual(
+      ["deadLetters", "departments", "docSearch", "events", "fileSearch", "instance", "integrations", "limits", "migrations", "reasoning", "retention", "settings"].sort(),
+    );
+    const tuned = (value: number, fallback: number) => ({ value, default: fallback, isDefault: value === fallback });
+    expect(status.limits).toEqual({
+      AWAITING_REPLY_HOURS: tuned(3, 4),
+      BENCH_STAGE_LIMIT_DAYS: {
+        value: { design: 7, casting: 1, setting: 4, finishing: 3, qc: 2, on_hold: 14 },
+        default: { design: 7, casting: 4, setting: 4, finishing: 3, qc: 2, on_hold: 14 },
+        isDefault: false,
+      },
+      BENCH_METAL_LOSS_PERCENT: tuned(5, 3),
+      BENCH_LABOR_RATE: { ...tuned(45, 45), jewelers: 0 },
+      BENCH_DAILY_HOURS: { ...tuned(6, 6), jewelers: 0 },
+      INVENTORY_AGED_DAYS: tuned(90, 270),
+      REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
+      REPAIR_UNCLAIMED_DAYS: tuned(60, 180),
+      CUSTOM_ORDER_STALLED_DAYS: tuned(7, 14),
+      MISSED_CALL_DAYS: tuned(14, 7),
+      VIP_LAPSED_DAYS: tuned(200, 365),
+      OCCASION_LEAD_DAYS: tuned(30, 21),
+      MEMO_WARNING_DAYS: tuned(21, 14),
+      INVOICE_OVERDUE_DAYS: tuned(45, 30),
+      CASH_DEPOSIT_LAG_DAYS: tuned(5, 3),
+    });
+
+    const suggestions = await fetch(`${base}/v1/thresholds/suggestions?days=30`, { headers: instance });
+    const { thresholds } = (await suggestions.json()) as { thresholds: { suggestions: { setting: string; current: number }[] } };
+    const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.setting, s.current]));
+    expect(current).toMatchObject({ VIP_LAPSED_DAYS: 200, INVOICE_OVERDUE_DAYS: 45, CASH_DEPOSIT_LAG_DAYS: 5 });
+  });
+});

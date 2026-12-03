@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { STORE_HOURS } from "@karatos/retail";
-import { instanceBenchSettings, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "../src/index.js";
+import { instanceBenchSettings, instanceLimits, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "../src/index.js";
 
 const valid = {
   INSTANCE_NAME: "Fuse Jewelry",
@@ -223,13 +223,13 @@ describe("retail day limits", () => {
 
   it("keeps the rules' defaults when unset or empty", () => {
     for (const env of [base, { ...base, ...Object.fromEntries(LIMITS.map((name) => [name, ""])) }]) {
-      expect(instanceRetailLimits(loadInstanceConfig(env))).toEqual({ inventoryAgedDays: 270, repairPickupReminderDays: 30, repairUnclaimedDays: 180, customOrderStalledDays: 14 });
+      expect(instanceRetailLimits(loadInstanceConfig(env))).toMatchObject({ inventoryAgedDays: 270, repairPickupReminderDays: 30, repairUnclaimedDays: 180, customOrderStalledDays: 14 });
     }
   });
 
   it("reads the store's own limits, to the ends of their ranges", () => {
     const config = loadInstanceConfig({ ...base, INVENTORY_AGED_DAYS: "180", REPAIR_PICKUP_REMINDER_DAYS: "14", REPAIR_UNCLAIMED_DAYS: "365", CUSTOM_ORDER_STALLED_DAYS: "10" });
-    expect(instanceRetailLimits(config)).toEqual({ inventoryAgedDays: 180, repairPickupReminderDays: 14, repairUnclaimedDays: 365, customOrderStalledDays: 10 });
+    expect(instanceRetailLimits(config)).toMatchObject({ inventoryAgedDays: 180, repairPickupReminderDays: 14, repairUnclaimedDays: 365, customOrderStalledDays: 10 });
     expect(loadInstanceConfig({ ...base, INVENTORY_AGED_DAYS: "1", CUSTOM_ORDER_STALLED_DAYS: "1", REPAIR_PICKUP_REMINDER_DAYS: "1", REPAIR_UNCLAIMED_DAYS: "2" })).toMatchObject({
       INVENTORY_AGED_DAYS: 1,
       CUSTOM_ORDER_STALLED_DAYS: 1,
@@ -267,6 +267,115 @@ describe("retail day limits", () => {
       );
     }
     expect(loadInstanceConfig({ ...base, REPAIR_PICKUP_REMINDER_DAYS: "30", REPAIR_UNCLAIMED_DAYS: "31" }).REPAIR_UNCLAIMED_DAYS).toBe(31);
+  });
+});
+
+describe("clienteling, buying and finance day limits", () => {
+  const base = { INSTANCE_NAME: "Example Jewelers", ORGANIZATION_ID: "example-jewelers", INSTANCE_API_KEY: "b".repeat(64), SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres" };
+  const RANGES: Record<string, [number, number, number, keyof ReturnType<typeof instanceRetailLimits>]> = {
+    MISSED_CALL_DAYS: [7, 1, 60, "missedCallDays"],
+    VIP_LAPSED_DAYS: [365, 30, 1825, "vipLapsedDays"],
+    OCCASION_LEAD_DAYS: [21, 1, 90, "occasionLeadDays"],
+    MEMO_WARNING_DAYS: [14, 1, 90, "memoWarningDays"],
+    INVOICE_OVERDUE_DAYS: [30, 1, 365, "invoiceOverdueDays"],
+    CASH_DEPOSIT_LAG_DAYS: [3, 1, 14, "cashDepositLagDays"],
+  };
+
+  it("keeps the old values when unset or empty, and passes every limit through", () => {
+    for (const env of [base, { ...base, ...Object.fromEntries(Object.keys(RANGES).map((name) => [name, ""])) }]) {
+      expect(instanceRetailLimits(loadInstanceConfig(env))).toEqual({
+        inventoryAgedDays: 270,
+        repairPickupReminderDays: 30,
+        repairUnclaimedDays: 180,
+        customOrderStalledDays: 14,
+        missedCallDays: 7,
+        vipLapsedDays: 365,
+        occasionLeadDays: 21,
+        memoWarningDays: 14,
+        invoiceOverdueDays: 30,
+        cashDepositLagDays: 3,
+      });
+    }
+  });
+
+  it("reads each limit to the ends of its range, and turns down one just past them, naming the setting", () => {
+    for (const [name, [, min, max, key]] of Object.entries(RANGES)) {
+      expect(instanceRetailLimits(loadInstanceConfig({ ...base, [name]: String(min) }))[key], `${name}=${min}`).toBe(min);
+      expect(instanceRetailLimits(loadInstanceConfig({ ...base, [name]: String(max) }))[key], `${name}=${max}`).toBe(max);
+      for (const v of [String(min - 1), String(max + 1), `${min}.5`, "soon"]) {
+        expect(() => loadInstanceConfig({ ...base, [name]: v }), `${name}=${v}`).toThrow(new RegExp(`Invalid instance configuration: ${name}:`));
+      }
+    }
+  });
+
+  it("each setting moves only its own limit", () => {
+    const defaults = instanceRetailLimits(loadInstanceConfig(base));
+    for (const [name, [, min, , key]] of Object.entries(RANGES)) {
+      const value = min + 1;
+      expect(instanceRetailLimits(loadInstanceConfig({ ...base, [name]: String(value) })), name).toEqual({ ...defaults, [key]: value });
+    }
+  });
+});
+
+describe("tunable limits for support", () => {
+  const base = { INSTANCE_NAME: "Example Jewelers", ORGANIZATION_ID: "example-jewelers", INSTANCE_API_KEY: "b".repeat(64), SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres" };
+
+  it("lists every tunable rule setting at its default when nothing is set", () => {
+    const limits = instanceLimits(loadInstanceConfig(base));
+    expect(Object.keys(limits)).toEqual([
+      "AWAITING_REPLY_HOURS",
+      "BENCH_STAGE_LIMIT_DAYS",
+      "BENCH_METAL_LOSS_PERCENT",
+      "BENCH_LABOR_RATE",
+      "BENCH_DAILY_HOURS",
+      "INVENTORY_AGED_DAYS",
+      "REPAIR_PICKUP_REMINDER_DAYS",
+      "REPAIR_UNCLAIMED_DAYS",
+      "CUSTOM_ORDER_STALLED_DAYS",
+      "MISSED_CALL_DAYS",
+      "VIP_LAPSED_DAYS",
+      "OCCASION_LEAD_DAYS",
+      "MEMO_WARNING_DAYS",
+      "INVOICE_OVERDUE_DAYS",
+      "CASH_DEPOSIT_LAG_DAYS",
+    ]);
+    for (const [name, l] of Object.entries(limits)) expect(l.isDefault, name).toBe(true);
+    expect(limits.AWAITING_REPLY_HOURS).toEqual({ value: 4, default: 4, isDefault: true });
+    expect(limits.VIP_LAPSED_DAYS).toEqual({ value: 365, default: 365, isDefault: true });
+    expect(limits.CASH_DEPOSIT_LAG_DAYS).toEqual({ value: 3, default: 3, isDefault: true });
+    expect(limits.BENCH_METAL_LOSS_PERCENT).toEqual({ value: 3, default: 3, isDefault: true });
+    expect(limits.BENCH_STAGE_LIMIT_DAYS).toEqual({
+      value: { design: 7, casting: 4, setting: 4, finishing: 3, qc: 2, on_hold: 14 },
+      default: { design: 7, casting: 4, setting: 4, finishing: 3, qc: 2, on_hold: 14 },
+      isDefault: true,
+    });
+    expect(limits.BENCH_LABOR_RATE).toEqual({ value: 45, default: 45, isDefault: true, jewelers: 0 });
+    expect(limits.BENCH_DAILY_HOURS).toEqual({ value: 6, default: 6, isDefault: true, jewelers: 0 });
+  });
+
+  it("shows what a store tuned, and only that, as not the default", () => {
+    const limits = instanceLimits(
+      loadInstanceConfig({ ...base, VIP_LAPSED_DAYS: "200", INVOICE_OVERDUE_DAYS: "45", AWAITING_REPLY_HOURS: "6", BENCH_STAGE_LIMIT_DAYS: "casting=5", BENCH_METAL_LOSS_PERCENT: "2.5" }),
+    );
+    const tuned = Object.entries(limits).filter(([, l]) => !l.isDefault).map(([name]) => name);
+    expect(tuned).toEqual(["AWAITING_REPLY_HOURS", "BENCH_STAGE_LIMIT_DAYS", "BENCH_METAL_LOSS_PERCENT", "VIP_LAPSED_DAYS", "INVOICE_OVERDUE_DAYS"]);
+    expect(limits.VIP_LAPSED_DAYS).toEqual({ value: 200, default: 365, isDefault: false });
+    expect(limits.BENCH_STAGE_LIMIT_DAYS.value).toMatchObject({ casting: 5, setting: 4 });
+    expect(limits.BENCH_METAL_LOSS_PERCENT).toEqual({ value: 2.5, default: 3, isDefault: false });
+  });
+
+  it("counts a setting written at its default value as the default", () => {
+    const limits = instanceLimits(loadInstanceConfig({ ...base, MEMO_WARNING_DAYS: "14", BENCH_STAGE_LIMIT_DAYS: "casting=4" }));
+    expect(limits.MEMO_WARNING_DAYS.isDefault).toBe(true);
+    expect(limits.BENCH_STAGE_LIMIT_DAYS.isDefault).toBe(true);
+  });
+
+  it("gives labor rates and daily hours as everyone's figure and a count of jewelers, never their names or own figures", () => {
+    const limits = instanceLimits(loadInstanceConfig({ ...base, BENCH_LABOR_RATE: "50, Ana=55, Ben=60", BENCH_DAILY_HOURS: "Ana=4" }));
+    expect(limits.BENCH_LABOR_RATE).toEqual({ value: 50, default: 45, isDefault: false, jewelers: 2 });
+    expect(limits.BENCH_DAILY_HOURS).toEqual({ value: 6, default: 6, isDefault: false, jewelers: 1 });
+    const text = JSON.stringify(limits);
+    for (const hidden of ["Ana", "Ben", "55", "60"]) expect(text).not.toContain(hidden);
   });
 });
 

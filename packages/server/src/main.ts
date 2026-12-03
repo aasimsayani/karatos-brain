@@ -9,7 +9,7 @@ import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
-import { instanceBenchSettings, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
+import { instanceBenchSettings, instanceLimits, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
 import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
@@ -173,6 +173,8 @@ const server = createServer(
       startedAt,
       retentionDays: config.RAW_RETENTION_DAYS,
       settings: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS },
+      // Every tunable rule setting's value and whether the store changed it. Settings only.
+      limits: instanceLimits(config),
       departments: instanceDepartments(config.ENABLED_DEPARTMENTS).map((d) => d.id),
       enabledIntegrations: config.ENABLED_INTEGRATIONS,
       skipped,

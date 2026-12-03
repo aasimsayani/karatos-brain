@@ -2,6 +2,8 @@
 
 The instance monitor checks each client instance you support and tells you when something needs attention. It reads only what the [support key](security.md#support-access-without-seeing-data) can reach, `GET /healthz` and `GET /v1/support/status`, so it sees versions, times and counts, never the business's records.
 
+The same status also shows what each store tuned: every tunable rule setting under `limits`, with its value, its default and whether it is the default (see [what a store tuned](deployment/instances.md#what-a-store-tuned)). The monitor doesn't alert on them; a changed limit is the store's choice. Read the status with the support key when a store asks why a rule raised something sooner or later than another store's.
+
 Run it from a private ops repo on a schedule. This public repo has the monitor and a reusable workflow, but no instance list and no schedule: a run here would put instance names in public logs.
 
 ## Setting it up

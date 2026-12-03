@@ -1,21 +1,40 @@
 import { z } from "zod";
 import { DEFAULT_CLAUDE_TOKEN_CAP, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileContentSetting, parseFileSearchExclusions } from "@karatos/core";
-import { BENCH_METAL_LOSS_SHARE, parseDailyHours, parseLaborRates, parseStageLimits, type BenchSettings, type ProductionSettings } from "@karatos/manufacturing";
 import {
+  BENCH_METAL_LOSS_SHARE,
+  BENCH_STAGE_LIMIT_DAYS,
+  LIMIT_STAGES,
+  parseDailyHours,
+  parseLaborRates,
+  parseStageLimits,
+  PRODUCTION_DAILY_HOURS,
+  PRODUCTION_LABOR_RATE_CENTS,
+  type BenchSettings,
+  type JewelerFigures,
+  type ProductionSettings,
+} from "@karatos/manufacturing";
+import {
+  CASH_DEPOSIT_LAG_DAYS,
   CUSTOM_ORDER_STALLED_DAYS,
   DEFAULT_BRIEF_TIME_ZONE,
   DEFAULT_STORE_HOURS,
   INVENTORY_AGED_DAYS,
+  INVOICE_OVERDUE_DAYS,
   isTimeZone,
+  MEMO_WARNING_DAYS,
+  MISSED_CALL_DAYS,
+  OCCASION_LEAD_DAYS,
   parseClosedDates,
   parseStoreHours,
   REPAIR_PICKUP_REMINDER_DAYS,
   REPAIR_UNCLAIMED_DAYS,
   REPLY_BUSINESS_HOURS,
-  type RetailSettings,
+  VIP_LAPSED_DAYS,
+  type RetailDayLimits,
   type StoreHours,
 } from "@karatos/retail";
 import { INSTANCE_DEPARTMENTS } from "./brain.js";
+import type { SupportLimit } from "./support.js";
 
 const DEPARTMENT_IDS = INSTANCE_DEPARTMENTS.map((d) => d.id);
 const INTEGRATION_IDS = INTEGRATIONS.map((i) => i.id);
@@ -143,6 +162,18 @@ export const InstanceConfigSchema = z
   REPAIR_UNCLAIMED_DAYS: z.coerce.number().int().min(2).max(1825).default(REPAIR_UNCLAIMED_DAYS),
   /** Days a custom order sits at one unfinished stage before custom orders raises it as stalled. */
   CUSTOM_ORDER_STALLED_DAYS: z.coerce.number().int().min(1).max(365).default(CUSTOM_ORDER_STALLED_DAYS),
+  /** Days back clienteling raises a missed call that nobody has returned. Older calls drop off the list. */
+  MISSED_CALL_DAYS: z.coerce.number().int().min(1).max(60).default(MISSED_CALL_DAYS),
+  /** Days since a VIP's last purchase before clienteling raises them as lapsed. */
+  VIP_LAPSED_DAYS: z.coerce.number().int().min(30).max(1825).default(VIP_LAPSED_DAYS),
+  /** Days ahead clienteling raises a consenting customer's birthday or anniversary. */
+  OCCASION_LEAD_DAYS: z.coerce.number().int().min(1).max(90).default(OCCASION_LEAD_DAYS),
+  /** Days before a memo is due back that buying raises it, from the supplier's memo terms. */
+  MEMO_WARNING_DAYS: z.coerce.number().int().min(1).max(90).default(MEMO_WARNING_DAYS),
+  /** Days past its due date an unpaid invoice counts as overdue for finance. */
+  INVOICE_OVERDUE_DAYS: z.coerce.number().int().min(1).max(365).default(INVOICE_OVERDUE_DAYS),
+  /** Days cash sales have before finance expects them in the bank. Up to 14, well inside the 30 days it compares. */
+  CASH_DEPOSIT_LAG_DAYS: z.coerce.number().int().min(1).max(14).default(CASH_DEPOSIT_LAG_DAYS),
   /**
    * Whole days a bench job can sit in a stage before it is raised as stuck: one number for every stage,
    * stages of their own ("casting=5, setting=3"), or both. See docs/departments/bench.md.
@@ -193,20 +224,65 @@ export function instanceBenchSettings(config: Pick<InstanceConfig, "BENCH_STAGE_
   return { stageLimitDays: config.BENCH_STAGE_LIMIT_DAYS, metalLossShare: config.BENCH_METAL_LOSS_PERCENT / 100 };
 }
 
-/** The retail rules' day limits from INVENTORY_AGED_DAYS, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS and CUSTOM_ORDER_STALLED_DAYS. */
-export function instanceRetailLimits(
-  config: Pick<InstanceConfig, "INVENTORY_AGED_DAYS" | "REPAIR_PICKUP_REMINDER_DAYS" | "REPAIR_UNCLAIMED_DAYS" | "CUSTOM_ORDER_STALLED_DAYS">,
-): RetailLimits {
-  return {
-    inventoryAgedDays: config.INVENTORY_AGED_DAYS,
-    repairPickupReminderDays: config.REPAIR_PICKUP_REMINDER_DAYS,
-    repairUnclaimedDays: config.REPAIR_UNCLAIMED_DAYS,
-    customOrderStalledDays: config.CUSTOM_ORDER_STALLED_DAYS,
-  };
-}
+/** The retail rules' day limits, each setting with its default. */
+export const RETAIL_LIMIT_SETTINGS = {
+  INVENTORY_AGED_DAYS: { key: "inventoryAgedDays", default: INVENTORY_AGED_DAYS },
+  REPAIR_PICKUP_REMINDER_DAYS: { key: "repairPickupReminderDays", default: REPAIR_PICKUP_REMINDER_DAYS },
+  REPAIR_UNCLAIMED_DAYS: { key: "repairUnclaimedDays", default: REPAIR_UNCLAIMED_DAYS },
+  CUSTOM_ORDER_STALLED_DAYS: { key: "customOrderStalledDays", default: CUSTOM_ORDER_STALLED_DAYS },
+  MISSED_CALL_DAYS: { key: "missedCallDays", default: MISSED_CALL_DAYS },
+  VIP_LAPSED_DAYS: { key: "vipLapsedDays", default: VIP_LAPSED_DAYS },
+  OCCASION_LEAD_DAYS: { key: "occasionLeadDays", default: OCCASION_LEAD_DAYS },
+  MEMO_WARNING_DAYS: { key: "memoWarningDays", default: MEMO_WARNING_DAYS },
+  INVOICE_OVERDUE_DAYS: { key: "invoiceOverdueDays", default: INVOICE_OVERDUE_DAYS },
+  CASH_DEPOSIT_LAG_DAYS: { key: "cashDepositLagDays", default: CASH_DEPOSIT_LAG_DAYS },
+} as const satisfies Record<string, { key: keyof RetailDayLimits; default: number }>;
+export type RetailLimitSetting = keyof typeof RETAIL_LIMIT_SETTINGS;
 
 /** The retail rules' day limits an instance sets. */
-export type RetailLimits = Required<Pick<RetailSettings, "inventoryAgedDays" | "repairPickupReminderDays" | "repairUnclaimedDays" | "customOrderStalledDays">>;
+export type RetailLimits = Required<RetailDayLimits>;
+
+/** The retail rules' day limits from their settings: INVENTORY_AGED_DAYS through CASH_DEPOSIT_LAG_DAYS (see RETAIL_LIMIT_SETTINGS). */
+export function instanceRetailLimits(config: Pick<InstanceConfig, RetailLimitSetting>): RetailLimits {
+  const out = {} as Record<keyof RetailDayLimits, number>;
+  for (const [name, { key }] of Object.entries(RETAIL_LIMIT_SETTINGS) as [RetailLimitSetting, { key: keyof RetailDayLimits }][]) out[key] = config[name];
+  return out;
+}
+
+/** The rule settings a store can tune, as GET /v1/support/status lists them. */
+export type TunableSetting = "AWAITING_REPLY_HOURS" | "BENCH_STAGE_LIMIT_DAYS" | "BENCH_METAL_LOSS_PERCENT" | "BENCH_LABOR_RATE" | "BENCH_DAILY_HOURS" | RetailLimitSetting;
+
+/** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
+function jewelerLimit(figures: JewelerFigures, fallback: number, scale: number): SupportLimit {
+  const jewelers = Object.keys(figures.jewelers ?? {}).length;
+  const value = (figures.all ?? fallback) / scale;
+  return { value, default: fallback / scale, isDefault: value === fallback / scale && jewelers === 0, jewelers };
+}
+
+/**
+ * The effective value of every tunable rule setting, its default, and whether it is the default: settings only,
+ * fit for the support status. BENCH_LABOR_RATE and BENCH_DAILY_HOURS give everyone's figure and a count of
+ * jewelers with their own, never a name or a jeweler's own figure.
+ */
+export function instanceLimits(
+  config: Pick<InstanceConfig, TunableSetting>,
+): Record<TunableSetting, SupportLimit> {
+  const stages = { ...BENCH_STAGE_LIMIT_DAYS, ...config.BENCH_STAGE_LIMIT_DAYS };
+  const stageDefaults = { ...BENCH_STAGE_LIMIT_DAYS };
+  const loss = BENCH_METAL_LOSS_SHARE * 100;
+  const plain = (value: number, fallback: number): SupportLimit => ({ value, default: fallback, isDefault: value === fallback });
+  const retail = Object.fromEntries(
+    (Object.entries(RETAIL_LIMIT_SETTINGS) as [RetailLimitSetting, { default: number }][]).map(([name, s]) => [name, plain(config[name], s.default)]),
+  ) as Record<RetailLimitSetting, SupportLimit>;
+  return {
+    AWAITING_REPLY_HOURS: plain(config.AWAITING_REPLY_HOURS, REPLY_BUSINESS_HOURS),
+    BENCH_STAGE_LIMIT_DAYS: { value: stages, default: stageDefaults, isDefault: LIMIT_STAGES.every((s) => stages[s] === stageDefaults[s]) },
+    BENCH_METAL_LOSS_PERCENT: plain(config.BENCH_METAL_LOSS_PERCENT, loss),
+    BENCH_LABOR_RATE: jewelerLimit(config.BENCH_LABOR_RATE, PRODUCTION_LABOR_RATE_CENTS, 100),
+    BENCH_DAILY_HOURS: jewelerLimit(config.BENCH_DAILY_HOURS, PRODUCTION_DAILY_HOURS, 1),
+    ...retail,
+  };
+}
 
 /** Production planning's settings from BENCH_LABOR_RATE and BENCH_DAILY_HOURS. */
 export function instanceProductionSettings(config: Pick<InstanceConfig, "BENCH_LABOR_RATE" | "BENCH_DAILY_HOURS">): Omit<ProductionSettings, "storeHours"> {

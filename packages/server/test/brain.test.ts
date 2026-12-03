@@ -197,4 +197,43 @@ describe("the store's hours", () => {
     ]);
     expect(await run({ retailLimits: { repairPickupReminderDays: 5, repairUnclaimedDays: 12 } })).toEqual(["rec_repairs_unclaimed_R1"]);
   });
+
+  it("runs clienteling's, buying's and finance's rules with the instance's own day limits, and the defaults without them", async () => {
+    const event = (n: number, type: string, payload: Record<string, unknown>, occurredAt: string) => ({
+      id: `evt_more_${n}`,
+      organizationId: ORG,
+      source: "manual",
+      type,
+      occurredAt,
+      receivedAt: occurredAt,
+      idempotencyKey: `more:${n}`,
+      payload,
+    });
+    const run = async (options: Partial<InstancePipelineOptions>) => {
+      const memory = new InMemoryStore();
+      const brain = createInstancePipeline({ memory, documentation: new StaticDocumentationSource([]), departments: ["clienteling", "buying", "finance", "sales"], ...options });
+      const sends = [
+        event(1, "customer.profile_updated", { customerId: "c1", name: "Example Customer", marketingConsent: true }, "2025-01-01T12:00:00Z"),
+        event(2, "sale.completed", { saleId: "S1", customerId: "c1", channel: "store", lines: [{ sku: "B1", quantity: 1, unitPriceCents: 600_000 }], totalCents: 600_000, payments: [{ method: "cash", amountCents: 600_000 }] }, "2026-06-01T12:00:00Z"),
+        event(3, "customer.occasion_recorded", { customerId: "c1", occasion: "birthday", month: 10, day: 27 }, "2025-01-01T12:00:00Z"),
+        event(4, "communication.call_logged", { callId: "CA1", contactRef: "twilio:contact:c1", direction: "inbound", status: "no-answer", missed: true }, "2026-09-22T12:00:00Z"),
+        event(5, "memo.received", { memoId: "M1", vendorId: "v1", sku: "MEMO-1", costCents: 100_000, dueBack: "2026-10-22" }, "2026-08-01T12:00:00Z"),
+        event(6, "accounting.invoice_updated", { invoiceId: "I1", dueDate: "2026-09-12", totalCents: 90_000, balanceCents: 90_000, currency: "USD", status: "open" }, "2026-08-01T12:00:00Z"),
+        event(7, "sale.completed", { saleId: "S2", channel: "store", lines: [{ sku: "B2", quantity: 1, unitPriceCents: 50_000 }], totalCents: 50_000, payments: [{ method: "cash", amountCents: 50_000 }] }, "2026-09-30T12:00:00Z"),
+      ];
+      for (const e of sends) await brain.ingest(e);
+      vi.useFakeTimers({ now: new Date("2026-10-02T15:00:00Z"), toFake: ["Date"] });
+      try {
+        return (await brain.reason(ORG)).map((r) => r.id.replace(/_2026-10-02$/, "")).sort();
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    // 123 days since the VIP bought, a birthday 25 days off, a call 10 days ago, a memo due in 20 days, an invoice 20 days
+    // past due, and the store's cash 2 and 123 days old: none past 365, 21, 7, 14, 30 or 3.
+    expect(await run({})).toEqual([]);
+    expect(
+      await run({ retailLimits: { vipLapsedDays: 120, occasionLeadDays: 25, missedCallDays: 11, memoWarningDays: 20, invoiceOverdueDays: 20, cashDepositLagDays: 2 } }),
+    ).toEqual(["rec_buying_memo_M1", "rec_clienteling_lapsed_c1", "rec_clienteling_missed_calls", "rec_clienteling_occasion_c1_birthday", "rec_finance_cash_gap", "rec_finance_overdue_receivables"]);
+  });
 });

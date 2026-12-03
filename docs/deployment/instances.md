@@ -102,7 +102,7 @@ Once the store has some history, [threshold calibration](../thresholds.md) sugge
 
 ## Retail day limits
 
-[Three retail rules](../departments/README.md#retail-day-limits) raise something after a number of days: aged stock, a finished repair waiting for its customer, and a custom order stuck at one stage. Each is a plain setting checked when the instance starts; one it can't read stops it, naming the setting. Leaving them unset keeps the rules as they always were.
+[Retail rules](../departments/README.md#retail-day-limits) raise something after a number of days: aged stock, a finished repair waiting for its customer, a custom order stuck at one stage, a missed call, a lapsed VIP, an upcoming occasion, a memo coming due, an overdue invoice and cash not yet deposited. Each is a plain setting checked when the instance starts; one it can't read stops it, naming the setting. Leaving them unset keeps the rules as they always were.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -110,8 +110,26 @@ Once the store has some history, [threshold calibration](../thresholds.md) sugge
 | `REPAIR_PICKUP_REMINDER_DAYS` | `30` | Days, 1 to 365, a finished repair waits before repairs says to remind the customer |
 | `REPAIR_UNCLAIMED_DAYS` | `180` | Days, 2 to 1825, a finished repair waits before repairs says to send a written final notice. Must be more than `REPAIR_PICKUP_REMINDER_DAYS`, or the reminder would never be sent; the instance won't start otherwise |
 | `CUSTOM_ORDER_STALLED_DAYS` | `14` | Days, 1 to 365, a custom order sits at one unfinished stage before custom orders raises it |
+| `MISSED_CALL_DAYS` | `7` | Days, 1 to 60, back that clienteling raises a missed call nobody has called or texted back. Older calls drop off the list |
+| `VIP_LAPSED_DAYS` | `365` | Days, 30 to 1825, since a VIP's last purchase before clienteling raises them as lapsed |
+| `OCCASION_LEAD_DAYS` | `21` | Days, 1 to 90, ahead that clienteling raises a consenting customer's birthday or anniversary |
+| `MEMO_WARNING_DAYS` | `14` | Days, 1 to 90, before a memo is due back that buying raises it |
+| `INVOICE_OVERDUE_DAYS` | `30` | Days, 1 to 365, past its due date that an unpaid invoice counts as overdue |
+| `CASH_DEPOSIT_LAG_DAYS` | `3` | Days, 1 to 14, cash sales have to reach the bank before finance compares them with cash deposits. Finance compares the last 30 days, so a longer lag would leave little to compare |
 
-[Threshold calibration](../thresholds.md) suggests all of these but `REPAIR_UNCLAIMED_DAYS` from the store's history. Set that one from the store's repair terms and its state's unclaimed property rules.
+[Threshold calibration](../thresholds.md) suggests `INVENTORY_AGED_DAYS`, `REPAIR_PICKUP_REMINDER_DAYS`, `CUSTOM_ORDER_STALLED_DAYS`, `VIP_LAPSED_DAYS`, `INVOICE_OVERDUE_DAYS` and `CASH_DEPOSIT_LAG_DAYS` from the store's history. The others are the store's own choice: set `REPAIR_UNCLAIMED_DAYS` from the store's repair terms and its state's unclaimed property rules, `MEMO_WARNING_DAYS` from the suppliers' memo terms, and `MISSED_CALL_DAYS` and `OCCASION_LEAD_DAYS` from how the store wants to follow up.
+
+### What a store tuned
+
+`GET /v1/support/status` lists every tunable rule setting under `limits`, so whoever supports the instance can see what the store changed without asking: `AWAITING_REPLY_HOURS`, the `BENCH_*` settings and every retail day limit above. Each has its `value` as the instance runs it, its `default`, and `isDefault`, which is true when the value is the default, whether the setting was left unset or written at the default. `BENCH_STAGE_LIMIT_DAYS` gives days by stage. `BENCH_LABOR_RATE` (in dollars) and `BENCH_DAILY_HOURS` give everyone's figure and `jewelers`, how many jewelers have their own; a jeweler's name and own figure are never shown.
+
+```json
+"limits": {
+  "VIP_LAPSED_DAYS": { "value": 200, "default": 365, "isDefault": false },
+  "BENCH_LABOR_RATE": { "value": 50, "default": 45, "isDefault": false, "jewelers": 1 },
+  "…": "…"
+}
+```
 
 ## Bench labor and hours
 
@@ -177,7 +195,7 @@ The support key gets 403 on every endpoint below except `/healthz`, `GET /v1/int
 | `GET /v1/entities/:kind/:id` | API key | One canonical entity |
 | `GET /v1/signals` | API key | The latest signals, oldest first (`?kind=` up to 10 comma-separated kinds such as `bank.balance,receivable.invoice`; `?limit=`, 200 by default, up to 1,000). The console reads cash position and receivables this way |
 | `GET /v1/integrations` | API key or support key | Every catalog integration and whether this instance has all its settings (`configured`, `missingSettings`). Names settings, never their values |
-| `GET /v1/support/status` | API key or support key | Operational metadata only: instance name, organization id, version, uptime, applied migrations, retention days, enabled departments and integrations, each integration's missing setting names and last sync (times, mode, outcome, counts, scrubbed last error), scheduled reasoning's last run (times, trigger, outcome, counts, error class name), the documentation index's last sync (times, outcome, counts, scrubbed error), the business file index's last sync (times, outcome and counts only, with a fixed sentence on failure), the [store hours](#store-hours) it read, dead-letter counts by source and reason, and event counts by day, source and type (`?days=`, 14 by default, up to 90). Never payloads, ids, names, amounts, recommendation text or signal values |
+| `GET /v1/support/status` | API key or support key | Operational metadata only: instance name, organization id, version, uptime, applied migrations, retention days, enabled departments and integrations, each integration's missing setting names and last sync (times, mode, outcome, counts, scrubbed last error), scheduled reasoning's last run (times, trigger, outcome, counts, error class name), the documentation index's last sync (times, outcome, counts, scrubbed error), the business file index's last sync (times, outcome and counts only, with a fixed sentence on failure), the [store hours](#store-hours) it read, every tunable rule setting under `limits` (see [what a store tuned](#what-a-store-tuned)), dead-letter counts by source and reason, and event counts by day, source and type (`?days=`, 14 by default, up to 90). Never payloads, ids, names, amounts, recommendation text or signal values |
 
 ## Choosing a host
 
