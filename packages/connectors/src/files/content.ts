@@ -1,8 +1,8 @@
-import { FileContentTooLargeError, type FetchedFileContent, type FileContentCandidate, type FileContentFetcher, type FileContentFormat, type FileContentLimits } from "@karatos/core";
+import { FileContentTooLargeError, type FetchedFileContent, type FileContentCandidate, type FileContentChild, type FileContentFetcher, type FileContentFormat, type FileContentLimits } from "@karatos/core";
 import { dropboxClient, DropboxApiError, type DropboxClient, type DropboxClientOptions } from "../dropbox/client.js";
 import { dropboxContentHash } from "../dropbox/connector.js";
 import { MicrosoftApiError, microsoftClient, MicrosoftTooLargeError, type MicrosoftClient, type MicrosoftClientOptions } from "../microsoft_onedrive/client.js";
-import { notionClient, NotionApiError, type NotionClient, type NotionClientOptions } from "../notion/client.js";
+import { notionClient, NotionApiError, notionId, type NotionClient, type NotionClientOptions } from "../notion/client.js";
 import { CsvError, parseCsvRecords } from "./csv.js";
 import { officeText } from "./office.js";
 import { pdfLines } from "./pdf.js";
@@ -21,7 +21,9 @@ import { pdfLines } from "./pdf.js";
  *   it.
  * - Notion: `GET /blocks/{page}/children`, and the children of the blocks
  *   that have them, three levels down, with the Read content capability the
- *   connection already has.
+ *   connection already has. The child pages a page holds (`child_page`
+ *   blocks) are handed back to be read as documents of their own, never
+ *   read into it; `GET /blocks/{child}` checks one's last edit time.
  *
  * Text files are read as UTF-8, CSV files row by row, PDFs with the PDF
  * reader the statement imports use, and Word, Excel and PowerPoint files
@@ -158,15 +160,46 @@ export function microsoftOneDriveContentFetcher(options: MicrosoftClientOptions 
   };
 }
 
-/** Notion: a page's text blocks, and their children's, as lines. Titles of child pages and databases are read as lines too. */
+/** A block's last edit time as a version, or undefined when it doesn't read as a time. */
+function editedVersion(block: Record<string, unknown>): string | undefined {
+  const at = typeof block.last_edited_time === "string" ? Date.parse(block.last_edited_time) : NaN;
+  return Number.isNaN(at) ? undefined : `time:${new Date(at).toISOString()}`;
+}
+
+/**
+ * Notion: a page's text blocks, and their children's, as lines. Titles of
+ * child pages and databases are read as lines too. Each child page (a
+ * `child_page` block) is handed back, with its title and last edit time, to
+ * be read as a document of its own; its blocks are never read into this
+ * page. An inline database (`child_database`) isn't read through the page:
+ * its pages come from the connector, when it reads that database.
+ */
 export function notionContentFetcher(options: NotionClientOptions & { client?: NotionClient }): FileContentFetcher {
   const client = options.client ?? notionClient(options);
   return {
     source: "notion",
+    async check(ref) {
+      const page = tail("notion:page:", ref, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      if (!page) throw new NotionApiError("the item isn't a Notion page", 0);
+      let block: Record<string, unknown>;
+      try {
+        block = await client.block(page);
+      } catch (error) {
+        // Deleted, or no longer shared with the connection.
+        if (error instanceof NotionApiError && error.status === 404) return null;
+        throw error;
+      }
+      if (block.type !== "child_page" || block.in_trash === true || block.archived === true) return null;
+      const version = editedVersion(block);
+      if (!version) throw new NotionApiError("Notion answered a block without a last edit time that reads", 200);
+      const body = isObject(block.child_page) ? block.child_page : {};
+      return { version, title: typeof body.title === "string" ? body.title.trim() : "" };
+    },
     async fetch(candidate, limits) {
       const page = tail("notion:page:", candidate.ref, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
       if (!page || candidate.format !== "notion_blocks") throw new NotionApiError("the item isn't a Notion page", 0);
       const lines: string[] = [];
+      const children: FileContentChild[] = [];
       let blocks = 0;
       let requests = 0;
       let length = 0;
@@ -193,6 +226,11 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
             }
             const type = typeof block.type === "string" ? block.type : "";
             const child = typeof block.id === "string" ? block.id : "";
+            const childPage = type === "child_page" && block.in_trash !== true && block.archived !== true ? notionId(child) : undefined;
+            if (childPage && childPage !== page && !children.some((c) => c.ref === `notion:page:${childPage}`)) {
+              const version = editedVersion(block);
+              children.push({ ref: `notion:page:${childPage}`, title: notionBlockText(block), ...(version ? { version } : {}) });
+            }
             if (block.has_children === true && type !== "child_page" && type !== "child_database" && child) {
               if (depth + 1 >= NOTION_CONTENT_MAX_DEPTH) truncated = true;
               else await read(child, depth + 1);
@@ -203,7 +241,7 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
       };
       await read(page, 0);
       const text = cut(lines.join("\n"), limits.maxChars);
-      return { text: text.text, truncated: truncated || text.truncated, bytes: new TextEncoder().encode(text.text).byteLength };
+      return { text: text.text, truncated: truncated || text.truncated, bytes: new TextEncoder().encode(text.text).byteLength, children };
     },
   };
 }

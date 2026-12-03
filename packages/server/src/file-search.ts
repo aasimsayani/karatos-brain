@@ -1,6 +1,7 @@
 import {
   fileContentFailureId,
   FileContentTooLargeError,
+  fileDocumentId,
   fileDocuments,
   fileHit,
   FILE_CONTENT_EVENT_TYPES,
@@ -8,8 +9,15 @@ import {
   FILE_SEARCH_EVENT_TYPES,
   FILE_SEARCH_SOURCES,
   isFileContentBusy,
+  isExcluded,
   keepIndexedFile,
+  pageFolderName,
+  pageTitleFromText,
   type DocumentIndex,
+  type FileChildPage,
+  type FileContentCandidate,
+  type FileContentCheck,
+  type FileContentChild,
   type FileContentFetcher,
   type FileContentLimits,
   type FileContentSource,
@@ -20,6 +28,7 @@ import {
   type FileText,
   type MemoryStore,
   type StoredEvent,
+  type StoredFileContent,
 } from "@karatos/core";
 
 /**
@@ -122,6 +131,12 @@ export interface FileContentSyncCounts {
   dropped: number;
   /** Bytes downloaded. */
   bytes: number;
+  /** Child pages found inside pages and kept as documents of their own (included in files). */
+  pages: number;
+  /** Child pages whose version was checked without reading them. */
+  checked: number;
+  /** Child pages passed over: past the depth limit, or a page already reached another way (a loop, or found twice). */
+  passedOver: number;
 }
 
 /** What support status shows about file search: times and counts, never a file's name, id, text or folder. */
@@ -188,6 +203,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
   const read = options.readEvents ?? ((memory, organizationId, types) => readFileEvents(memory, organizationId, FILE_EVENTS_PAGE, FILE_EVENTS_MAX, types));
   const content = options.content;
   const contentSources = content ? content.sources.filter((s) => content.fetchers.some((f) => f.source === s)) : [];
+  const contentOn = new Set<string>(contentSources);
   let running: Promise<FileSearchSyncCounts> | null = null;
   let last: FileSearchStatus["lastSync"] = null;
 
@@ -199,76 +215,106 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
    * that version; a rate-limited connector's remaining files wait for the
    * next sync.
    */
-  const readContents = async (corpus: FileCorpus): Promise<{ texts: Map<string, FileText>; counts: FileContentSyncCounts }> => {
+  const readContents = async (corpus: FileCorpus): Promise<{ texts: Map<string, FileText>; pages: FileChildPage[]; counts: FileContentSyncCounts }> => {
     const { store, fetchers } = content!;
     const org = options.organizationId;
     const limits: FileContentLimits = { ...FILE_CONTENT_LIMITS, ...content!.limits };
     const on = new Set<string>(contentSources);
     const fetcherOf = new Map(fetchers.map((f) => [f.source, f]));
     const stored = new Map((await store.list(org)).map((c) => [c.documentId, c]));
-    const counts: FileContentSyncCounts = { files: 0, fetched: 0, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 0 };
+    const counts: FileContentSyncCounts = { files: 0, fetched: 0, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 0, pages: 0, checked: 0, passedOver: 0 };
     const texts = new Map<string, FileText>();
     const wanted = new Set<string>();
     const busy = new Set<string>();
+    /** The pages found inside each page read in this sync, by its document id: what its blocks hold now. */
+    const listed = new Map<string, FileContentChild[]>();
     let reads = 0;
-    for (const candidate of corpus.candidates) {
-      const fetcher = fetcherOf.get(candidate.source);
-      if (!on.has(candidate.source) || !fetcher) continue;
+
+    const keepLast = (candidate: FileContentCandidate, before: StoredFileContent | undefined) => {
+      if (before?.text) texts.set(candidate.documentId, { text: before.text, truncated: before.truncated, format: candidate.format });
+    };
+
+    /**
+     * Reads one file's text unless it is unchanged since it was read, given up
+     * on, or the sync's limits or a busy vendor say wait. `child` is what is
+     * kept with a child page: the page it was found in, its title and when
+     * its version was checked.
+     */
+    const readOne = async (candidate: FileContentCandidate, fetcher: FileContentFetcher, child?: Required<Pick<StoredFileContent, "parent" | "title" | "checkedAt">>): Promise<void> => {
       const id = candidate.documentId;
-      wanted.add(id);
-      counts.files++;
       const before = stored.get(id);
       const same = before?.version === candidate.version;
-      const keepLast = () => {
-        if (before?.text) texts.set(id, { text: before.text, truncated: before.truncated, format: candidate.format });
+      // A child page not read again keeps its row, with what its parent and its check say now.
+      const refresh = async () => {
+        if (child && before && (before.parent !== child.parent || before.title !== child.title || before.checkedAt !== child.checkedAt)) await store.save(org, { ...before, ...child });
       };
       if (same && before.status === "ok") {
         counts.unchanged++;
-        keepLast();
-        continue;
+        keepLast(candidate, before);
+        await refresh();
+        return;
       }
       if (same && (before.status === "too_large" || before.attempts >= limits.maxAttempts)) {
         counts.givenUp++;
-        keepLast();
-        continue;
+        keepLast(candidate, before);
+        await refresh();
+        return;
       }
       if (busy.has(candidate.source) || reads >= limits.maxFilesPerSync || counts.bytes >= limits.maxBytesPerSync) {
+        // A child page not read yet has no row: the listing kept with its parent finds it again next sync.
         counts.deferred++;
-        keepLast();
-        continue;
+        keepLast(candidate, before);
+        await refresh();
+        return;
       }
       const at = now().toISOString();
-      const base = { documentId: id, source: candidate.source, version: candidate.version, fetchedAt: at };
+      const base = { documentId: id, source: candidate.source, version: candidate.version, fetchedAt: at, ...(child ?? {}) };
       const tooLarge = async () => {
         counts.tooLarge++;
         await store.save(org, { ...base, status: "too_large", text: "", truncated: false, attempts: 0, bytes: 0 });
       };
       if ((candidate.sizeBytes ?? 0) > limits.maxFileBytes) {
         await tooLarge();
-        continue;
+        return;
       }
       reads++;
       try {
         const got = await fetcher.fetch(candidate, limits);
         counts.fetched++;
         counts.bytes += got.bytes;
-        await store.save(org, { ...base, status: "ok", text: got.text, truncated: got.truncated, attempts: 0, bytes: got.bytes });
+        let children = got.children;
+        // A read cut short by a limit may not have reached every child page: those found before stay.
+        if (children && got.truncated && before?.children) {
+          const refs = new Set(children.map((c) => c.ref));
+          children = [...children, ...before.children.filter((c) => !refs.has(c.ref))];
+        }
+        await store.save(org, { ...base, status: "ok", text: got.text, truncated: got.truncated, attempts: 0, bytes: got.bytes, ...(children?.length ? { children } : {}) });
         if (got.text) texts.set(id, { text: got.text, truncated: got.truncated, format: candidate.format });
+        listed.set(id, children ?? []);
       } catch (error) {
         if (error instanceof FileContentTooLargeError) {
           await tooLarge();
-          continue;
+          return;
         }
         if (isFileContentBusy(error)) {
           busy.add(candidate.source);
           counts.deferred++;
-          keepLast();
-          continue;
+          keepLast(candidate, before);
+          await refresh();
+          return;
         }
         const attempts = (same ? before.attempts : 0) + 1;
         counts.failed++;
-        keepLast();
-        await store.save(org, { ...base, status: "failed", text: before?.text ?? "", truncated: before?.truncated ?? false, attempts, bytes: 0 });
+        keepLast(candidate, before);
+        await store.save(org, {
+          ...base,
+          status: "failed",
+          text: before?.text ?? "",
+          truncated: before?.truncated ?? false,
+          attempts,
+          bytes: 0,
+          ...(before?.children ? { children: before.children } : {}),
+        });
         await options.memory.appendDeadLetter({
           id: fileContentFailureId(org, id, candidate.version, attempts),
           organizationId: org,
@@ -279,13 +325,133 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
           receivedAt: at,
         });
       }
+    };
+
+    interface Placed {
+      source: FileContentSource;
+      format: FileContentCandidate["format"];
+      folders: string[];
+      /** Its title as the folder name of the pages inside it. */
+      title: string;
+      root: string;
     }
+    const placed = new Map<string, Placed>();
+    const place = (id: string, at: Omit<Placed, "title">, title: string) => placed.set(id, { ...at, title: pageFolderName(title || pageTitleFromText(texts.get(id)?.text ?? "")) });
+
+    // The files the events name.
+    for (const candidate of corpus.candidates) {
+      const fetcher = fetcherOf.get(candidate.source);
+      if (!on.has(candidate.source) || !fetcher) continue;
+      wanted.add(candidate.documentId);
+      counts.files++;
+      await readOne(candidate, fetcher);
+      place(candidate.documentId, { source: candidate.source, format: candidate.format, folders: candidate.folders ?? [], root: candidate.documentId }, "");
+    }
+
+    // Child pages, a level at a time: those a page read in this sync holds now, or those it held when it was last read.
+    // A child page already read is checked first, so it is read again only when its own last edit time changed;
+    // the least recently checked are checked first, so a sync's checks go round them all.
+    const due = new Set(
+      [...stored.values()]
+        .filter((r) => r.parent !== undefined && on.has(r.source))
+        .sort((a, b) => (a.checkedAt ?? "").localeCompare(b.checkedAt ?? "") || a.documentId.localeCompare(b.documentId))
+        .slice(0, Math.max(0, limits.maxChecksPerSync))
+        .map((r) => r.documentId),
+    );
+    const pages: FileChildPage[] = [];
+    let level = [...placed.keys()];
+    for (let depth = 1; level.length; depth++) {
+      const next: string[] = [];
+      for (const parentId of level) {
+        const fresh = listed.get(parentId);
+        const parent = placed.get(parentId)!;
+        const fetcher = fetcherOf.get(parent.source)!;
+        for (const child of fresh ?? stored.get(parentId)?.children ?? []) {
+          const documentId = fileDocumentId(parent.source, child.ref);
+          // Past the depth limit, a page that is an ancestor (a loop), one already placed (found twice), or one the events speak of.
+          if (depth > limits.maxPageDepth || placed.has(documentId) || corpus.seen.has(documentId)) {
+            counts.passedOver++;
+            continue;
+          }
+          const folders = [...parent.folders, parent.title];
+          // Exclusions apply before anything is read.
+          if (isExcluded(exclusions, parent.source, folders, [])) continue;
+          const before = stored.get(documentId);
+          // Its parent's block says its last edit time when its parent was read in this sync.
+          let version = fresh ? child.version : undefined;
+          let title = child.title;
+          const at = now().toISOString();
+          const candidate = (v: string): FileContentCandidate => ({ documentId, source: parent.source, ref: child.ref, format: parent.format, version: v, folders });
+          // Never read: what its parent's block last said is enough to read it by (a later check corrects it).
+          if (version === undefined && !before && child.version) version = child.version;
+          if (version === undefined) {
+            let checked: FileContentCheck | undefined;
+            if (!busy.has(parent.source) && (before ? due.has(documentId) : true) && fetcher.check) {
+              counts.checked++;
+              try {
+                checked = await fetcher.check(child.ref);
+              } catch (error) {
+                // Not now: it keeps its text until a later sync checks it.
+                if (isFileContentBusy(error)) busy.add(parent.source);
+              }
+              // Gone: deleted, in the trash or no longer shared. Its text, and the text of the pages under it, are dropped below.
+              if (checked === null) continue;
+            }
+            if (checked) {
+              version = checked.version;
+              title = checked.title;
+            } else {
+              counts.deferred++;
+              if (before) keepLast(candidate(before.version), before);
+              title = before?.title ?? title;
+            }
+          }
+          if (version !== undefined) await readOne(candidate(version), fetcher, { parent: parentId, title, checkedAt: at });
+          const kept = version ?? before?.version ?? "";
+          wanted.add(documentId);
+          counts.files++;
+          counts.pages++;
+          place(documentId, { source: parent.source, format: parent.format, folders, root: parent.root }, title);
+          pages.push({
+            documentId,
+            source: parent.source,
+            ref: child.ref,
+            title,
+            folders,
+            parent: parentId,
+            root: parent.root,
+            ...(kept.startsWith("time:") && !Number.isNaN(Date.parse(kept.slice(5))) ? { modifiedAt: kept.slice(5) } : {}),
+          });
+          next.push(documentId);
+        }
+      }
+      level = next;
+    }
+
     // Text for a file no longer read: its connector's content is off, or the events say it was removed, excluded or isn't text any more.
-    // A file the events no longer speak of (retention cleared them) keeps its text, as the index keeps its passages.
-    const drop = [...stored.values()].filter((c) => !wanted.has(c.documentId) && (!on.has(c.source) || corpus.seen.has(c.documentId))).map((c) => c.documentId);
+    // A file the events no longer speak of (retention cleared them) keeps its text, as the index keeps its passages, and so do the child pages under it.
+    // A child page not reached in this sync under a page the events do speak of is gone: deleted, moved away, excluded or past the depth limit.
+    const rootOf = (row: StoredFileContent): string | undefined => {
+      const visited = new Set<string>();
+      let at: StoredFileContent | undefined = row;
+      while (at?.parent !== undefined && !visited.has(at.documentId)) {
+        visited.add(at.documentId);
+        at = stored.get(at.parent);
+      }
+      return at && at.parent === undefined ? at.documentId : undefined;
+    };
+    const drop = [...stored.values()]
+      .filter((c) => {
+        if (wanted.has(c.documentId)) return false;
+        if (!on.has(c.source)) return true;
+        if (c.parent === undefined) return corpus.seen.has(c.documentId);
+        const root = rootOf(c);
+        return root === undefined || corpus.seen.has(root);
+      })
+      .map((c) => c.documentId);
     if (drop.length) await store.remove(org, drop);
     counts.dropped = drop.length;
-    return { texts, counts };
+    return { texts, pages, counts };
   };
 
   const run = async (): Promise<FileSearchSyncCounts> => {
@@ -297,12 +463,12 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
       if (content) {
         const read = await readContents(corpus);
         contentCounts = read.counts;
-        if (read.texts.size) corpus = fileDocuments(events, exclusions, read.texts);
+        if (read.texts.size || read.pages.length) corpus = fileDocuments(events, exclusions, read.texts, read.pages);
       }
       let held = 0;
       const result = await options.index.sync(corpus.documents, {
         keep: (doc) => {
-          const keep = keepIndexedFile(doc, corpus, exclusions);
+          const keep = keepIndexedFile(doc, corpus, exclusions, contentOn);
           if (keep) held++;
           return keep;
         },

@@ -2,8 +2,10 @@ import { checkDocMock, type DocMock, type DocMockModule, type DocMockResponse } 
 
 /**
  * Notion's API (version 2026-03-11) endpoints for searching data sources,
- * reading one data source's schema, querying its pages and listing a
- * block's children (a page's blocks), built from the API reference. Data is synthetic. Like Notion, the mock returns every
+ * reading one data source's schema, querying its pages, listing a block's
+ * children (a page's blocks) and retrieving one block (a child page is a
+ * `child_page` block, with its title and last edit time), built from the API
+ * reference. Data is synthetic. Like Notion, the mock returns every
  * property of a page when the query names none, and only the named ones
  * when it does, so a test can show the connector never asks for a title or
  * text property.
@@ -44,7 +46,13 @@ export interface NotionMockData {
   dataSources: NotionMockSource[];
   /** Pages by data source id. */
   pages: Record<string, NotionMockPage[]>;
-  /** Blocks by their parent's id (a page's or a block's), each `{ id, type, has_children, [type]: … }`. */
+  /**
+   * Blocks by their parent's id (a page's or a block's), each `{ id, type,
+   * has_children, [type]: … }`, optionally with its own `last_edited_time` and
+   * `in_trash`. A child page is a `child_page` block, `{ title }`, whose id is
+   * the page's, and its own blocks are listed by that id; an inline database
+   * is a `child_database` block, `{ title }`.
+   */
   blocks?: Record<string, Record<string, unknown>[]>;
   /** The token the mock accepts. Any bearer token is accepted when absent. */
   token?: string;
@@ -110,6 +118,16 @@ export function notionDocMock(data: NotionMockData): DocMock {
     url: `https://www.notion.so/${s.id.replace(/-/g, "")}`,
     public_url: null,
   });
+  /** A block as Notion shows it, with the fields every block has. */
+  const shown = (b: Record<string, unknown>, parent: string) => ({
+    object: "block",
+    parent: { type: "block_id", block_id: parent },
+    created_time: "2026-11-01T10:00:00.000Z",
+    last_edited_time: "2026-11-01T10:00:00.000Z",
+    in_trash: false,
+    has_children: false,
+    ...b,
+  });
   return checkDocMock({
     integration: "notion",
     baseUrl: API,
@@ -124,6 +142,9 @@ export function notionDocMock(data: NotionMockData): DocMock {
       "A 429 carries Retry-After as whole seconds",
       "A page's id is a block id: GET /blocks/{page id}/children lists its top-level blocks, 100 a page at most, and a block with has_children true is listed again by its own id",
       "Each text block holds its text as rich_text items with plain_text; a table_row holds cells of rich_text; a child_page holds its title",
+      "A child_page block's id is the child page's id, and its blocks are listed by that id; a child_database block holds the inline database's title, and its pages aren't listed as blocks",
+      "A child_page block's last_edited_time is the child page's last edit time, so it changes when the child's text does; GET /blocks/{id} answers the same block, with in_trash true once the page is in the trash",
+      "An inline database in a page shared with the connection is shared too, so search with the data_source filter lists it",
     ],
     routes: [
       {
@@ -205,9 +226,24 @@ export function notionDocMock(data: NotionMockData): DocMock {
           if (!children) return error(404, "object_not_found", `Could not find block with ID: ${params.block_id}. Make sure the relevant pages and databases are shared with your integration.`);
           const size = query.get("page_size");
           const body: Record<string, unknown> = { ...(size !== null ? { page_size: Number(size) } : {}), ...(query.has("start_cursor") ? { start_cursor: query.get("start_cursor") } : {}) };
-          const rows = children.map((b) => ({ object: "block", parent: { type: "block_id", block_id: params.block_id }, created_time: "2026-11-01T10:00:00.000Z", last_edited_time: "2026-11-01T10:00:00.000Z", in_trash: false, has_children: false, ...b }));
+          const rows = children.map((b) => shown(b, params.block_id ?? ""));
           const reply = paged(rows, body);
           return reply.status === 200 ? { ...reply, body: { ...(reply.body as Record<string, unknown>), type: "block", block: {} } } : reply;
+        },
+      },
+      {
+        method: "GET",
+        path: "/blocks/{block_id}",
+        documentedAt: `${DOCS}/retrieve-a-block`,
+        respond(request, params) {
+          const no = denied(request);
+          if (no) return no;
+          if ([...request.url.searchParams.keys()].length) return error(400, "validation_error", "query failed validation.");
+          for (const [parent, children] of Object.entries(data.blocks ?? {})) {
+            const block = children.find((b) => b.id === params.block_id);
+            if (block) return { status: 200, body: shown(block, parent) };
+          }
+          return error(404, "object_not_found", `Could not find block with ID: ${params.block_id}. Make sure the relevant pages and databases are shared with your integration.`);
         },
       },
     ],
@@ -216,7 +252,7 @@ export function notionDocMock(data: NotionMockData): DocMock {
 
 export default {
   integration: "notion",
-  covers: "Notion's search, retrieve data source, query data source and block children endpoints (API version 2026-03-11)",
-  watchPages: [`${DOCS}/intro`, `${DOCS}/post-search`, `${DOCS}/retrieve-a-data-source`, `${DOCS}/query-a-data-source`, DOCS],
+  covers: "Notion's search, retrieve data source, query data source, block children and retrieve block endpoints (API version 2026-03-11)",
+  watchPages: [`${DOCS}/intro`, `${DOCS}/post-search`, `${DOCS}/retrieve-a-data-source`, `${DOCS}/query-a-data-source`, DOCS, `${DOCS}/retrieve-a-block`],
   docMocks: () => [notionDocMock({ dataSources: [], pages: {} })],
 } satisfies DocMockModule;

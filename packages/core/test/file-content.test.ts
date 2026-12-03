@@ -11,7 +11,12 @@ import {
   fileLink,
   InMemoryFileContentStore,
   isFileContentBusy,
+  keepIndexedFile,
+  pageFolderName,
+  pageTitleFromText,
   parseFileContentSetting,
+  parseFileSearchExclusions,
+  type FileChildPage,
   sha256Json,
   type FileText,
   type StoredEvent,
@@ -143,7 +148,7 @@ describe("fileDocuments with content", () => {
     const pageId = `files/notion/notion:page:${PAGE}`;
     const before = fileDocuments([board(), page()]);
     expect(before.documents.map((d) => d.id)).toEqual(["files/notion/notion:data_source:repairs"]);
-    expect(before.candidates).toEqual([{ documentId: pageId, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: `time:${T1}` }]);
+    expect(before.candidates).toEqual([{ documentId: pageId, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: `time:${T1}`, folders: ["Repair procedures"] }]);
     expect(before.seen.has(pageId)).toBe(true);
     expect(before.counts.skipped).toBe(0);
     const { documents } = fileDocuments([board(), page()], [], new Map([[pageId, text("# Re-tipping prongs\nCheck each prong.", "notion_blocks")]]));
@@ -207,12 +212,107 @@ describe("InMemoryFileContentStore", () => {
     expect((await store.list(ORG)).find((r) => r.documentId === "c")!.text).toBe("t");
     (await store.list(ORG))[0]!.text = "changed";
     expect((await store.list(ORG))[0]!.text).toBe("t");
+    // So are the child pages kept with a page.
+    const parent = row("p", { source: "notion", children: [{ ref: "notion:page:x", title: "X" }] });
+    await store.save(ORG, parent);
+    parent.children![0]!.title = "changed";
+    const listed = (await store.list(ORG)).find((r) => r.documentId === "p")!;
+    expect(listed.children).toEqual([{ ref: "notion:page:x", title: "X" }]);
+    listed.children![0]!.title = "changed";
+    expect((await store.list(ORG)).find((r) => r.documentId === "p")!.children![0]!.title).toBe("X");
+  });
+});
+
+describe("child pages in fileDocuments", () => {
+  const CHILD = "cccccccc-0000-4000-8000-000000000002";
+  const GRAND = "dddddddd-0000-4000-8000-000000000003";
+  const pageId = `files/notion/notion:page:${PAGE}`;
+  const childId = `files/notion/notion:page:${CHILD}`;
+  const grandId = `files/notion/notion:page:${GRAND}`;
+  const child = (extra: Partial<FileChildPage> = {}): FileChildPage => ({
+    documentId: childId,
+    source: "notion",
+    ref: `notion:page:${CHILD}`,
+    title: "Ring sizing",
+    folders: ["Repair procedures", "Re-tipping prongs"],
+    parent: pageId,
+    root: pageId,
+    modifiedAt: T2,
+    ...extra,
+  });
+  const { modifiedAt: _time, ...untimed } = child();
+  const grandNoTime: FileChildPage = { ...untimed, documentId: grandId, ref: `notion:page:${GRAND}`, title: "", folders: ["Repair procedures", "Re-tipping prongs", "Ring sizing"], parent: childId };
+  const contents = new Map([
+    [pageId, text("# Re-tipping prongs\nCheck each prong.", "notion_blocks")],
+    [childId, text("Use the steel mandrel.", "notion_blocks")],
+  ]);
+
+  it("indexes each child page by its title and text, under its parent page, with a link, marked with its parent and top page", () => {
+    const { documents, seen, candidates } = fileDocuments([board(), page()], [], contents, [child(), grandNoTime]);
+    expect(candidates.map((c) => c.documentId)).toEqual([pageId]);
+    const indexed = documents.find((d) => d.id === childId)!;
+    expect(indexed).toMatchObject({ title: "Ring sizing", source: "notion" });
+    expect(indexed.text).toBe(["# Ring sizing", "", "Page in Notion, in Repair procedures / Re-tipping prongs.", "", "## Contents", "", "Use the steel mandrel."].join("\n"));
+    expect(indexed.details).toEqual({
+      system: "notion",
+      fileId: `notion:page:${CHILD}`,
+      kind: "page",
+      content: "file_text",
+      link: `https://www.notion.so/${CHILD.replace(/-/g, "")}`,
+      modifiedAt: T2,
+      folder: "Repair procedures / Re-tipping prongs",
+      parentPage: pageId,
+      rootPage: pageId,
+    });
+    // A child page with no text yet is found by its title alone; one with neither has no document.
+    expect(documents.find((d) => d.id === grandId)).toBeUndefined();
+    const titled = fileDocuments([board(), page()], [], contents, [child(), { ...grandNoTime, title: "Half sizes" }]).documents.find((d) => d.id === grandId)!;
+    expect(titled).toMatchObject({ title: "Half sizes", details: { content: "metadata", parentPage: childId, rootPage: pageId, folder: "Repair procedures / Re-tipping prongs / Ring sizing" } });
+    expect(titled.details!.modifiedAt).toBeUndefined();
+    expect(seen.has(childId) && seen.has(grandId)).toBe(true);
+    // Untitled, it goes by its first line.
+    expect(fileDocuments([board(), page()], [], contents, [child({ title: "  " })]).documents.find((d) => d.id === childId)!.title).toBe("Use the steel mandrel.");
+  });
+
+  it("leaves out a child page an exclusion covers by its folders, and never makes a page the events name a child", () => {
+    const excluded = fileDocuments([board(), page()], parseFileSearchExclusions("notion:Re-tipping prongs"), contents, [child()]);
+    expect(excluded.documents.map((d) => d.id)).not.toContain(childId);
+    expect(excluded.counts.excluded).toBe(1);
+    expect(excluded.seen.has(childId)).toBe(true);
+    // The page the events name keeps its own place, whatever a block says.
+    const named = fileDocuments([board(), page()], [], contents, [child({ documentId: pageId, ref: `notion:page:${PAGE}`, title: "Loop", root: childId })]);
+    expect(named.documents.find((d) => d.id === pageId)).toMatchObject({ title: "Re-tipping prongs", details: { folder: "Repair procedures" } });
+    expect(named.documents.find((d) => d.id === pageId)!.details!.parentPage).toBeUndefined();
+    expect(named.documents.filter((d) => d.id === pageId)).toHaveLength(1);
+    const self = fileDocuments([board(), page()], [], contents, [child({ root: childId })]);
+    expect(self.documents.map((d) => d.id)).not.toContain(childId);
+  });
+
+  it("keeps a child page's passages only while the events say nothing of its top page, and no page once its connector's content is off", () => {
+    const indexed = { id: childId, title: "Ring sizing", version: "v", source: "notion", details: { kind: "page", folder: "Repair procedures / Re-tipping prongs", rootPage: pageId } };
+    expect(keepIndexedFile(indexed, { seen: new Set() }, [])).toBe(true);
+    expect(keepIndexedFile(indexed, { seen: new Set([pageId]) }, [])).toBe(false);
+    expect(keepIndexedFile(indexed, { seen: new Set() }, parseFileSearchExclusions("notion:Re-tipping prongs"))).toBe(false);
+    expect(keepIndexedFile(indexed, { seen: new Set() }, [], new Set(["notion"]))).toBe(true);
+    expect(keepIndexedFile(indexed, { seen: new Set() }, [], new Set(["dropbox"]))).toBe(false);
+    const top = { id: pageId, title: "Re-tipping prongs", version: "v", source: "notion", details: { kind: "page" } };
+    expect(keepIndexedFile(top, { seen: new Set() }, [], new Set())).toBe(false);
+    const sheet = { id: "files/dropbox/dropbox:file:a", title: "A.txt", version: "v", source: "dropbox", details: { kind: "document" } };
+    expect(keepIndexedFile(sheet, { seen: new Set() }, [], new Set())).toBe(true);
+  });
+
+  it("titles a page by its first line, and names an untitled page's folder", () => {
+    expect(pageTitleFromText("\n\n## Sizing\nBody")).toBe("Sizing");
+    expect(pageTitleFromText("")).toBe("");
+    expect(pageTitleFromText("x".repeat(100))).toBe("x".repeat(80));
+    expect(pageFolderName("  Ring\n sizing ")).toBe("Ring sizing");
+    expect(pageFolderName(" ")).toBe("Untitled page");
   });
 });
 
 describe("helpers", () => {
   it("reads content under the documented limits", () => {
-    expect(FILE_CONTENT_LIMITS).toEqual({ maxFileBytes: 10 * 1024 * 1024, maxChars: 50_000, maxFilesPerSync: 200, maxBytesPerSync: 100 * 1024 * 1024, maxAttempts: 3 });
+    expect(FILE_CONTENT_LIMITS).toEqual({ maxFileBytes: 10 * 1024 * 1024, maxChars: 50_000, maxFilesPerSync: 200, maxBytesPerSync: 100 * 1024 * 1024, maxAttempts: 3, maxPageDepth: 3, maxChecksPerSync: 200 });
   });
 
   it("knows a busy vendor by 429 and 503", () => {
