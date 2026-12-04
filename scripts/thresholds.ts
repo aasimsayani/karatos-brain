@@ -69,7 +69,7 @@ interface Suggestion {
   change: string | null;
   sample: number;
   confidence: string | null;
-  distribution: { median: number; p90: number; max: number } | null;
+  distribution: { median: number; p90: number; max: number; p10?: number } | null;
   wouldRaise: { current: number; suggested: number | null; of: number; what: string };
   reason?: string;
 }
@@ -117,7 +117,10 @@ export function renderThresholds(report: ThresholdsCliReport): string {
     const head = s.suggested === null ? `keep ${s.current}${unit}: no suggestion` : `${s.current}${unit} -> ${s.suggested}${unit} (${s.change}, ${s.confidence} confidence)`;
     lines.push(`${name(s)}: ${head}`);
     if (s.reason) lines.push(`  ${s.reason}`);
-    if (s.distribution) lines.push(`  ${s.sample} observed: median ${s.distribution.median}, 90th percentile ${s.distribution.p90}, longest ${s.distribution.max}`);
+    if (s.distribution) {
+      const p10 = s.distribution.p10 === undefined ? "" : `10th percentile ${s.distribution.p10}, `;
+      lines.push(`  ${s.sample} observed: median ${s.distribution.median}, ${p10}90th percentile ${s.distribution.p90}, longest ${s.distribution.max}`);
+    }
     const raised = s.wouldRaise;
     lines.push(`  ${raised.what} raised: ${raised.current} of ${raised.of} now${raised.suggested === null ? "" : `, ${raised.suggested} at the suggestion`}`);
   }

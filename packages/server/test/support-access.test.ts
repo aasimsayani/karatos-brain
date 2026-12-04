@@ -29,7 +29,7 @@ const SUPPORT_KEY = newKey("s");
 const SUPPORT_ROUTES = ["GET /v1/integrations", "GET /v1/support/status"];
 
 const NOW = new Date("2026-11-12T15:30:00Z");
-/** The store tuned two limits, and gave one jeweler (named like the seeded customer) a rate of their own. */
+/** The store tuned four limits, and gave one jeweler (named like the seeded customer) a rate of their own. */
 const LIMITS = instanceLimits(
   loadInstanceConfig({
     INSTANCE_NAME: "Example Jewelers",
@@ -38,6 +38,8 @@ const LIMITS = instanceLimits(
     SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres",
     VIP_LAPSED_DAYS: "200",
     CASH_DEPOSIT_LAG_DAYS: "5",
+    CUSTOM_ORDER_AT_RISK_DAYS: "10",
+    APPRAISAL_UPDATE_YEARS: "2",
     BENCH_LABOR_RATE: "50, Zephyrine=81",
   }),
 );
@@ -417,6 +419,13 @@ describe("GET /v1/support/status", () => {
         MEMO_WARNING_DAYS: { value: 14, default: 14, isDefault: true },
         INVOICE_OVERDUE_DAYS: { value: 30, default: 30, isDefault: true },
         CASH_DEPOSIT_LAG_DAYS: { value: 5, default: 3, isDefault: false },
+        CASH_DEPOSIT_WINDOW_DAYS: { value: 30, default: 30, isDefault: true },
+        CUSTOM_ORDER_AT_RISK_DAYS: { value: 10, default: 7, isDefault: false },
+        APPRAISAL_UPDATE_YEARS: { value: 2, default: 3, isDefault: false },
+        CAMPAIGN_MEASURE_DAYS: { value: 14, default: 14, isDefault: true },
+        STRUCTURING_REVIEW_DAYS: { value: 30, default: 30, isDefault: true },
+        WARRANTY_REVIEW_DAYS: { value: 90, default: 90, isDefault: true },
+        REORDER_SALES_DAYS: { value: 60, default: 60, isDefault: true },
       },
       departments: ["sales", "inventory"],
       integrations: [

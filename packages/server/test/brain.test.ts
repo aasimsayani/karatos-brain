@@ -237,3 +237,97 @@ describe("the store's hours", () => {
     ).toEqual(["rec_buying_memo_M1", "rec_clienteling_lapsed_c1", "rec_clienteling_missed_calls", "rec_clienteling_occasion_c1_birthday", "rec_finance_cash_gap", "rec_finance_overdue_receivables"]);
   });
 });
+
+describe("the remaining retail day limits", () => {
+  it("runs custom orders', appraisals', marketing's, finance's, compliance's and inventory's rules with the instance's own limits, and the defaults without them", async () => {
+    const event = (n: number, type: string, payload: Record<string, unknown>, occurredAt: string) => ({
+      id: `evt_last_${n}`,
+      organizationId: ORG,
+      source: "manual",
+      type,
+      occurredAt,
+      receivedAt: occurredAt,
+      idempotencyKey: `last:${n}`,
+      payload,
+    });
+    const cash = (saleId: string, cents: number, customerId?: string) => ({
+      saleId,
+      channel: "store",
+      lines: [{ sku: `SKU-${saleId}`, quantity: 1, unitPriceCents: cents }],
+      totalCents: cents,
+      payments: [{ method: "cash", amountCents: cents }],
+      ...(customerId ? { customerId } : {}),
+    });
+    const card = (saleId: string, sku: string) => ({ saleId, channel: "store", lines: [{ sku, quantity: 1, unitPriceCents: 80_000 }], totalCents: 80_000, payments: [{ method: "card", amountCents: 80_000 }] });
+    const run = async (options: Partial<InstancePipelineOptions>) => {
+      const memory = new InMemoryStore();
+      const brain = createInstancePipeline({
+        memory,
+        documentation: new StaticDocumentationSource([]),
+        departments: ["custom_orders", "appraisals", "marketing", "finance", "compliance", "inventory", "buying", "sales"],
+        ...options,
+      });
+      const sends = [
+        event(1, "custom_order.created", { orderId: "CO1", customerId: "c1", description: "Pendant", quotedCents: 120_000, dueBy: "2026-10-12" }, "2026-09-28T12:00:00Z"),
+        event(2, "appraisal.completed", { appraisalId: "A1", customerId: "c1", itemDescription: "Ring", appraisedValueCents: 900_000, purpose: "insurance" }, "2024-09-01T12:00:00Z"),
+        event(3, "campaign.sent", { campaignId: "C1", name: "Autumn email", channel: "email", costCents: 20_000 }, "2026-09-25T12:00:00Z"),
+        event(4, "sale.completed", cash("CASH1", 100_000), "2026-08-20T12:00:00Z"),
+        event(5, "sale.completed", cash("CASH2", 600_000, "c9"), "2026-08-10T12:00:00Z"),
+        event(6, "sale.completed", cash("CASH3", 600_000, "c9"), "2026-09-30T18:00:00Z"),
+        event(
+          7,
+          "supplier_invoice.line_imported",
+          {
+            lineId: "supplier:test_supplier:invoice:D1:0",
+            supplier: "test_supplier",
+            documentType: "invoice",
+            documentNumber: "D1",
+            documentDate: "2026-05-01",
+            sku: "TEST-D1",
+            amountCents: 100_000,
+            diamond: "natural",
+            warrantyStatement: "none",
+            kimberleyProcess: false,
+            currency: "USD",
+          },
+          "2026-05-01T12:00:00Z",
+        ),
+        event(8, "inventory.received", { sku: "P1", title: "Piece P1", category: "ring", costCents: 30_000, retailPriceCents: 80_000, quantity: 3 }, "2026-05-01T12:00:00Z"),
+        event(9, "sale.completed", card("P1-A", "P1"), "2026-07-20T12:00:00Z"),
+        event(10, "sale.completed", card("P1-B", "P1"), "2026-09-30T12:00:00Z"),
+      ];
+      for (const e of sends) await brain.ingest(e);
+      vi.useFakeTimers({ now: new Date("2026-10-02T15:00:00Z"), toFake: ["Date"] });
+      try {
+        return (await brain.reason(ORG)).map((r) => r.id.replace(/_2026-10-02$/, "")).sort();
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    // An order due in 10 days, a 2-year-old appraisal, a campaign 7 days out, cash 43 days old, one customer's cash 51 days
+    // apart, a supplier invoice 154 days old and a piece's second sale 72 days after its first: none inside 7 days, 3 years,
+    // 14, 30, 30, 90 or 60 days.
+    expect(await run({})).toEqual([]);
+    expect(
+      await run({
+        retailLimits: {
+          customOrderAtRiskDays: 10,
+          appraisalUpdateYears: 2,
+          campaignMeasureDays: 7,
+          cashDepositWindowDays: 45,
+          structuringReviewDays: 60,
+          warrantyReviewDays: 180,
+          reorderSalesDays: 90,
+        },
+      }),
+    ).toEqual([
+      "rec_appraisals_update_A1",
+      "rec_compliance_structuring_c9",
+      "rec_compliance_warranty_test_supplier_invoice_D1",
+      "rec_custom_orders_at_risk_CO1",
+      "rec_finance_cash_gap",
+      "rec_inventory_reorder_P1",
+      "rec_marketing_roi_C1",
+    ]);
+  });
+});

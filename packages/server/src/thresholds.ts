@@ -6,6 +6,8 @@ import {
   calendarDaysSince,
   CASH_DEPOSIT_LAG_DAYS,
   CUSTOM_DONE_STAGES,
+  CUSTOM_LATE_STAGES,
+  CUSTOM_ORDER_AT_RISK_DAYS,
   CUSTOM_ORDER_STALLED_DAYS,
   customerLinks,
   daysBetween,
@@ -41,6 +43,7 @@ export const CALIBRATED_SETTINGS = [
   "INVENTORY_AGED_DAYS",
   "REPAIR_PICKUP_REMINDER_DAYS",
   "CUSTOM_ORDER_STALLED_DAYS",
+  "CUSTOM_ORDER_AT_RISK_DAYS",
   "VIP_LAPSED_DAYS",
   "INVOICE_OVERDUE_DAYS",
   "CASH_DEPOSIT_LAG_DAYS",
@@ -49,6 +52,11 @@ export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
 /** A suggestion is the value this share of the store's own history stays within: the slowest or worst tenth is raised. */
 export const THRESHOLD_PERCENTILE = 0.9;
+/**
+ * For a limit the rule raises at or under, such as the days a custom order has left before its due date, the worst
+ * tenth is the lowest: the suggestion is drawn from this percentile instead.
+ */
+export const THRESHOLD_LOW_PERCENTILE = 0.1;
 /** No suggestion is made from fewer observations than this. */
 export const THRESHOLD_MIN_SAMPLE = 20;
 /** Below this many observations a suggestion's confidence is low; below THRESHOLD_HIGH_SAMPLE, medium. */
@@ -68,6 +76,7 @@ const LOSS_PERCENT_RANGE = { min: 0.1, max: 50 };
 const AGED_DAYS_RANGE = { min: 1, max: 1095 };
 const PICKUP_DAYS_RANGE = { min: 1, max: 365 };
 const STALLED_DAYS_RANGE = { min: 1, max: 365 };
+const AT_RISK_DAYS_RANGE = { min: 1, max: 90 };
 const LAPSED_DAYS_RANGE = { min: 30, max: 1825 };
 const OVERDUE_DAYS_RANGE = { min: 1, max: 365 };
 const DEPOSIT_LAG_RANGE = { min: 1, max: 14 };
@@ -100,8 +109,11 @@ export interface ThresholdSuggestion {
   sample: number;
   minimumSample: number;
   confidence: Confidence | null;
-  /** The store's own distribution, in the setting's unit, when there is any sample. */
-  distribution: { median: number; p90: number; max: number } | null;
+  /**
+   * The store's own distribution, in the setting's unit, when there is any sample. `p10` is there for a limit the
+   * rule raises at or under, whose suggestion is drawn from the 10th percentile.
+   */
+  distribution: { median: number; p90: number; max: number; p10?: number } | null;
   /** How many the rule would have raised over the period: at the current value, and at the suggested one. */
   wouldRaise: { current: number; suggested: number | null; of: number; what: string };
   /** What was measured, in a sentence. */
@@ -150,6 +162,8 @@ interface Measured<T> {
   raises: (observed: T, threshold: number) => boolean;
   /** The suggested threshold from the percentile, within the setting's bounds. */
   suggest: (p90: number) => number;
+  /** "low" for a limit the rule raises at or under: the suggestion is drawn from THRESHOLD_LOW_PERCENTILE. */
+  tail?: "low";
   /** In the setting's unit, for the distribution. */
   shown: (n: number) => number;
   what: string;
@@ -161,7 +175,8 @@ function suggestion<T>(m: Measured<T>): ThresholdSuggestion {
   const sorted = sortNumbers(m.sample);
   const count = (threshold: number) => m.judged.filter((o) => m.raises(o, threshold)).length;
   const enough = sorted.length >= THRESHOLD_MIN_SAMPLE;
-  const suggested = enough ? m.suggest(percentile(sorted, THRESHOLD_PERCENTILE)) : null;
+  const low = m.tail === "low";
+  const suggested = enough ? m.suggest(percentile(sorted, low ? THRESHOLD_LOW_PERCENTILE : THRESHOLD_PERCENTILE)) : null;
   return {
     setting: m.setting,
     ...(m.stage !== undefined ? { stage: m.stage } : {}),
@@ -173,7 +188,12 @@ function suggestion<T>(m: Measured<T>): ThresholdSuggestion {
     minimumSample: THRESHOLD_MIN_SAMPLE,
     confidence: enough ? confidenceFor(sorted.length) : null,
     distribution: sorted.length
-      ? { median: m.shown(percentile(sorted, 0.5)), p90: m.shown(percentile(sorted, THRESHOLD_PERCENTILE)), max: m.shown(sorted.at(-1)!) }
+      ? {
+          median: m.shown(percentile(sorted, 0.5)),
+          p90: m.shown(percentile(sorted, THRESHOLD_PERCENTILE)),
+          max: m.shown(sorted.at(-1)!),
+          ...(low ? { p10: m.shown(percentile(sorted, THRESHOLD_LOW_PERCENTILE)) } : {}),
+        }
       : null,
     wouldRaise: { current: count(m.current), suggested: suggested === null ? null : count(suggested), of: m.judged.length, what: m.what },
     basis: m.basis,
@@ -391,6 +411,44 @@ export function customOrderSpells(signals: readonly Signal[], from: string, to: 
       const next = list[i + 1];
       out.push({ days: daysBetween(s.observedAt, next ? next.observedAt : to), ended: next !== undefined });
     });
+  }
+  return out;
+}
+
+/** How many calendar days a custom order had left before its due date when its work left the early stages, or has now. */
+interface OrderSlack {
+  days: number;
+  /** True when the order reached finishing, ready or delivered; false when it is still early in the work. */
+  reached: boolean;
+}
+
+const REACHED_STAGES: readonly string[] = CUSTOM_LATE_STAGES.filter((stage) => stage !== "cancelled");
+
+/**
+ * For each custom order taken in the period, the calendar days before its due date (negative after it) on the day
+ * it first reached finishing, ready or delivered: the moment the progress rule stops calling it at risk, counted
+ * the way the rule counts days left. An order not there yet is judged by its days left now, as the rule judges it.
+ * An order whose latest stage is cancelled is left out, and so is one with no due date the rule can read.
+ */
+export function customOrderSlack(signals: readonly Signal[], from: string, to: string): OrderSlack[] {
+  const records = new Map<string, Signal[]>();
+  for (const s of signals) {
+    if ((s.kind !== "custom.order" && s.kind !== "custom.stage") || s.observedAt > to) continue;
+    records.set(subjectKey(s), [...(records.get(subjectKey(s)) ?? []), s]);
+  }
+  const out: OrderSlack[] = [];
+  for (const key of [...records.keys()].sort()) {
+    const list = records.get(key)!.sort(byTime);
+    const orders = list.filter((s) => s.kind === "custom.order");
+    const stages = list.filter((s) => s.kind === "custom.stage");
+    // Taken in the period: its first order record. The due date is the latest one, as the rule reads it.
+    if (orders.length === 0 || stages.length === 0 || !inPeriod(orders[0]!.observedAt, from, to)) continue;
+    const due = value<{ dueBy?: string }>(orders.at(-1)!).dueBy;
+    if (typeof due !== "string" || !DATE.test(due)) continue;
+    if (value<{ stage: string }>(stages.at(-1)!).stage === "cancelled") continue;
+    const reached = stages.find((s) => REACHED_STAGES.includes(value<{ stage: string }>(s).stage));
+    // Days left, as the rule counts them; written 0 - n so a due date reached that day is 0, not -0.
+    out.push({ days: 0 - calendarDaysSince(due, reached ? reached.observedAt : to), reached: reached !== undefined });
   }
   return out;
 }
@@ -664,6 +722,25 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
       what: "custom order stages",
       basis: `Whole days a custom order spent at an unfinished stage before its next stage was recorded, for stages entered in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, at least 1 day.`,
       tooFew: "finished custom order stages",
+    }),
+  );
+
+  const slack = customOrderSlack(input.benchSignals, from, to);
+  suggestions.push(
+    suggestion({
+      setting: "CUSTOM_ORDER_AT_RISK_DAYS",
+      unit: "days",
+      current: limits.customOrderAtRiskDays ?? CUSTOM_ORDER_AT_RISK_DAYS,
+      sample: slack.filter((o) => o.reached).map((o) => o.days),
+      judged: slack.map((o) => o.days),
+      // The rule raises an order still early in the work with this many days left, or fewer.
+      raises: (days, limit) => days <= limit,
+      suggest: (p10) => clamp(p10, AT_RISK_DAYS_RANGE),
+      tail: "low",
+      shown: (n) => n,
+      what: "custom orders taken in the period",
+      basis: `Calendar days before its due date that a custom order first reached finishing, ready or delivered, for orders taken in the period; a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, so an order is raised once it is running later than nine in ten of the store's orders did, from 1 to 90 days.`,
+      tooFew: "custom orders that reached finishing",
     }),
   );
 

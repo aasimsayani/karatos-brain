@@ -141,6 +141,22 @@ describe("thresholds report", () => {
         "",
       ].join("\n"),
     );
+    const atRisk = {
+      setting: "CUSTOM_ORDER_AT_RISK_DAYS",
+      unit: "days",
+      current: 7,
+      suggested: 4,
+      change: "lower",
+      sample: 25,
+      confidence: "low",
+      distribution: { median: 10, p90: 10, max: 10, p10: 4 },
+      wouldRaise: { current: 6, suggested: 5, of: 26, what: "custom orders taken in the period" },
+    };
+    expect(renderThresholds(report({ suggestions: [atRisk] })).split("\n").slice(2, 5)).toEqual([
+      "CUSTOM_ORDER_AT_RISK_DAYS: 7 days -> 4 days (lower, low confidence)",
+      "  25 observed: median 10, 10th percentile 4, 90th percentile 10, longest 10",
+      "  custom orders taken in the period raised: 6 of 26 now, 5 at the suggestion",
+    ]);
     expect(renderThresholds(report({ truncated: true, suggestions: [] }))).toBe(
       "Threshold suggestions, 2026-06-05 to 2026-12-01 (America/Chicago). Suggestions only: nothing here changes a setting.\n\nThe history went past what one read takes, so its oldest part was left out.\n\n",
     );

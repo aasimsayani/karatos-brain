@@ -12,6 +12,7 @@ import {
   FINANCE_KINDS,
   invoiceLateness,
   createBrainApp,
+  customOrderSlack,
   customOrderSpells,
   createInstancePipeline,
   percentile,
@@ -25,6 +26,7 @@ import {
   stockSittings,
   suggestThresholds,
   SUPPORT_KEY_REFUSAL,
+  THRESHOLD_LOW_PERCENTILE,
   THRESHOLD_MIN_SAMPLE,
   THRESHOLD_SIGNAL_LIMIT,
   thresholdPeriod,
@@ -210,7 +212,7 @@ describe("threshold suggestions from the store's history", () => {
 
     // An empty store: no suggestion anywhere, every one with a reason.
     const empty = await readThresholdSuggestions(new InMemoryStore(), ORG, SETTINGS, NOW, 180);
-    expect(empty.suggestions).toHaveLength(14);
+    expect(empty.suggestions).toHaveLength(15);
     for (const s of empty.suggestions) {
       expect(s.suggested, s.setting).toBeNull();
       expect(s.reason, s.setting).toMatch(/^there are no /);
@@ -1134,5 +1136,195 @@ describe("measured the way the clienteling and finance rules measure", () => {
       { days: 3, deposited: true },
       { days: 3, deposited: false },
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Custom orders' at-risk lead
+
+const DAY_MS = 86_400_000;
+const dayOf = (iso: string) => iso.slice(0, 10);
+/**
+ * A custom order taken at `at`, due 40 days later, that went to setting the next day and reached finishing `left`
+ * calendar days before its due date (negative after it), then ready the day after; or stayed in setting (null).
+ */
+async function dueOrder(send: Send, org: string, id: string, at: string, left: number | null, due = dayOf(plus(at, 40 * DAY_MS))) {
+  await send(org, "custom_order.created", { orderId: id, customerId: `pos:customer:${id}`, description: "Pendant", quotedCents: 120_000, dueBy: due }, at);
+  await send(org, "custom_order.stage_changed", { orderId: id, stage: "setting" }, plus(at, DAY_MS));
+  if (left === null) return;
+  const finishing = plus(`${due}T15:00:00.000Z`, -left * DAY_MS);
+  await send(org, "custom_order.stage_changed", { orderId: id, stage: "finishing" }, finishing);
+  await send(org, "custom_order.stage_changed", { orderId: id, stage: "ready" }, plus(finishing, DAY_MS));
+}
+
+/**
+ * 25 orders that reached finishing (20 of them 10 days before their due date, 3 of them 4 days before, 2 of them 2 days
+ * after), one in setting now with 5 days left, and one cancelled.
+ */
+async function dueHistory(send: Send, org: string) {
+  const left = [...Array(20).fill(10), ...Array(3).fill(4), ...Array(2).fill(-2)] as number[];
+  for (const [i, l] of left.entries()) await dueOrder(send, org, `D${i}`, plus("2026-09-01T15:00:00.000Z", i * DAY_MS), l);
+  await dueOrder(send, org, "DOPEN", "2026-11-20T15:00:00.000Z", null, "2026-12-06");
+  await dueOrder(send, org, "DGONE", "2026-11-20T15:00:00.000Z", null, "2026-12-03");
+  await send(org, "custom_order.stage_changed", { orderId: "DGONE", stage: "cancelled" }, "2026-11-25T15:00:00.000Z");
+}
+
+describe("threshold suggestions for custom orders' at-risk lead", () => {
+  const AT_RISK: ThresholdSettings = { storeHours: HOURS, retailLimits: { customOrderAtRiskDays: 7 } };
+
+  it("suggests the lead from the orders that reached finishing latest, with the evidence", async () => {
+    const { memory, send } = brain();
+    await dueHistory(send, ORG);
+    const report = await readThresholdSuggestions(memory, ORG, AT_RISK, NOW, 180);
+    expect(THRESHOLD_LOW_PERCENTILE).toBe(0.1);
+    expect(find(report, "CUSTOM_ORDER_AT_RISK_DAYS")).toEqual({
+      setting: "CUSTOM_ORDER_AT_RISK_DAYS",
+      unit: "days",
+      current: 7,
+      suggested: 4,
+      change: "lower",
+      sample: 25,
+      minimumSample: 20,
+      confidence: "low",
+      // The 10th percentile is the third-latest of 25: 4 days before the due date.
+      distribution: { median: 10, p90: 10, max: 10, p10: 4 },
+      // At 7 days: the 5 that reached finishing 4 days before or after their due date, and the open order with 5 days left.
+      // At 4: the same 5, but not the open order yet.
+      wouldRaise: { current: 6, suggested: 5, of: 26, what: "custom orders taken in the period" },
+      basis: expect.stringMatching(/^Calendar days before its due date that a custom order first reached finishing, ready or delivered.*10th percentile.*from 1 to 90 days\.$/),
+    });
+    // The other settings' distributions carry no 10th percentile.
+    expect(find(report, "CUSTOM_ORDER_STALLED_DAYS").distribution).not.toHaveProperty("p10");
+  });
+
+  it("judges against the instance's own lead, and the default without one", async () => {
+    const { memory, send } = brain();
+    await dueHistory(send, ORG);
+    const wide = find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, retailLimits: { customOrderAtRiskDays: 10 } }, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS");
+    expect(wide).toMatchObject({ current: 10, suggested: 4, change: "lower", wouldRaise: { current: 26, suggested: 5, of: 26 } });
+    const plain = find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS");
+    expect(plain).toMatchObject({ current: 7, wouldRaise: { current: 6 } });
+    const tight = find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, retailLimits: { customOrderAtRiskDays: 3 } }, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS");
+    expect(tight).toMatchObject({ current: 3, suggested: 4, change: "raise", wouldRaise: { current: 2, suggested: 5 } });
+  });
+
+  it("never suggests from too little, and says why", async () => {
+    const { memory, send } = brain();
+    for (let i = 0; i < 19; i++) await dueOrder(send, ORG, `F${i}`, plus("2026-09-01T15:00:00.000Z", i * DAY_MS), 6);
+    const report = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180);
+    expect(find(report, "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ current: 7, suggested: null, change: null, confidence: null, sample: 19, distribution: { median: 6, p10: 6 } });
+    expect(find(report, "CUSTOM_ORDER_AT_RISK_DAYS").reason).toBe(
+      `only 19 custom orders that reached finishing in the period; at least ${THRESHOLD_MIN_SAMPLE} are needed before a suggestion means anything`,
+    );
+    const empty = find(await readThresholdSuggestions(new InMemoryStore(), ORG, { storeHours: HOURS }, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS");
+    expect(empty).toMatchObject({ suggested: null, sample: 0, distribution: null, wouldRaise: { current: 0, suggested: null, of: 0 } });
+    expect(empty.reason).toBe("there are no custom orders that reached finishing in the period, so there is nothing to suggest from");
+
+    await dueOrder(send, ORG, "F19", "2026-09-01T15:00:00.000Z", 6);
+    expect(find(await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ suggested: 6, change: "lower", confidence: "low" });
+  });
+
+  it("keeps the suggestion inside the setting's 1 to 90 days", async () => {
+    const early = brain();
+    for (let i = 0; i < 20; i++) await dueOrder(early.send, ORG, `E${i}`, plus("2026-06-10T15:00:00.000Z", i * HOUR), 120, "2026-11-20");
+    expect(find(await readThresholdSuggestions(early.memory, ORG, { storeHours: HOURS }, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ suggested: 90, change: "raise", distribution: { p10: 120 } });
+    const late = brain();
+    for (let i = 0; i < 20; i++) await dueOrder(late.send, ORG, `L${i}`, plus("2026-09-01T15:00:00.000Z", i * HOUR), -5);
+    expect(find(await readThresholdSuggestions(late.memory, ORG, { storeHours: HOURS }, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ suggested: 1, change: "lower", distribution: { p10: -5 } });
+    const sameDay = brain();
+    for (let i = 0; i < 20; i++) await dueOrder(sameDay.send, ORG, `S${i}`, plus("2026-09-01T15:00:00.000Z", i * HOUR), 0);
+    expect(find(await readThresholdSuggestions(sameDay.memory, ORG, { storeHours: HOURS }, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ suggested: 1, distribution: { p10: 0 } });
+  });
+
+  it("reads only the organization's own history", async () => {
+    const { memory, send } = brain();
+    await dueHistory(send, ORG);
+    // Another store whose orders all reach finishing 20 days ahead, in the same database.
+    for (let i = 0; i < 30; i++) await dueOrder(send, OTHER, `O${i}`, plus("2026-09-01T15:00:00.000Z", i * HOUR), 20);
+    const ours = await readThresholdSuggestions(memory, ORG, AT_RISK, NOW, 180);
+    const alone = brain();
+    await dueHistory(alone.send, ORG);
+    expect(ours).toEqual(await readThresholdSuggestions(alone.memory, ORG, AT_RISK, NOW, 180));
+    expect(find(await readThresholdSuggestions(memory, OTHER, AT_RISK, NOW, 180), "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ sample: 30, suggested: 20, change: "raise" });
+    const leaky = { recentSignals: async (_org: string, limit: number, kinds?: readonly string[]) => memory.recentSignals(OTHER, limit, kinds).then(async (o) => [...o, ...(await memory.recentSignals(ORG, limit, kinds))]) };
+    expect(await readThresholdSuggestions(leaky, ORG, AT_RISK, NOW, 180)).toEqual(ours);
+  });
+
+  it("gives the same report whatever order the signals come in", async () => {
+    const { memory, send } = brain();
+    await dueHistory(send, ORG);
+    const bench = await memory.recentSignals(ORG, 10_000, BENCH_KINDS);
+    const shuffle = (list: Signal[]) => list.map((s, i) => [((i * 7919) % 101) + i / 1e6, s] as const).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
+    const input = { replySignals: [], stockSignals: [], settings: AT_RISK, now: NOW, days: 180 };
+    const forward = suggestThresholds({ ...input, benchSignals: bench });
+    expect(suggestThresholds({ ...input, benchSignals: shuffle(bench) })).toEqual(forward);
+    expect(suggestThresholds({ ...input, benchSignals: [...bench].reverse() })).toEqual(forward);
+    expect(find(forward, "CUSTOM_ORDER_AT_RISK_DAYS").sample).toBe(25);
+  });
+});
+
+describe("measured the way the at-risk rule measures", () => {
+  const FROM = "2026-11-01T00:00:00.000Z";
+  const benchOf = (memory: InMemoryStore) => memory.recentSignals(ORG, 10_000, BENCH_KINDS);
+
+  it("counts calendar days left on the day an order first reached finishing, ready or delivered, or left now", async () => {
+    const { memory, send } = brain();
+    const stage = (id: string, s: string, at: string) => send(ORG, "custom_order.stage_changed", { orderId: id, stage: s }, at);
+    const create = (id: string, at: string, dueBy: string) => send(ORG, "custom_order.created", { orderId: id, customerId: `pos:customer:${id}`, description: "Ring", quotedCents: 90_000, dueBy }, at);
+    // Reached finishing late in the evening, 3 calendar days before its due date, then went back to setting: the first time counts.
+    await create("A", "2026-11-02T15:00:00.000Z", "2026-11-20");
+    await stage("A", "finishing", "2026-11-17T23:30:00.000Z");
+    await stage("A", "setting", "2026-11-18T15:00:00.000Z");
+    // Straight to ready, 2 days after its due date.
+    await create("B", "2026-11-02T15:00:00.000Z", "2026-11-10");
+    await stage("B", "ready", "2026-11-12T15:00:00.000Z");
+    // Delivered without a ready record, on its due date.
+    await create("C", "2026-11-02T15:00:00.000Z", "2026-11-15");
+    await stage("C", "delivered", "2026-11-15T15:00:00.000Z");
+    // Its due date moved: the latest is the one the rule reads. Still in design, with 9 days left today.
+    await create("D", "2026-11-03T15:00:00.000Z", "2026-11-28");
+    await create("D", "2026-11-05T15:00:00.000Z", "2026-12-10");
+    // Past due and still in casting: -6 days.
+    await create("E", "2026-11-03T15:00:00.000Z", "2026-11-25");
+    await stage("E", "casting", "2026-11-04T15:00:00.000Z");
+    // Reaches finishing only after now: still open, 4 days left.
+    await create("F", "2026-11-03T15:00:00.000Z", "2026-12-05");
+    await stage("F", "finishing", "2026-12-02T15:00:00.000Z");
+    // Cancelled: the rule no longer judges it, so it is left out, even after reaching finishing.
+    await create("G", "2026-11-03T15:00:00.000Z", "2026-11-20");
+    await stage("G", "finishing", "2026-11-10T15:00:00.000Z");
+    await stage("G", "cancelled", "2026-11-12T15:00:00.000Z");
+    // Taken before the period, or after now: not in it.
+    await create("H", "2026-10-30T15:00:00.000Z", "2026-11-20");
+    await create("I", "2026-12-02T15:00:00.000Z", "2026-12-20");
+    // A stage with no order: the rule never sees it.
+    await stage("STRAY", "finishing", "2026-11-05T15:00:00.000Z");
+    // Taken before the period, with its due date changed in it: still taken before.
+    await create("J", "2026-10-28T15:00:00.000Z", "2026-11-20");
+    await create("J", "2026-11-06T15:00:00.000Z", "2026-11-22");
+    // Cancelled, then taken up again in casting: cancelling isn't reaching finishing, so it is judged by its 2 days left.
+    await create("K", "2026-11-03T15:00:00.000Z", "2026-12-03");
+    await stage("K", "cancelled", "2026-11-06T15:00:00.000Z");
+    await stage("K", "casting", "2026-11-08T15:00:00.000Z");
+    expect(customOrderSlack(await benchOf(memory), FROM, NOW)).toEqual([
+      { days: 3, reached: true },
+      { days: -2, reached: true },
+      { days: 0, reached: true },
+      { days: 9, reached: false },
+      { days: -6, reached: false },
+      { days: 4, reached: false },
+      { days: 2, reached: false },
+    ]);
+  });
+
+  it("leaves out an order whose due date it can't read, or with no stage", () => {
+    const signal = (id: string, kind: string, value: Record<string, unknown>, observedAt: string): Signal =>
+      ({ id, organizationId: ORG, kind, subject: { kind: "custom_order", id: "X" }, value, confidence: 1, derivedFromEventIds: [id], observedAt }) as Signal;
+    const stage = signal("s1", "custom.stage", { stage: "design" }, "2026-11-02T15:00:00.000Z");
+    expect(customOrderSlack([signal("o1", "custom.order", { orderId: "X" }, "2026-11-02T15:00:00.000Z"), stage], FROM, NOW)).toEqual([]);
+    expect(customOrderSlack([signal("o1", "custom.order", { orderId: "X", dueBy: "soon" }, "2026-11-02T15:00:00.000Z"), stage], FROM, NOW)).toEqual([]);
+    expect(customOrderSlack([signal("o1", "custom.order", { orderId: "X", dueBy: "2026-12-04" }, "2026-11-02T15:00:00.000Z"), stage], FROM, NOW)).toEqual([{ days: 3, reached: false }]);
+    // An order record with no stage record: the rule never judges it.
+    expect(customOrderSlack([signal("o1", "custom.order", { orderId: "X", dueBy: "2026-12-04" }, "2026-11-02T15:00:00.000Z")], FROM, NOW)).toEqual([]);
   });
 });
