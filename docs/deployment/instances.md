@@ -102,7 +102,7 @@ Once the store has some history, [threshold calibration](../thresholds.md) sugge
 
 ## Retail day limits
 
-[Retail rules](../departments/README.md#retail-day-limits) raise something after a number of days: aged stock, a finished repair waiting for its customer, a custom order stuck at one stage, a missed call, a lapsed VIP, an upcoming occasion, a memo coming due, an overdue invoice and cash not yet deposited. Each is a plain setting checked when the instance starts; one it can't read stops it, naming the setting. Leaving them unset keeps the rules as they always were.
+[Retail rules](../departments/README.md#retail-day-limits) raise something after a number of days: aged stock, a finished repair waiting for its customer, a custom order stuck at one stage, a missed call, a lapsed VIP, an upcoming occasion, a memo coming due, an overdue invoice, cash not yet deposited, a custom order at risk of missing its date, an old insurance appraisal, a campaign ready to measure, cash payments to review, diamond paperwork to chase and a piece to reorder. Each is a plain setting checked when the instance starts; one it can't read stops it, naming the setting. Leaving them unset keeps the rules as they always were.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -115,9 +115,16 @@ Once the store has some history, [threshold calibration](../thresholds.md) sugge
 | `OCCASION_LEAD_DAYS` | `21` | Days, 1 to 90, ahead that clienteling raises a consenting customer's birthday or anniversary |
 | `MEMO_WARNING_DAYS` | `14` | Days, 1 to 90, before a memo is due back that buying raises it |
 | `INVOICE_OVERDUE_DAYS` | `30` | Days, 1 to 365, past its due date that an unpaid invoice counts as overdue |
-| `CASH_DEPOSIT_LAG_DAYS` | `3` | Days, 1 to 14, cash sales have to reach the bank before finance compares them with cash deposits. Finance compares the last 30 days, so a longer lag would leave little to compare |
+| `CASH_DEPOSIT_LAG_DAYS` | `3` | Days, 1 to 14, cash sales have to reach the bank before finance compares them with cash deposits |
+| `CASH_DEPOSIT_WINDOW_DAYS` | `30` | Days, 7 to 90, of cash sales and cash deposits finance compares. Must be more than `CASH_DEPOSIT_LAG_DAYS`, or there would be no cash sales to compare; the instance won't start otherwise |
+| `CUSTOM_ORDER_AT_RISK_DAYS` | `7` | Days, 1 to 90, before its due date that custom orders raises an order still before finishing |
+| `APPRAISAL_UPDATE_YEARS` | `3` | Years, 1 to 10, after an insurance appraisal that appraisals offers the customer an update |
+| `CAMPAIGN_MEASURE_DAYS` | `14` | Days, 1 to 90, after a campaign is sent that marketing measures the sales attributed to it |
+| `STRUCTURING_REVIEW_DAYS` | `30` | Days, 7 to 365, of one customer's cash payments that compliance's structuring watch adds up for AML review. Set it from the store's written AML program; no law sets it |
+| `WARRANTY_REVIEW_DAYS` | `90` | Days, 7 to 365, back that compliance checks natural-diamond invoices and memos for their System of Warranties statement |
+| `REORDER_SALES_DAYS` | `60` | Days, 14 to 365, of recent sales the reorder rule counts when a piece is down to one or none |
 
-[Threshold calibration](../thresholds.md) suggests `INVENTORY_AGED_DAYS`, `REPAIR_PICKUP_REMINDER_DAYS`, `CUSTOM_ORDER_STALLED_DAYS`, `VIP_LAPSED_DAYS`, `INVOICE_OVERDUE_DAYS` and `CASH_DEPOSIT_LAG_DAYS` from the store's history. The others are the store's own choice: set `REPAIR_UNCLAIMED_DAYS` from the store's repair terms and its state's unclaimed property rules, `MEMO_WARNING_DAYS` from the suppliers' memo terms, and `MISSED_CALL_DAYS` and `OCCASION_LEAD_DAYS` from how the store wants to follow up.
+[Threshold calibration](../thresholds.md) suggests `INVENTORY_AGED_DAYS`, `REPAIR_PICKUP_REMINDER_DAYS`, `CUSTOM_ORDER_STALLED_DAYS`, `CUSTOM_ORDER_AT_RISK_DAYS`, `VIP_LAPSED_DAYS`, `INVOICE_OVERDUE_DAYS` and `CASH_DEPOSIT_LAG_DAYS` from the store's history. The others are the store's own choice: set `REPAIR_UNCLAIMED_DAYS` from the store's repair terms and its state's unclaimed property rules, `MEMO_WARNING_DAYS` from the suppliers' memo terms, `MISSED_CALL_DAYS` and `OCCASION_LEAD_DAYS` from how the store wants to follow up, `CASH_DEPOSIT_WINDOW_DAYS` from how often it reconciles cash, `APPRAISAL_UPDATE_YEARS` from its appraisal practice, `CAMPAIGN_MEASURE_DAYS` from the attribution window of whatever attributes sales to campaigns, `STRUCTURING_REVIEW_DAYS` from its AML program, `WARRANTY_REVIEW_DAYS` from how far back it wants to chase suppliers, and `REORDER_SALES_DAYS` from how fast its stock turns. The compliance numbers the law sets, such as Form 8300's $10,000, 24 hours and 15 days, aren't settings; see [what stays fixed](../departments/README.md#what-stays-fixed).
 
 ### What a store tuned
 

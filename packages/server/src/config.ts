@@ -14,7 +14,11 @@ import {
   type ProductionSettings,
 } from "@karatos/manufacturing";
 import {
+  APPRAISAL_UPDATE_YEARS,
+  CAMPAIGN_MEASURE_DAYS,
   CASH_DEPOSIT_LAG_DAYS,
+  CASH_DEPOSIT_WINDOW_DAYS,
+  CUSTOM_ORDER_AT_RISK_DAYS,
   CUSTOM_ORDER_STALLED_DAYS,
   DEFAULT_BRIEF_TIME_ZONE,
   DEFAULT_STORE_HOURS,
@@ -26,10 +30,13 @@ import {
   OCCASION_LEAD_DAYS,
   parseClosedDates,
   parseStoreHours,
+  REORDER_SALES_DAYS,
   REPAIR_PICKUP_REMINDER_DAYS,
   REPAIR_UNCLAIMED_DAYS,
   REPLY_BUSINESS_HOURS,
+  STRUCTURING_REVIEW_DAYS,
   VIP_LAPSED_DAYS,
+  WARRANTY_REVIEW_DAYS,
   type RetailDayLimits,
   type StoreHours,
 } from "@karatos/retail";
@@ -172,8 +179,22 @@ export const InstanceConfigSchema = z
   MEMO_WARNING_DAYS: z.coerce.number().int().min(1).max(90).default(MEMO_WARNING_DAYS),
   /** Days past its due date an unpaid invoice counts as overdue for finance. */
   INVOICE_OVERDUE_DAYS: z.coerce.number().int().min(1).max(365).default(INVOICE_OVERDUE_DAYS),
-  /** Days cash sales have before finance expects them in the bank. Up to 14, well inside the 30 days it compares. */
+  /** Days cash sales have before finance expects them in the bank. Up to 14, and less than CASH_DEPOSIT_WINDOW_DAYS. */
   CASH_DEPOSIT_LAG_DAYS: z.coerce.number().int().min(1).max(14).default(CASH_DEPOSIT_LAG_DAYS),
+  /** Days of cash sales and cash deposits finance compares. More than CASH_DEPOSIT_LAG_DAYS. */
+  CASH_DEPOSIT_WINDOW_DAYS: z.coerce.number().int().min(7).max(90).default(CASH_DEPOSIT_WINDOW_DAYS),
+  /** Days before its due date that custom orders raises an order still before finishing as at risk. */
+  CUSTOM_ORDER_AT_RISK_DAYS: z.coerce.number().int().min(1).max(90).default(CUSTOM_ORDER_AT_RISK_DAYS),
+  /** Years after an insurance appraisal that appraisals offers the customer an update. */
+  APPRAISAL_UPDATE_YEARS: z.coerce.number().int().min(1).max(10).default(APPRAISAL_UPDATE_YEARS),
+  /** Days after a campaign is sent that marketing measures what it brought in. */
+  CAMPAIGN_MEASURE_DAYS: z.coerce.number().int().min(1).max(90).default(CAMPAIGN_MEASURE_DAYS),
+  /** Days of one customer's cash payments compliance's structuring watch adds up: the store's AML program's choice. */
+  STRUCTURING_REVIEW_DAYS: z.coerce.number().int().min(7).max(365).default(STRUCTURING_REVIEW_DAYS),
+  /** Days back compliance checks natural-diamond invoices and memos for their System of Warranties statement. */
+  WARRANTY_REVIEW_DAYS: z.coerce.number().int().min(7).max(365).default(WARRANTY_REVIEW_DAYS),
+  /** Days of recent sales inventory's reorder rule counts. */
+  REORDER_SALES_DAYS: z.coerce.number().int().min(14).max(365).default(REORDER_SALES_DAYS),
   /**
    * Whole days a bench job can sit in a stage before it is raised as stuck: one number for every stage,
    * stages of their own ("casting=5, setting=3"), or both. See docs/departments/bench.md.
@@ -210,6 +231,11 @@ export const InstanceConfigSchema = z
   .refine((c) => c.REPAIR_UNCLAIMED_DAYS > c.REPAIR_PICKUP_REMINDER_DAYS, {
     path: ["REPAIR_UNCLAIMED_DAYS"],
     message: "must be more than REPAIR_PICKUP_REMINDER_DAYS",
+  })
+  // A lag as long as the window would leave no cash sales to compare.
+  .refine((c) => c.CASH_DEPOSIT_WINDOW_DAYS > c.CASH_DEPOSIT_LAG_DAYS, {
+    path: ["CASH_DEPOSIT_WINDOW_DAYS"],
+    message: "must be more than CASH_DEPOSIT_LAG_DAYS",
   });
 
 export type InstanceConfig = z.infer<typeof InstanceConfigSchema>;
@@ -236,13 +262,20 @@ export const RETAIL_LIMIT_SETTINGS = {
   MEMO_WARNING_DAYS: { key: "memoWarningDays", default: MEMO_WARNING_DAYS },
   INVOICE_OVERDUE_DAYS: { key: "invoiceOverdueDays", default: INVOICE_OVERDUE_DAYS },
   CASH_DEPOSIT_LAG_DAYS: { key: "cashDepositLagDays", default: CASH_DEPOSIT_LAG_DAYS },
+  CASH_DEPOSIT_WINDOW_DAYS: { key: "cashDepositWindowDays", default: CASH_DEPOSIT_WINDOW_DAYS },
+  CUSTOM_ORDER_AT_RISK_DAYS: { key: "customOrderAtRiskDays", default: CUSTOM_ORDER_AT_RISK_DAYS },
+  APPRAISAL_UPDATE_YEARS: { key: "appraisalUpdateYears", default: APPRAISAL_UPDATE_YEARS },
+  CAMPAIGN_MEASURE_DAYS: { key: "campaignMeasureDays", default: CAMPAIGN_MEASURE_DAYS },
+  STRUCTURING_REVIEW_DAYS: { key: "structuringReviewDays", default: STRUCTURING_REVIEW_DAYS },
+  WARRANTY_REVIEW_DAYS: { key: "warrantyReviewDays", default: WARRANTY_REVIEW_DAYS },
+  REORDER_SALES_DAYS: { key: "reorderSalesDays", default: REORDER_SALES_DAYS },
 } as const satisfies Record<string, { key: keyof RetailDayLimits; default: number }>;
 export type RetailLimitSetting = keyof typeof RETAIL_LIMIT_SETTINGS;
 
 /** The retail rules' day limits an instance sets. */
 export type RetailLimits = Required<RetailDayLimits>;
 
-/** The retail rules' day limits from their settings: INVENTORY_AGED_DAYS through CASH_DEPOSIT_LAG_DAYS (see RETAIL_LIMIT_SETTINGS). */
+/** The retail rules' day limits from their settings: INVENTORY_AGED_DAYS through REORDER_SALES_DAYS (see RETAIL_LIMIT_SETTINGS). */
 export function instanceRetailLimits(config: Pick<InstanceConfig, RetailLimitSetting>): RetailLimits {
   const out = {} as Record<keyof RetailDayLimits, number>;
   for (const [name, { key }] of Object.entries(RETAIL_LIMIT_SETTINGS) as [RetailLimitSetting, { key: keyof RetailDayLimits }][]) out[key] = config[name];

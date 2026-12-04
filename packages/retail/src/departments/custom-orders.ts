@@ -21,18 +21,23 @@ type Order = z.infer<typeof CustomOrderCreated>;
 export const CUSTOM_ORDER_STALLED_DAYS = 14;
 /** The progress rule's name, by which an instance's own CUSTOM_ORDER_STALLED_DAYS puts its rule in place of the default. */
 export const CUSTOM_ORDER_PROGRESS_RULE = "custom-orders.progress";
-const AT_RISK_DAYS = 7;
+/** Days before its due date that an order still early in the work is raised as at risk: CUSTOM_ORDER_AT_RISK_DAYS's default. */
+export const CUSTOM_ORDER_AT_RISK_DAYS = 7;
 /** Stages a custom order is finished in, where the progress rule never calls it stalled. */
 export const CUSTOM_DONE_STAGES: readonly (typeof CUSTOM_STAGES)[number][] = ["ready", "delivered", "cancelled"];
 const DONE: readonly Stage[] = CUSTOM_DONE_STAGES;
-const LATE_STAGES: Stage[] = ["finishing", ...DONE];
+/** Stages from which a custom order is no longer early in the work, so the progress rule never calls it at risk. */
+export const CUSTOM_LATE_STAGES: readonly Stage[] = ["finishing", ...DONE];
+const LATE_STAGES: readonly Stage[] = CUSTOM_LATE_STAGES;
 
 /**
- * Builds the progress rule: a custom order at one unfinished stage `stalledAfterDays` or more, one due soon
- * that is still early in the work, and one ready with a balance to collect.
+ * Builds the progress rule: a custom order at one unfinished stage `stalledAfterDays` or more, one due within
+ * `atRiskDays` calendar days (or past due) that is still early in the work, and one ready with a balance to
+ * collect. CUSTOM_ORDER_STALLED_DAYS and CUSTOM_ORDER_AT_RISK_DAYS set the days.
  */
-export function customOrderProgressReasoner(stalledAfterDays: number = CUSTOM_ORDER_STALLED_DAYS): Reasoner {
+export function customOrderProgressReasoner(stalledAfterDays: number = CUSTOM_ORDER_STALLED_DAYS, atRiskDays: number = CUSTOM_ORDER_AT_RISK_DAYS): Reasoner {
   if (!(stalledAfterDays > 0)) throw new RangeError("the stalled limit must be more than 0 days");
+  if (!(atRiskDays >= 1)) throw new RangeError("the at-risk lead must be at least 1 day");
   return {
     name: CUSTOM_ORDER_PROGRESS_RULE,
     reason: ({ organizationId, signals, now }) => {
@@ -66,7 +71,7 @@ export function customOrderProgressReasoner(stalledAfterDays: number = CUSTOM_OR
           );
         }
         const daysLeft = -calendarDaysSince(o.dueBy, now);
-        if (!LATE_STAGES.includes(stage) && daysLeft <= AT_RISK_DAYS) {
+        if (!LATE_STAGES.includes(stage) && daysLeft <= atRiskDays) {
           out.push(
             recommend({
               ...base,

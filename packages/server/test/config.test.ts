@@ -294,6 +294,13 @@ describe("clienteling, buying and finance day limits", () => {
         memoWarningDays: 14,
         invoiceOverdueDays: 30,
         cashDepositLagDays: 3,
+        cashDepositWindowDays: 30,
+        customOrderAtRiskDays: 7,
+        appraisalUpdateYears: 3,
+        campaignMeasureDays: 14,
+        structuringReviewDays: 30,
+        warrantyReviewDays: 90,
+        reorderSalesDays: 60,
       });
     }
   });
@@ -338,6 +345,13 @@ describe("tunable limits for support", () => {
       "MEMO_WARNING_DAYS",
       "INVOICE_OVERDUE_DAYS",
       "CASH_DEPOSIT_LAG_DAYS",
+      "CASH_DEPOSIT_WINDOW_DAYS",
+      "CUSTOM_ORDER_AT_RISK_DAYS",
+      "APPRAISAL_UPDATE_YEARS",
+      "CAMPAIGN_MEASURE_DAYS",
+      "STRUCTURING_REVIEW_DAYS",
+      "WARRANTY_REVIEW_DAYS",
+      "REORDER_SALES_DAYS",
     ]);
     for (const [name, l] of Object.entries(limits)) expect(l.isDefault, name).toBe(true);
     expect(limits.AWAITING_REPLY_HOURS).toEqual({ value: 4, default: 4, isDefault: true });
@@ -371,11 +385,11 @@ describe("tunable limits for support", () => {
   });
 
   it("gives labor rates and daily hours as everyone's figure and a count of jewelers, never their names or own figures", () => {
-    const limits = instanceLimits(loadInstanceConfig({ ...base, BENCH_LABOR_RATE: "50, Ana=55, Ben=60", BENCH_DAILY_HOURS: "Ana=4" }));
+    const limits = instanceLimits(loadInstanceConfig({ ...base, BENCH_LABOR_RATE: "50, Ana=55, Ben=67", BENCH_DAILY_HOURS: "Ana=4" }));
     expect(limits.BENCH_LABOR_RATE).toEqual({ value: 50, default: 45, isDefault: false, jewelers: 2 });
     expect(limits.BENCH_DAILY_HOURS).toEqual({ value: 6, default: 6, isDefault: false, jewelers: 1 });
     const text = JSON.stringify(limits);
-    for (const hidden of ["Ana", "Ben", "55", "60"]) expect(text).not.toContain(hidden);
+    for (const hidden of ["Ana", "Ben", "55", "67"]) expect(text).not.toContain(hidden);
   });
 });
 
@@ -396,5 +410,59 @@ describe("production planning settings", () => {
   it("rejects figures it can't read, naming the setting and the bad part", () => {
     expect(() => loadInstanceConfig({ ...base, BENCH_LABOR_RATE: "Ana=0" })).toThrow(`Invalid instance configuration: BENCH_LABOR_RATE: "Ana=0" needs dollars an hour from 1 to 1000, with up to two decimals`);
     expect(() => loadInstanceConfig({ ...base, BENCH_DAILY_HOURS: "6, 8" })).toThrow(/BENCH_DAILY_HOURS: "8" is a second figure for everyone/);
+  });
+});
+
+describe("the remaining retail day limits", () => {
+  const base = { INSTANCE_NAME: "Example Jewelers", ORGANIZATION_ID: "example-jewelers", INSTANCE_API_KEY: "b".repeat(64), SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres" };
+  const RANGES: Record<string, [number, number, number, keyof ReturnType<typeof instanceRetailLimits>]> = {
+    CASH_DEPOSIT_WINDOW_DAYS: [30, 7, 90, "cashDepositWindowDays"],
+    CUSTOM_ORDER_AT_RISK_DAYS: [7, 1, 90, "customOrderAtRiskDays"],
+    APPRAISAL_UPDATE_YEARS: [3, 1, 10, "appraisalUpdateYears"],
+    CAMPAIGN_MEASURE_DAYS: [14, 1, 90, "campaignMeasureDays"],
+    STRUCTURING_REVIEW_DAYS: [30, 7, 365, "structuringReviewDays"],
+    WARRANTY_REVIEW_DAYS: [90, 7, 365, "warrantyReviewDays"],
+    REORDER_SALES_DAYS: [60, 14, 365, "reorderSalesDays"],
+  };
+
+  it("keeps the old values when unset or empty", () => {
+    for (const env of [base, { ...base, ...Object.fromEntries(Object.keys(RANGES).map((name) => [name, ""])) }]) {
+      const limits = instanceRetailLimits(loadInstanceConfig(env));
+      for (const [name, [fallback, , , key]] of Object.entries(RANGES)) expect(limits[key], name).toBe(fallback);
+    }
+  });
+
+  it("reads each limit to the ends of its range, and turns down one just past them, naming the setting", () => {
+    for (const [name, [, min, max, key]] of Object.entries(RANGES)) {
+      expect(instanceRetailLimits(loadInstanceConfig({ ...base, [name]: String(min) }))[key], `${name}=${min}`).toBe(min);
+      expect(instanceRetailLimits(loadInstanceConfig({ ...base, [name]: String(max) }))[key], `${name}=${max}`).toBe(max);
+      for (const v of [String(min - 1), String(max + 1), `${min}.5`, "soon"]) {
+        expect(() => loadInstanceConfig({ ...base, [name]: v }), `${name}=${v}`).toThrow(new RegExp(`Invalid instance configuration: ${name}:`));
+      }
+    }
+  });
+
+  it("each setting moves only its own limit, and shows on its own as tuned for support", () => {
+    const defaults = instanceRetailLimits(loadInstanceConfig(base));
+    for (const [name, [fallback, min, , key]] of Object.entries(RANGES)) {
+      const value = min + 1 === fallback ? min : min + 1;
+      const config = loadInstanceConfig({ ...base, [name]: String(value) });
+      expect(instanceRetailLimits(config), name).toEqual({ ...defaults, [key]: value });
+      const limits = instanceLimits(config);
+      expect(Object.entries(limits).filter(([, l]) => !l.isDefault).map(([n]) => n), name).toEqual([name]);
+      expect(limits[name as keyof typeof limits], name).toEqual({ value, default: fallback, isDefault: false });
+    }
+  });
+
+  it("turns down a cash comparison window no longer than the deposit lag, and takes one a day longer", () => {
+    for (const [lag, window] of [["7", "7"], ["10", "7"], ["14", "14"]]) {
+      expect(() => loadInstanceConfig({ ...base, CASH_DEPOSIT_LAG_DAYS: lag, CASH_DEPOSIT_WINDOW_DAYS: window }), `${lag}/${window}`).toThrow(
+        "Invalid instance configuration: CASH_DEPOSIT_WINDOW_DAYS: must be more than CASH_DEPOSIT_LAG_DAYS",
+      );
+    }
+    const config = loadInstanceConfig({ ...base, CASH_DEPOSIT_LAG_DAYS: "7", CASH_DEPOSIT_WINDOW_DAYS: "8" });
+    expect(instanceRetailLimits(config)).toMatchObject({ cashDepositLagDays: 7, cashDepositWindowDays: 8 });
+    // The default window takes every lag the lag setting allows.
+    expect(loadInstanceConfig({ ...base, CASH_DEPOSIT_LAG_DAYS: "14" }).CASH_DEPOSIT_WINDOW_DAYS).toBe(30);
   });
 });
