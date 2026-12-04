@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { DocumentIndex, integrationStatuses } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresWorkStore } from "@karatos/store-postgres";
+import { DocumentIndex, integrationStatuses, parseManifest } from "@karatos/core";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
@@ -16,6 +16,7 @@ import { createFileSearch, ranFileConnector } from "./file-search.js";
 import { StaticDocumentationSource } from "./documentation.js";
 import { createRetentionRunner } from "./retention.js";
 import { createReasoningRunner, readLastRun, reasonNow } from "./reasoning.js";
+import { isSelfHostedDatabase, readinessSetup } from "./readiness.js";
 import { postgresDiagnostics } from "./support.js";
 import { createSyncRunner, scheduledConnectors } from "./sync.js";
 import { createVerifier } from "./verify.js";
@@ -27,6 +28,8 @@ const config = loadInstanceConfig(process.env);
 const migrationsDir = process.env.MIGRATIONS_DIR ?? fileURLToPath(new URL("../../../supabase/migrations", import.meta.url));
 // The repository's docs, shipped in the image beside the migrations, for documentation search.
 const docsDir = process.env.DOCS_DIR ?? fileURLToPath(new URL("../../../docs", import.meta.url));
+// The secrets manifest, shipped in the image, for the readiness report's settings check: names and statuses only.
+const manifestPath = fileURLToPath(new URL("../../../secrets/manifest.json", import.meta.url));
 
 // Migrations run on one dedicated connection so begin/commit stay together.
 const setup = new pg.Client({ connectionString: config.SUPABASE_DB_URL });
@@ -143,6 +146,9 @@ const sync = createSyncRunner({
 // syncing, and when reasoning last refreshed the findings.
 const briefSync = () => ({ scheduled: connectors.map((c) => c.id), statuses: sync.latest(), skipped, reasoning: reasoning.status() });
 
+// Sync verification keeps each run's outcome (days and each system's status, never a record) for the readiness report.
+const verifyRuns = new PostgresVerifyRunStore(pool);
+
 const server = createServer(
   createBrainApp({
     pipeline,
@@ -154,7 +160,7 @@ const server = createServer(
     integrations: integrationStatuses(process.env),
     brief: { timeZone: config.STORE_TIME_ZONE, sync: briefSync },
     // POST /v1/verify: the source systems' own totals beside what has synced, read-only. See docs/verify-sync.md.
-    verify: createVerifier({ memory, organizationId: config.ORGANIZATION_ID, connectors, skipped }),
+    verify: createVerifier({ memory, organizationId: config.ORGANIZATION_ID, connectors, skipped, runs: verifyRuns }),
     // POST /v1/reason runs in line with scheduled runs, never beside one, and is recorded like them.
     reason: (pass) => reasoning.manual(pass),
     // Reasoning sessions and agent tasks, kept in Postgres so work resumes after a restart. Read-only task kinds only.
@@ -167,6 +173,14 @@ const server = createServer(
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
     thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config) },
+    // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has. Instance key only.
+    readiness: {
+      setup: readinessSetup(existsSync(manifestPath) ? parseManifest(JSON.parse(readFileSync(manifestPath, "utf8"))) : null, process.env, config.ENABLED_INTEGRATIONS),
+      departmentsExplicit: config.ENABLED_DEPARTMENTS.length > 0,
+      syncIntervalMinutes: config.SYNC_INTERVAL_MINUTES,
+      selfHosted: isSelfHostedDatabase(config.SUPABASE_DB_URL),
+      verifyRuns,
+    },
     support: {
       instanceName: config.INSTANCE_NAME,
       version,

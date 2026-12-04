@@ -52,6 +52,40 @@ Run the [instance monitor](../monitoring.md) from a private ops repo to hear whe
 
 Once a client's systems are connected and their history has imported, run `npm run verify-sync` against the instance to show that its numbers match the source systems' own. For a period of store days, it compares Shopify and Square sale counts and gross, Stripe charges, refunds from all three and Klaviyo's new profiles with what synced, and lists the ids of any record on one side only. It needs the instance API key, because the ids are business records, and it makes no writes. See [verifying synced numbers](../verify-sync.md).
 
+## Going live
+
+When an instance is first connected to a real store, `GET /v1/readiness` answers one question: is it ready to go live, and if not, what's missing? It reads only what the instance already has: its settings (names and whether each is set and in the expected form, never a value), the sync runner's last runs, each connector's import checkpoint, dead-letter counts, which kinds of records are stored and when, scheduled reasoning, the last [sync verification](../verify-sync.md)'s outcome and the [threshold suggestions](../thresholds.md). It calls no vendor, and it never syncs, verifies or reasons itself. It needs the instance key: the support key gets 403, because the report says which kinds of business records the store has and when they are from, and works threshold suggestions out from them. The support status already gives support the rest.
+
+```bash
+INSTANCE_API_KEY=... npm run readiness -- --url https://<instance-host>
+INSTANCE_API_KEY=... npm run readiness -- --url https://<instance-host> --json
+```
+
+`npm run readiness` reads the key from `INSTANCE_API_KEY`, never from a flag, sends it only to `GET /v1/readiness` on the instance's own host, follows no redirect and replaces the key with `[redacted]` in anything it prints. It prints the verdict, the next steps and every check, failures first. It exits 0 when the instance is ready, with or without warnings, 1 when it isn't, and 2 when the report couldn't be read.
+
+The answer is `{ "readiness": { generatedAt, verdict, summary, nextSteps, moreSteps, checks } }`. `verdict` is `ready`, `ready_with_warnings` (nothing fails, something warns) or `not_ready` (something fails). `summary` counts the checks by status. `nextSteps` lists what to do, every failing check's step and then every warning's, in the order of the checks below and each once, at most 10; `moreSteps` counts any left off, which are still on their checks. Each check has `id`, `area`, `subject` (the integration or department, or null), `status` (`pass`, `warn`, `fail` or `not_applicable`), a one-line `reason` and the `nextStep` to take (null when there is none), and `at` and `ageHours` when it is about a time, such as a last sync.
+
+| Check | Passes when | Otherwise |
+| --- | --- | --- |
+| `settings` | Every setting the instance itself needs, from the [secrets manifest](../secrets.md), is set and in the expected form | Fails naming what is missing or malformed; an optional setting in the wrong form warns |
+| `connectors` | Present only when `ENABLED_INTEGRATIONS` is empty | Fails: no system is connected |
+| `connector.<id>.settings` | The connector has its settings and is syncing | Fails when it isn't syncing (with why); warns when it syncs but a setting the manifest lists is missing or malformed |
+| `connector.<id>.import` | Its historical import has finished, with when | Fails until it has, saying when the last attempt failed |
+| `connector.<id>.sync` | Its last sync succeeded within 24 hours (or two `SYNC_INTERVAL_MINUTES`, if longer), with how long ago | Fails when the last sync failed (scrubbed error); warns when it is older, or hasn't run since the instance started |
+| `connector.<id>.dead_letters` | No dead letters from it | Warns with the top reasons; fails at 100 or more |
+| `connector.<id>.webhooks` | Its webhook signing setting is set | Not applicable when it sends no webhooks or the setting isn't set: the instance doesn't take webhooks yet, and the scheduled sync reads every change |
+| `dead_letters` | No dead letters from sources that aren't connectors turned on | As above |
+| `departments` | At least one department turned on has the data its rules need | Fails when none does, or none is on |
+| `department.<id>` | Each of its needs has records (inventory needs stock and sales, finance needs bank or books, repairs needs tickets, and so on), with when the newest is from, and the rules have run | Fails when a department named in `ENABLED_DEPARTMENTS` lacks data; warns when one is on only because the list is empty. Warns when it has data the rules haven't run over yet |
+| `reasoning` | Scheduled reasoning is on and the rules finished a run within three intervals | Fails when they never have, or three runs in a row failed; warns when it is off, behind, or a run just failed |
+| `verify` | The last sync verification matched every system it checked, with when and the days it covered | Warns when it hasn't been run, with the `npm run verify-sync` command for the last 14 store days, or a system couldn't be checked; fails on a mismatch. Not applicable when no system turned on can be verified yet |
+| `thresholds` | The store's history agrees with every threshold it can suggest | Warns with how many suggestions differ, pointing at `GET /v1/thresholds/suggestions`; keeping your own values is fine. Not applicable with too little history |
+| `backups` | | Warns on a [self-hosted](self-hosted.md) instance, which can't see backups taken on its host and gets none set up for it: run `scripts/install.sh backup` on a schedule and copy the dumps off the machine. Not applicable on Supabase, whose backups the instance can't see either |
+| `retention` | Always, saying how many days raw vendor data is kept (`RAW_RETENTION_DAYS`) | |
+| `monitoring` | A support key is set, so the [instance monitor](../monitoring.md) can watch the instance | Warns without one |
+
+Sync verification is heavy, so readiness never runs it: each run of `POST /v1/verify` keeps its outcome (when, the store days and each system's match, mismatch or unavailable, never a record id or amount) in the `verify_runs` table, and readiness reads the latest.
+
 ## Store hours
 
 Clienteling's [customers waiting on a reply](../departments/README.md#customers-waiting-on-a-reply) counts only the hours the store is open, so a text sent at closing time isn't four hours late by morning. Each instance sets its own hours. Left unset, they stay Monday to Saturday, 10:00 to 18:00, as before.
@@ -199,6 +233,7 @@ The support key gets 403 on every endpoint below except `/healthz`, `GET /v1/int
 | `POST /v1/ask`, `GET /v1/ask?q=` | API key | Answer a plain-language question (`{"question": "..."}` or `?q=`, 1 to 500 characters) about sales for a period, late or short payouts, low or disagreeing stock, customers waiting on a reply, open recommendations or sync health, from synced data only, or how to do or find something, from the docs, every number citing its event ids and systems. A question it can't answer gets "I can't answer that yet" with what it can. Read-only. See [asking the instance](../ask.md) |
 | `GET /v1/docs/search?q=` | API key | The passages of the docs and the integration catalog closest to a query (1 to 500 characters; `?limit=` 1 to 20, 5 by default), each with its document, source, heading, version and score. Kept in Postgres, with pgvector's index where the database has it. `?corpus=files` searches the business's own files from its file connectors instead, each with its system, file id, link, folder and modified time, and `?corpus=all` both. Read-only. See [documentation search](../doc-search.md) and [business file search](../file-search.md) |
 | `POST /v1/verify` | API key | Compare what has synced with each source system's own totals for whole store days (`{"from": "2026-11-01", "to": "2026-11-15"}`, both included, up to 92 days; optional `system` and `toleranceCents`): match, mismatch or unavailable for each metric, with source and synced totals, the difference and up to 20 ids missing or extra. Read-only, one run at a time (429 while one runs). `npm run verify-sync` calls it. See [verifying synced numbers](../verify-sync.md) |
+| `GET /v1/readiness` | API key | Whether the instance is ready to go live and what's missing: a verdict, ordered next steps and each check of settings, connectors, departments' data, reasoning, the last sync verification, threshold suggestions, backups, retention and monitoring, each with a reason and the next step. Read-only, and calls no vendor. `npm run readiness` calls it. See [going live](#going-live) |
 | `GET /v1/entities/:kind/:id` | API key | One canonical entity |
 | `GET /v1/signals` | API key | The latest signals, oldest first (`?kind=` up to 10 comma-separated kinds such as `bank.balance,receivable.invoice`; `?limit=`, 200 by default, up to 1,000). The console reads cash position and receivables this way |
 | `GET /v1/integrations` | API key or support key | Every catalog integration and whether this instance has all its settings (`configured`, `missingSettings`). Names settings, never their values |

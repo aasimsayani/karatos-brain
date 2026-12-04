@@ -53,7 +53,7 @@
         { "name": "Connectors sync on a schedule, each on its own checkpoint", "done": true },
         { "name": "Raw vendor data cleared after a set number of days", "done": true },
         { "name": "Writes to a client's systems behind approvals, off by default", "done": true },
-        { "name": "First live client instance", "done": false }
+        { "name": "First live client instance", "done": false, "note": "The go-live readiness report (GET /v1/readiness, npm run readiness) is built; this stays open until a real client's instance goes live." }
       ]
     },
     {

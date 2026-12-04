@@ -71,3 +71,46 @@ export function inVerifyPeriod(at: string | null | undefined, period: VerifyPeri
   const t = Date.parse(at);
   return !Number.isNaN(t) && t >= Date.parse(period.from) && t < Date.parse(period.to);
 }
+
+/** How one system came out of a verification. */
+export type VerifyOutcome = "match" | "mismatch" | "unavailable";
+
+/**
+ * What is kept of a sync verification once it has run: when, the period, and
+ * how each system came out. Never a record id, amount or metric, so it says
+ * whether the numbers agreed without holding any of them. The go-live
+ * readiness report reads the latest one.
+ */
+export interface SavedVerifyRun {
+  organizationId: string;
+  generatedAt: string;
+  /** Store days, YYYY-MM-DD, both included. */
+  startDay: string;
+  endDay: string;
+  timeZone: string;
+  summary: Record<VerifyOutcome, number>;
+  systems: { system: string; status: VerifyOutcome }[];
+}
+
+/** Where verification outcomes are kept. */
+export interface VerifyRunStore {
+  saveVerifyRun(run: SavedVerifyRun): Promise<void>;
+  /** The run generated last, or null when none is kept. */
+  latestVerifyRun(organizationId: string): Promise<SavedVerifyRun | null>;
+}
+
+/** Verification outcomes in memory, for tests and local runs. */
+export class InMemoryVerifyRunStore implements VerifyRunStore {
+  readonly runs: SavedVerifyRun[] = [];
+
+  async saveVerifyRun(run: SavedVerifyRun): Promise<void> {
+    this.runs.push(structuredClone(run));
+  }
+
+  async latestVerifyRun(organizationId: string): Promise<SavedVerifyRun | null> {
+    let latest: SavedVerifyRun | null = null;
+    // The latest generatedAt; of two at the same moment, the one saved last, as Postgres orders them.
+    for (const run of this.runs) if (run.organizationId === organizationId && (!latest || run.generatedAt >= latest.generatedAt)) latest = run;
+    return latest ? structuredClone(latest) : null;
+  }
+}

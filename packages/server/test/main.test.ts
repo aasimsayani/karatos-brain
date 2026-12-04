@@ -336,3 +336,38 @@ describe("main: the remaining retail day limits", () => {
     expect(thresholds.suggestions.find((s) => s.setting === "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ current: 10 });
   });
 });
+
+// Go-live readiness on the same running instance. Kept apart like the blocks above: it runs after them, on the port and
+// keys the first one set, and reads what the instance has by then.
+describe("main: go-live readiness", () => {
+  it("reports what's missing to the instance key only, and reads the last verification from the database", async () => {
+    await import("../src/main.js");
+    const base = `http://127.0.0.1:${process.env.PORT}`;
+    const instance = { authorization: `Bearer ${process.env.INSTANCE_API_KEY}`, "content-type": "application/json" };
+    type Report = { readiness: { verdict: string; nextSteps: string[]; checks: { id: string; status: string; reason: string }[] } };
+    const readiness = async () => {
+      const res = await fetch(`${base}/v1/readiness`, { headers: instance });
+      expect(res.status).toBe(200);
+      const { readiness } = (await res.json()) as Report;
+      return { ...readiness, check: (id: string) => readiness.checks.find((c) => c.id === id) };
+    };
+    const first = await readiness();
+    expect(first.verdict).toBe("not_ready");
+    expect(first.check("connector.shopify.settings")).toMatchObject({ status: "fail", reason: "Shopify isn't syncing: missing SHOPIFY_SHOP_DOMAIN" });
+    expect(first.check("connector.stripe.import")?.status).toBe("fail");
+    expect(first.check("verify")).toMatchObject({ status: "warn" });
+    expect(first.check("monitoring")?.status).toBe("pass");
+    expect(first.check("backups")?.status).toBe("not_applicable");
+    expect(first.check("retention")?.reason).toContain("after 45 days");
+    expect(first.nextSteps.length).toBeGreaterThan(0);
+    expect((await fetch(`${base}/v1/readiness`, { headers: { authorization: `Bearer ${process.env.SUPPORT_API_KEY}` } })).status).toBe(403);
+
+    // A verification of Stripe, which can't reach its vendor here, is kept in Postgres and read back by readiness.
+    const yesterday = new Date(Date.now() - 86_400_000 * 2).toISOString().slice(0, 10);
+    const verified = await fetch(`${base}/v1/verify`, { method: "POST", headers: instance, body: JSON.stringify({ system: "stripe", from: yesterday, to: yesterday }) });
+    expect(verified.status).toBe(200);
+    const after = await readiness();
+    expect(after.check("verify")).toMatchObject({ status: "warn" });
+    expect(after.check("verify")?.reason).toMatch(new RegExp(`^the last sync verification \\(.+, ${yesterday} to ${yesterday}\\) couldn't check stripe$`));
+  });
+});

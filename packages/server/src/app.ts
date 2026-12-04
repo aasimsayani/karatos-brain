@@ -16,6 +16,7 @@ import { VerifyBusyError, type Verifier } from "./verify.js";
 import { workRoutes, type BrainWorkOptions } from "./tasks.js";
 import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, THRESHOLD_MIN_DAYS, type ThresholdSettings } from "./thresholds.js";
+import { readReadiness, type ReadinessOptions } from "./readiness.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -73,6 +74,14 @@ export interface BrainAppOptions {
    * Instance key only. Without it that route answers 503.
    */
   thresholds?: ThresholdSettings;
+  /**
+   * What GET /v1/readiness needs beyond support status: the settings as names
+   * and statuses, and where sync verification keeps its outcomes. The report
+   * is worked out from what the instance already has, read-only, and calls no
+   * vendor. Instance key only. Without it, or without support, that route
+   * answers 503.
+   */
+  readiness?: ReadinessOptions;
 }
 
 export interface BrainBriefOptions {
@@ -398,6 +407,11 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
       /^\/v1\/thresholds\/suggestions$/,
       async (_req, _params, url) => [200, await ops.thresholds(url.searchParams.get("days"))],
     ],
+    [
+      "GET",
+      /^\/v1\/readiness$/,
+      async () => [200, await ops.readiness()],
+    ],
     ["GET", /^\/v1\/integrations$/, async () => [200, { integrations: options.integrations ?? [] }], "support"],
     [
       "GET",
@@ -527,6 +541,33 @@ export function brainOperations(options: BrainAppOptions) {
         throw new HttpError(400, `days must be a whole number from ${THRESHOLD_MIN_DAYS} to ${THRESHOLD_MAX_DAYS}`);
       }
       return { thresholds: await readThresholdSuggestions(options.memory, options.organizationId, options.thresholds, now().toISOString(), days) };
+    },
+    /**
+     * Whether the instance is ready to go live, and what's missing: settings, connectors, departments' data, reasoning,
+     * the last sync verification, threshold suggestions, backups, retention and monitoring. Read-only; no vendor call.
+     */
+    async readiness() {
+      const support = options.support;
+      if (!support || !options.readiness) throw new HttpError(503, "the readiness report isn't set up on this instance");
+      return {
+        readiness: await readReadiness({
+          ...options.readiness,
+          memory: options.memory,
+          organizationId: options.organizationId,
+          timeZone: timeZone(),
+          now: now(),
+          integrations: options.integrations ?? [],
+          enabledIntegrations: support.enabledIntegrations,
+          skipped: support.skipped ?? [],
+          syncStatus: support.syncStatus?.() ?? [],
+          reasoning: support.reasoning?.() ?? null,
+          diagnostics: support.diagnostics,
+          departments: support.departments,
+          retentionDays: support.retentionDays,
+          ...(options.thresholds ? { thresholds: options.thresholds } : {}),
+          supportKey: Boolean(options.supportApiKey),
+        }),
+      };
     },
     async verify({ system, from, to, toleranceCents }: z.infer<typeof VerifyBody>) {
       if (!options.verify) throw new HttpError(503, "sync verification isn't set up on this instance");
