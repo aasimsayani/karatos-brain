@@ -71,6 +71,8 @@ A system is `unavailable` when any of these is true:
 
 An unknown system id, a malformed day, a period that runs backwards, ends after today or is longer than 92 days, or any other field gets 400.
 
+Each run keeps its outcome in the instance's own database: when it ran, the store days it covered and whether each system matched, mismatched or was unavailable. No record id, amount or metric is kept. The [go-live readiness report](deployment/instances.md#going-live) reads the latest one, so it can say whether the numbers were verified without running a verification itself. A failure to keep the outcome is logged with the error's class name, and the run's answer stands.
+
 ### What the output never holds
 
 The ids are record references only: `shopify:order:1001`, `shopify:refund:<id>`, `square:order:<id>`, `square:return:<order>:<uid>`, `stripe:charge:ch_...`, `stripe:refund:re_...`, or a Klaviyo profile's keyed reference (never its Klaviyo id). A refund's reason, its note and what was returned are never in the output. The output never includes a customer name, email address, phone number, address or raw payload. Vendor error messages are left out, because they can quote what the vendor sent back.

@@ -1,4 +1,4 @@
-import type { MemoryStore, VerifySource, VerifySubject } from "@karatos/core";
+import type { MemoryStore, VerifyRunStore, VerifySource, VerifySubject } from "@karatos/core";
 import {
   compareRecords,
   sourceFor,
@@ -39,6 +39,12 @@ export interface VerifierOptions {
   connectors: readonly ScheduledConnector[];
   /** Connectors turned on but not syncing, with why. */
   skipped: readonly SkippedIntegration[];
+  /**
+   * Where each finished run's outcome is kept (its days and each system's status, never a record), for the go-live
+   * readiness report. A failure to keep it is logged and the run's answer stands.
+   */
+  runs?: VerifyRunStore;
+  log?: (line: string) => void;
   now?: () => Date;
 }
 
@@ -73,6 +79,25 @@ export interface VerifyRunOptions {
 export function createVerifier(options: VerifierOptions) {
   const now = options.now ?? (() => new Date());
   let running = false;
+  const log = options.log ?? ((line: string) => console.log(line));
+
+  /** Keeps the outcome of a finished run: days and statuses only. Never fails the run. */
+  async function keep(report: VerifyReport): Promise<void> {
+    if (!options.runs) return;
+    try {
+      await options.runs.saveVerifyRun({
+        organizationId: options.organizationId,
+        generatedAt: report.generatedAt,
+        startDay: report.period.startDay,
+        endDay: report.period.endDay,
+        timeZone: report.period.timeZone,
+        summary: { ...report.summary },
+        systems: report.systems.map((s) => ({ system: s.system, status: s.status })),
+      });
+    } catch (error) {
+      log(`verify: the outcome couldn't be kept (${error instanceof Error ? error.name.slice(0, 60) : "unknown error"}), so readiness won't see this run`);
+    }
+  }
 
   /** Which systems a run covers: the one asked for, or every system verification knows. */
   function systemsFor(system: string | undefined): string[] {
@@ -150,7 +175,9 @@ export function createVerifier(options: VerifierOptions) {
         for (const id of systemsFor(run.system)) systems.push(await verifySystem(id, period, run.toleranceCents));
         const summary: Record<VerifyStatus, number> = { match: 0, mismatch: 0, unavailable: 0 };
         for (const s of systems) summary[s.status]++;
-        return { generatedAt: now().toISOString(), period, summary, systems };
+        const report = { generatedAt: now().toISOString(), period, summary, systems };
+        await keep(report);
+        return report;
       } finally {
         running = false;
       }

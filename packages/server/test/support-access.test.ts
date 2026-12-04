@@ -157,6 +157,9 @@ describe("support access: which routes the support key reaches", () => {
     expect(search.map((r) => [r.method, r.access])).toEqual([["GET", "instance"]]);
     // Threshold suggestions are worked out from the store's own customers, sales, repairs and bench jobs: business data, so never the support key.
     expect(table().find((r) => r.name === "GET /v1/thresholds/suggestions")).toMatchObject({ access: "instance" });
+    // The readiness report carries which kinds of business records are stored and when, threshold suggestions worked
+    // out from them and the last verification's outcome: the instance key's alone. Support status has the rest.
+    expect(table().find((r) => r.name === "GET /v1/readiness")).toMatchObject({ access: "instance" });
   });
 
   it("turns the support key down on threshold suggestions, before reading any history", async () => {
