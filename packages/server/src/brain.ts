@@ -12,8 +12,10 @@ export interface InstanceDepartmentSettings {
   awaitingReplyHours?: number;
   /**
    * INVENTORY_AGED_DAYS, REPAIR_PICKUP_REMINDER_DAYS, REPAIR_UNCLAIMED_DAYS, CUSTOM_ORDER_STALLED_DAYS, MISSED_CALL_DAYS,
-   * VIP_LAPSED_DAYS, OCCASION_LEAD_DAYS, MEMO_WARNING_DAYS, INVOICE_OVERDUE_DAYS and CASH_DEPOSIT_LAG_DAYS.
-   * Absent, or any of them absent: 270, 30, 180, 14, 7, 365, 21, 14, 30 and 3 days.
+   * VIP_LAPSED_DAYS, OCCASION_LEAD_DAYS, MEMO_WARNING_DAYS, INVOICE_OVERDUE_DAYS, CASH_DEPOSIT_LAG_DAYS,
+   * CASH_DEPOSIT_WINDOW_DAYS, CUSTOM_ORDER_AT_RISK_DAYS, APPRAISAL_UPDATE_YEARS, CAMPAIGN_MEASURE_DAYS,
+   * STRUCTURING_REVIEW_DAYS, WARRANTY_REVIEW_DAYS and REORDER_SALES_DAYS. Absent, or any of them absent: 270, 30,
+   * 180, 14, 7, 365, 21, 14, 30, 3, 30 and 7 days, 3 years, then 14, 30, 90 and 60 days.
    */
   retailLimits?: RetailDayLimits;
   /** FEEDBACK_COOLDOWN_DAYS: days a dismissed recommendation's rule and subject is held back. Absent: 14. 0 turns the cooldown off. */

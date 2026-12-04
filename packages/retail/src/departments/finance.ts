@@ -78,8 +78,10 @@ const EmployeePaid = z.object({
   paymentMethod: z.string().optional(),
 });
 
-/** The days of cash sales and deposits compared, and how recent a payroll must be to be checked. */
-const WINDOW_DAYS = 30;
+/** The days of cash sales and deposits finance compares: CASH_DEPOSIT_WINDOW_DAYS's default. */
+export const CASH_DEPOSIT_WINDOW_DAYS = 30;
+/** How recent a payroll must be, in calendar days since its check date, to be checked. */
+const PAYROLL_RECENT_DAYS = 30;
 /** Days cash sales have before they should be in the bank: CASH_DEPOSIT_LAG_DAYS's default. */
 export const CASH_DEPOSIT_LAG_DAYS = 3;
 /** Days past its due date an unpaid invoice counts as overdue: INVOICE_OVERDUE_DAYS's default. */
@@ -98,24 +100,25 @@ const PAYROLL_HISTORY = 3;
 const CLOSED_STATUSES = new Set(["paid", "voided", "deleted", "draft"]);
 
 /**
- * Finance's cash-deposits rule: cash sales taken in from `lagDays` to 30 days ago, against the cash deposits
- * of the last 30 days. CASH_DEPOSIT_LAG_DAYS sets the days; it stays under the 30-day window.
+ * Finance's cash-deposits rule: cash sales taken in from `lagDays` to `windowDays` days ago, against the cash
+ * deposits of the last `windowDays` days. CASH_DEPOSIT_LAG_DAYS and CASH_DEPOSIT_WINDOW_DAYS set the days; the
+ * lag stays under the window, or there would be no cash sales to compare.
  */
-export function cashDepositsReasoner(lagDays: number = CASH_DEPOSIT_LAG_DAYS): Reasoner {
-  if (!(lagDays >= 1 && lagDays < WINDOW_DAYS)) throw new RangeError(`the deposit lag must be at least 1 day and less than the ${WINDOW_DAYS}-day window`);
+export function cashDepositsReasoner(lagDays: number = CASH_DEPOSIT_LAG_DAYS, windowDays: number = CASH_DEPOSIT_WINDOW_DAYS): Reasoner {
+  if (!(lagDays >= 1 && lagDays < windowDays)) throw new RangeError(`the deposit lag must be at least 1 day and less than the ${windowDays}-day window`);
   return {
     name: CASH_DEPOSITS_RULE,
     reason: ({ organizationId, signals, now }) => {
       // Cash taken in long enough ago that it should have been deposited.
       const taken = signals.filter((s) => {
         const age = daysBetween(s.observedAt, now);
-        return s.kind === "payment.cash_received" && age >= lagDays && age <= WINDOW_DAYS;
+        return s.kind === "payment.cash_received" && age >= lagDays && age <= windowDays;
       });
       const deposits = signals.filter(
         (s) =>
           s.kind === "bank.transaction" &&
           value<{ category: string }>(s).category === "cash_deposit" &&
-          daysBetween(s.observedAt, now) <= WINDOW_DAYS,
+          daysBetween(s.observedAt, now) <= windowDays,
       );
       const received = taken.reduce((sum, s) => sum + value<{ amountCents: number }>(s).amountCents, 0);
       const deposited = deposits.reduce((sum, s) => sum + value<{ amountCents: number }>(s).amountCents, 0);
@@ -125,7 +128,7 @@ export function cashDepositsReasoner(lagDays: number = CASH_DEPOSIT_LAG_DAYS): R
           department: "finance",
           key: "cash_gap",
           organizationId,
-          summary: `${dollars(received)} in cash sales over the last ${WINDOW_DAYS} days but only ${dollars(deposited)} in cash deposits. Reconcile the drawer logs and deposits.`,
+          summary: `${dollars(received)} in cash sales over the last ${windowDays} days but only ${dollars(deposited)} in cash deposits. Reconcile the drawer logs and deposits.`,
           confidence: 0.7,
           expectedImpact: `Accounts for ${dollars(received - deposited)} of cash`,
           impact: estimate("protects", `The ${dollars(received - deposited)} of cash sales with no matching deposit.`, () => received - deposited),
@@ -261,7 +264,7 @@ export const finance: DepartmentModule = {
           const run = value<Run>(latest);
           const age = calendarDaysSince(run.checkDate!, now);
           const before = runs.slice(-1 - PAYROLL_HISTORY, -1);
-          if (age > WINDOW_DAYS || before.length < PAYROLL_HISTORY) return [];
+          if (age > PAYROLL_RECENT_DAYS || before.length < PAYROLL_HISTORY) return [];
           const average = Math.round(before.reduce((sum, s) => sum + value<Run>(s).grossPayCents!, 0) / before.length);
           const gross = run.grossPayCents!;
           if (gross <= average * PAYROLL_JUMP || gross - average < MIN_PAYROLL_JUMP_CENTS) return [];

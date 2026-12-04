@@ -284,12 +284,56 @@ describe("main: clienteling, buying and finance day limits", () => {
       MEMO_WARNING_DAYS: tuned(21, 14),
       INVOICE_OVERDUE_DAYS: tuned(45, 30),
       CASH_DEPOSIT_LAG_DAYS: tuned(5, 3),
+      // Set by the block below, while the file is collected.
+      CASH_DEPOSIT_WINDOW_DAYS: tuned(45, 30),
+      CUSTOM_ORDER_AT_RISK_DAYS: tuned(10, 7),
+      APPRAISAL_UPDATE_YEARS: tuned(2, 3),
+      CAMPAIGN_MEASURE_DAYS: tuned(14, 14),
+      STRUCTURING_REVIEW_DAYS: tuned(60, 30),
+      WARRANTY_REVIEW_DAYS: tuned(90, 90),
+      REORDER_SALES_DAYS: tuned(90, 60),
     });
 
     const suggestions = await fetch(`${base}/v1/thresholds/suggestions?days=30`, { headers: instance });
     const { thresholds } = (await suggestions.json()) as { thresholds: { suggestions: { setting: string; current: number }[] } };
     const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.setting, s.current]));
     expect(current).toMatchObject({ VIP_LAPSED_DAYS: 200, INVOICE_OVERDUE_DAYS: 45, CASH_DEPOSIT_LAG_DAYS: 5 });
+  });
+});
+
+// Custom orders', appraisals', marketing's, finance's, compliance's and inventory's limits, read by the same running
+// instance. Kept apart like the blocks above: these settings are set while the file is collected, and this test runs
+// after them, on the port and keys they set. None of these departments is enabled there, so the rules themselves are
+// covered in brain.test.ts; here the instance reads the settings, lists them for support and calibrates against them.
+describe("main: the remaining retail day limits", () => {
+  Object.assign(process.env, {
+    CASH_DEPOSIT_WINDOW_DAYS: "45",
+    CUSTOM_ORDER_AT_RISK_DAYS: "10",
+    APPRAISAL_UPDATE_YEARS: "2",
+    CAMPAIGN_MEASURE_DAYS: "14",
+    STRUCTURING_REVIEW_DAYS: "60",
+    REORDER_SALES_DAYS: "90",
+  });
+
+  it("lists each one for support as set, or as the default when written at it or left out, and calibrates against its own", async () => {
+    await import("../src/main.js");
+    const base = `http://127.0.0.1:${process.env.PORT}`;
+    const status = (await (await fetch(`${base}/v1/support/status`, { headers: { authorization: `Bearer ${process.env.SUPPORT_API_KEY}` } })).json()) as SupportStatus;
+    expect(status.limits).toMatchObject({
+      CASH_DEPOSIT_WINDOW_DAYS: { value: 45, default: 30, isDefault: false },
+      CUSTOM_ORDER_AT_RISK_DAYS: { value: 10, default: 7, isDefault: false },
+      APPRAISAL_UPDATE_YEARS: { value: 2, default: 3, isDefault: false },
+      CAMPAIGN_MEASURE_DAYS: { value: 14, default: 14, isDefault: true },
+      STRUCTURING_REVIEW_DAYS: { value: 60, default: 30, isDefault: false },
+      WARRANTY_REVIEW_DAYS: { value: 90, default: 90, isDefault: true },
+      REORDER_SALES_DAYS: { value: 90, default: 60, isDefault: false },
+    });
+
+    const instance = { authorization: `Bearer ${process.env.INSTANCE_API_KEY}` };
+    const { thresholds } = (await (await fetch(`${base}/v1/thresholds/suggestions?days=30`, { headers: instance })).json()) as {
+      thresholds: { suggestions: { setting: string; current: number }[] };
+    };
+    expect(thresholds.suggestions.find((s) => s.setting === "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ current: 10 });
   });
 });
 

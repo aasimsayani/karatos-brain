@@ -1,13 +1,17 @@
-import type { Signal } from "@karatos/core";
+import type { Reasoner, Signal } from "@karatos/core";
 import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
 import { calendarDaysSince, daysBetween, dollars, extractor, latestBySubject, recommend, signalFrom, value } from "../department.js";
 
 const FORM_8300_THRESHOLD_CENTS = 1_000_000;
 const RELATED_WINDOW_MS = 24 * 3_600_000;
-const REVIEW_WINDOW_DAYS = 30;
-/** Invoices and memos from this many days back are checked for their warranty statement. */
-const WARRANTY_WINDOW_DAYS = 90;
+/** Days of one customer's cash payments the structuring watch adds up: STRUCTURING_REVIEW_DAYS's default. The store's AML program's choice; no law sets it. */
+export const STRUCTURING_REVIEW_DAYS = 30;
+/** Calendar days back that supplier invoices and memos are checked for their warranty statement: WARRANTY_REVIEW_DAYS's default. */
+export const WARRANTY_REVIEW_DAYS = 90;
+/** The rules' names, by which an instance's own settings put its rules in place of the defaults. */
+export const STRUCTURING_WATCH_RULE = "compliance.structuring-watch";
+export const DIAMOND_WARRANTY_RULE = "compliance.diamond-warranty";
 
 type SupplierLine = {
   supplier: string;
@@ -85,6 +89,85 @@ function largestDayTotal(payments: Signal[]): number {
     best = Math.max(best, total);
   }
   return best;
+}
+
+/**
+ * Compliance's structuring watch: one customer's cash payments over the last `reviewDays` days, each $10,000 or
+ * under but together over it, for review under the store's AML program. STRUCTURING_REVIEW_DAYS sets the days.
+ */
+export function structuringWatchReasoner(reviewDays: number = STRUCTURING_REVIEW_DAYS): Reasoner {
+  if (!(reviewDays >= 1)) throw new RangeError("the structuring review window must be at least 1 day");
+  return {
+    name: STRUCTURING_WATCH_RULE,
+    reason: ({ organizationId, signals, now }) => {
+      const byCustomer = new Map<string, Signal[]>();
+      for (const s of signals) {
+        if (s.kind !== "payment.cash_received") continue;
+        const v = value<CashPayment>(s);
+        if (!v.customerId || daysBetween(s.observedAt, now) > reviewDays) continue;
+        byCustomer.set(v.customerId, [...(byCustomer.get(v.customerId) ?? []), s]);
+      }
+      return [...byCustomer.entries()].flatMap(([customerId, list]) => {
+        const amounts = list.map((s) => value<CashPayment>(s).amountCents);
+        const total = amounts.reduce((a, b) => a + b, 0);
+        const allUnder = amounts.every((a) => a <= FORM_8300_THRESHOLD_CENTS);
+        if (list.length < 2 || !allUnder || total <= FORM_8300_THRESHOLD_CENTS) return [];
+        // Already over the line within 24 hours: the Form 8300 reminder covers it.
+        if (largestDayTotal(list) > FORM_8300_THRESHOLD_CENTS) return [];
+        return [
+          recommend({
+            department: "compliance",
+            key: `structuring_${customerId}`,
+            organizationId,
+            summary: `Customer ${customerId} paid ${dollars(total)} in cash across ${list.length} payments in ${reviewDays} days, each under $10,000. Review under your AML program, and decide whether these are related for Form 8300.`,
+            confidence: 0.6,
+            expectedImpact: "Meets AML program duties for dealers in precious metals",
+            basedOn: list,
+            now,
+          }),
+        ];
+      });
+    },
+  };
+}
+
+/**
+ * Compliance's diamond-warranty rule: a supplier invoice or memo dated in the last `reviewDays` calendar days
+ * that lists a natural diamond but carries no System of Warranties statement. WARRANTY_REVIEW_DAYS sets the days.
+ */
+export function diamondWarrantyReasoner(reviewDays: number = WARRANTY_REVIEW_DAYS): Reasoner {
+  if (!(reviewDays >= 1)) throw new RangeError("the warranty review window must be at least 1 day");
+  return {
+    name: DIAMOND_WARRANTY_RULE,
+    reason: ({ organizationId, signals, now }) => {
+      // The latest version of each line, grouped by its document.
+      const documents = new Map<string, Signal[]>();
+      for (const s of latestBySubject(signals, ["supplier.line"]).values()) {
+        const l = value<SupplierLine>(s);
+        if (l.diamond !== "natural" || calendarDaysSince(l.documentDate, now) > reviewDays) continue;
+        const key = `${l.supplier}|${l.documentType}|${l.documentNumber}`;
+        documents.set(key, [...(documents.get(key) ?? []), s]);
+      }
+      return [...documents.values()].flatMap((lines) => {
+        // A document is one statement: if any of its lines carries it, they all do.
+        if (lines.some((s) => value<SupplierLine>(s).warrantyStatement !== "none")) return [];
+        const l = value<SupplierLine>(lines[0]!);
+        const kind = l.documentType === "memo" ? "Memo" : "Invoice";
+        return [
+          recommend({
+            department: "compliance",
+            key: `warranty_${l.supplier}_${l.documentType}_${l.documentNumber}`,
+            organizationId,
+            summary: `${kind} ${l.documentNumber} from ${l.supplier} (${l.documentDate}) lists ${lines.length === 1 ? "a natural diamond" : `${lines.length} natural diamond lines`} but no System of Warranties statement was found on it. Ask ${l.supplier} for a copy that carries the statement, and keep it with the purchase records.`,
+            confidence: 0.7,
+            expectedImpact: "Keeps the conflict-free paper trail the diamond trade expects on every purchase",
+            basedOn: lines,
+            now,
+          }),
+        ];
+      });
+    },
+  };
 }
 
 /**
@@ -167,69 +250,8 @@ export const compliance: DepartmentModule = {
         });
       },
     },
-    {
-      name: "compliance.structuring-watch",
-      reason: ({ organizationId, signals, now }) => {
-        const byCustomer = new Map<string, Signal[]>();
-        for (const s of signals) {
-          if (s.kind !== "payment.cash_received") continue;
-          const v = value<CashPayment>(s);
-          if (!v.customerId || daysBetween(s.observedAt, now) > REVIEW_WINDOW_DAYS) continue;
-          byCustomer.set(v.customerId, [...(byCustomer.get(v.customerId) ?? []), s]);
-        }
-        return [...byCustomer.entries()].flatMap(([customerId, list]) => {
-          const amounts = list.map((s) => value<CashPayment>(s).amountCents);
-          const total = amounts.reduce((a, b) => a + b, 0);
-          const allUnder = amounts.every((a) => a <= FORM_8300_THRESHOLD_CENTS);
-          if (list.length < 2 || !allUnder || total <= FORM_8300_THRESHOLD_CENTS) return [];
-          // Already over the line within 24 hours: the Form 8300 reminder covers it.
-          if (largestDayTotal(list) > FORM_8300_THRESHOLD_CENTS) return [];
-          return [
-            recommend({
-              department: "compliance",
-              key: `structuring_${customerId}`,
-              organizationId,
-              summary: `Customer ${customerId} paid ${dollars(total)} in cash across ${list.length} payments in ${REVIEW_WINDOW_DAYS} days, each under $10,000. Review under your AML program, and decide whether these are related for Form 8300.`,
-              confidence: 0.6,
-              expectedImpact: "Meets AML program duties for dealers in precious metals",
-              basedOn: list,
-              now,
-            }),
-          ];
-        });
-      },
-    },
-    {
-      name: "compliance.diamond-warranty",
-      reason: ({ organizationId, signals, now }) => {
-        // The latest version of each line, grouped by its document.
-        const documents = new Map<string, Signal[]>();
-        for (const s of latestBySubject(signals, ["supplier.line"]).values()) {
-          const l = value<SupplierLine>(s);
-          if (l.diamond !== "natural" || calendarDaysSince(l.documentDate, now) > WARRANTY_WINDOW_DAYS) continue;
-          const key = `${l.supplier}|${l.documentType}|${l.documentNumber}`;
-          documents.set(key, [...(documents.get(key) ?? []), s]);
-        }
-        return [...documents.values()].flatMap((lines) => {
-          // A document is one statement: if any of its lines carries it, they all do.
-          if (lines.some((s) => value<SupplierLine>(s).warrantyStatement !== "none")) return [];
-          const l = value<SupplierLine>(lines[0]!);
-          const kind = l.documentType === "memo" ? "Memo" : "Invoice";
-          return [
-            recommend({
-              department: "compliance",
-              key: `warranty_${l.supplier}_${l.documentType}_${l.documentNumber}`,
-              organizationId,
-              summary: `${kind} ${l.documentNumber} from ${l.supplier} (${l.documentDate}) lists ${lines.length === 1 ? "a natural diamond" : `${lines.length} natural diamond lines`} but no System of Warranties statement was found on it. Ask ${l.supplier} for a copy that carries the statement, and keep it with the purchase records.`,
-              confidence: 0.7,
-              expectedImpact: "Keeps the conflict-free paper trail the diamond trade expects on every purchase",
-              basedOn: lines,
-              now,
-            }),
-          ];
-        });
-      },
-    },
+    structuringWatchReasoner(),
+    diamondWarrantyReasoner(),
     {
       name: "compliance.form-8300-statement",
       reason: ({ organizationId, signals, now }) => {

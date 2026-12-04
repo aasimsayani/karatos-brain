@@ -79,6 +79,10 @@ function costBySku(signals: Signal[]): Map<string, { costCents: number; signal: 
 export const INVENTORY_AGED_DAYS = 270;
 /** The aged-stock rule's name, by which an instance's own INVENTORY_AGED_DAYS puts its rule in place of the default. */
 export const AGED_STOCK_RULE = "inventory.aged-stock";
+/** Days of recent sales the reorder rule counts: REORDER_SALES_DAYS's default. */
+export const REORDER_SALES_DAYS = 60;
+/** The reorder rule's name, by which an instance's own REORDER_SALES_DAYS puts its rule in place of the default. */
+export const REORDER_RULE = "inventory.reorder";
 
 interface StockLine {
   sku: string;
@@ -89,8 +93,8 @@ interface StockLine {
   basedOn: Signal[];
 }
 
-/** On-hand position per SKU, reconstructed from receipts, sales, returns and adjustments. */
-function stockPositions(signals: Signal[], now: string): Map<string, StockLine> {
+/** On-hand position per SKU, reconstructed from receipts, sales, returns and adjustments, with what sold in the last `recentDays` days. */
+function stockPositions(signals: Signal[], now: string, recentDays: number = REORDER_SALES_DAYS): Map<string, StockLine> {
   const lines = new Map<string, StockLine>();
   const line = (sku: string) => {
     let l = lines.get(sku);
@@ -111,7 +115,7 @@ function stockPositions(signals: Signal[], now: string): Map<string, StockLine> 
       case "sale.line": {
         const l = line(v.sku);
         l.onHand -= v.quantity ?? 0;
-        if (daysBetween(s.observedAt, now) <= 60) l.soldRecently += v.quantity ?? 0;
+        if (daysBetween(s.observedAt, now) <= recentDays) l.soldRecently += v.quantity ?? 0;
         if (!l.lastSale || s.observedAt > l.lastSale) l.lastSale = s.observedAt;
         break;
       }
@@ -131,6 +135,43 @@ function latestSpot(signals: Signal[], metal: Metal): Signal | undefined {
     .filter((s) => s.kind === "metal.price" && value<{ metal: string }>(s).metal === metal)
     .sort((a, b) => a.observedAt.localeCompare(b.observedAt))
     .at(-1);
+}
+
+/**
+ * Builds the reorder rule: a piece down to one or none that sold two or more in the last `salesDays` days, not
+ * on memo and not a loose stone. REORDER_SALES_DAYS sets the days.
+ */
+export function reorderReasoner(salesDays: number = REORDER_SALES_DAYS): Reasoner {
+  if (!(salesDays >= 1)) throw new RangeError("the reorder sales window must be at least 1 day");
+  return {
+    name: REORDER_RULE,
+    reason: ({ organizationId, signals, now }) =>
+      [...stockPositions(signals, now, salesDays).values()]
+        .filter((line) => line.received.length > 0 && line.onHand <= 1 && line.soldRecently >= 2)
+        .flatMap((line) => {
+          const p = value<Received>(line.received.at(-1)!);
+          // A month of sales at the window's pace: half the window's at the default 60 days.
+          const perMonth = (line.soldRecently * 30) / salesDays;
+          if (p.onMemo || p.category === "loose_stone") return [];
+          return [
+            recommend({
+              department: "inventory",
+              key: `reorder_${line.sku}`,
+              organizationId,
+              summary: `Reorder ${p.title} (${line.sku}): ${line.soldRecently} sold in the last ${salesDays} days and ${Math.max(line.onHand, 0)} left.`,
+              confidence: Math.min(0.9, 0.55 + line.soldRecently * 0.05),
+              expectedImpact: `Avoids missing sales at ${dollars(p.retailPriceCents)} each`,
+              impact: estimate(
+                "makes",
+                `Profit on a month of sales at the last ${salesDays} days' pace (${Math.round(perMonth * 10) / 10} a month at ${dollars(p.retailPriceCents)}) and a ${pct(ASSUMPTIONS.margin.likely)} margin, which an empty case would miss.`,
+                (a) => perMonth * p.retailPriceCents * a("margin"),
+              ),
+              basedOn: line.basedOn,
+              now,
+            }),
+          ];
+        }),
+  };
 }
 
 /**
@@ -273,33 +314,7 @@ export const inventory: DepartmentModule = {
       },
     },
     agedStockReasoner(),
-    {
-      name: "inventory.reorder",
-      reason: ({ organizationId, signals, now }) =>
-        [...stockPositions(signals, now).values()]
-          .filter((line) => line.received.length > 0 && line.onHand <= 1 && line.soldRecently >= 2)
-          .flatMap((line) => {
-            const p = value<Received>(line.received.at(-1)!);
-            if (p.onMemo || p.category === "loose_stone") return [];
-            return [
-              recommend({
-                department: "inventory",
-                key: `reorder_${line.sku}`,
-                organizationId,
-                summary: `Reorder ${p.title} (${line.sku}): ${line.soldRecently} sold in the last 60 days and ${Math.max(line.onHand, 0)} left.`,
-                confidence: Math.min(0.9, 0.55 + line.soldRecently * 0.05),
-                expectedImpact: `Avoids missing sales at ${dollars(p.retailPriceCents)} each`,
-                impact: estimate(
-                  "makes",
-                  `Profit on a month of sales at the last 60 days' pace (${line.soldRecently / 2} a month at ${dollars(p.retailPriceCents)}) and a ${pct(ASSUMPTIONS.margin.likely)} margin, which an empty case would miss.`,
-                  (a) => (line.soldRecently / 2) * p.retailPriceCents * a("margin"),
-                ),
-                basedOn: line.basedOn,
-                now,
-              }),
-            ];
-          }),
-    },
+    reorderReasoner(),
     stockAgreementReasoner,
   ],
 };
