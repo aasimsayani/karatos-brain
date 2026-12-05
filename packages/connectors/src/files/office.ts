@@ -22,7 +22,9 @@ import { openZip, type ZipArchive, type ZipLimits } from "./zip.js";
  *   "(hidden)" when hidden), then one line a row, cells joined with " | " as
  *   the CSV reader does. Shared strings, inline strings, TRUE/FALSE and error
  *   values; a number in a date or time format as an ISO date and time (see
- *   excelDate), any other number as stored.
+ *   excelDate); a number in a percent, fixed-decimal, thousands or currency
+ *   format as the format shows it (see formatNumber); any other number as
+ *   stored.
  * - PowerPoint: each slide in the deck's order, its text runs, one line a
  *   paragraph, then its speaker notes under "Notes:"; slides apart by a blank
  *   line.
@@ -308,7 +310,7 @@ function xlsxText(zip: ZipArchive, lines: Lines): void {
     if (name || hidden) lines.push(hidden ? `${name} (hidden)`.trim() : name);
     const xml = zip.text(sheet.path)!;
     let row: string[] | null = null;
-    let cell: { type: string; style: DateStyle | undefined; value: string[] } | null = null;
+    let cell: { type: string; style: CellFormat | undefined; value: string[] } | null = null;
     let inValue = false;
     for (const token of xmlTokens(xml)) {
       if (token.kind === "open") {
@@ -331,19 +333,25 @@ function xlsxText(zip: ZipArchive, lines: Lines): void {
   }
 }
 
-/** A cell's text by its type: a shared string's index, TRUE/FALSE, a number in a date or time format as excelDate writes it, or the value as stored. */
-function cellText(type: string, value: string, shared: readonly string[], style: DateStyle | undefined, date1904: boolean): string {
+/** A cell's text by its type: a shared string's index, TRUE/FALSE, a number in a date or time format as excelDate writes it, a number in another format formatNumber understands as it writes it, or the value as stored. */
+function cellText(type: string, value: string, shared: readonly string[], style: CellFormat | undefined, date1904: boolean): string {
   if (type === "s") {
     const index = Number(value);
     return Number.isInteger(index) && index >= 0 && index < shared.length ? shared[index]! : "";
   }
   if (type === "b") return value === "1" ? "TRUE" : value === "0" ? "FALSE" : value;
-  if (type === "n" && style && NUMBER.test(value)) return excelDate(Number(value), style, date1904) ?? value;
-  return value;
+  if (type !== "n" || !style) return value;
+  if ("date" in style) return NUMBER.test(value) ? (excelDate(Number(value), style.date, date1904) ?? value) : value;
+  return SIGNED.test(value) ? (formatNumber(Number(value), style.number) ?? value) : value;
 }
 
 /** A number as a cell stores it, not negative (no date is): no hex, no Infinity, nothing else Number() would also take. */
 const NUMBER = /^(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+/** The same, or negative. */
+const SIGNED = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
+
+/** How a cell's number format shows a number: as a date or time, or as a formatted number. */
+type CellFormat = { date: DateStyle } | { number: NumberFormat };
 
 /** What a date or time number format shows: a date, a time of day (with or without seconds), or elapsed time ([h]:mm:ss). */
 export interface DateStyle {
@@ -401,12 +409,13 @@ export function dateStyle(code: string): DateStyle | undefined {
 const styleIndex = (s: string | undefined) => (s && /^\d{1,9}$/.test(s) ? Number(s) : 0);
 
 /**
- * The date or time style of each cell format in xl/styles.xml (cellXfs, by
- * index), from its number format: a custom one in numFmts, or a built-in one.
- * Without the part every number is read as stored; a format it doesn't
- * understand is too.
+ * How each cell format in xl/styles.xml (cellXfs, by index) shows a number,
+ * from its number format (a custom one in numFmts, or a built-in one): a date
+ * or time when dateStyle says so, else a number format when numberFormat
+ * understands it. Without the part every number is read as stored; a format
+ * it doesn't understand is too.
  */
-function cellStyles(zip: ZipArchive): (DateStyle | undefined)[] {
+function cellStyles(zip: ZipArchive): (CellFormat | undefined)[] {
   const xml = zip.text("xl/styles.xml");
   if (xml === undefined) return [];
   // A format id is an unsigned integer; anything else matches no format.
@@ -422,11 +431,17 @@ function cellStyles(zip: ZipArchive): (DateStyle | undefined)[] {
       if (at >= 0 && !custom.has(at)) custom.set(at, token.attrs.formatCode ?? "");
     } else if (token.kind === "open" && within === "cellXfs" && token.name === "xf") ids.push(id(token.attrs.numFmtId ?? "0"));
   }
-  const byId = new Map<number, DateStyle | undefined>();
+  const byId = new Map<number, CellFormat | undefined>();
+  const understood = (code: string): CellFormat | undefined => {
+    const date = dateStyle(code);
+    if (date) return { date };
+    const number = numberFormat(code);
+    return number && { number };
+  };
   return ids.map((at) => {
     if (!byId.has(at)) {
-      const code = custom.get(at) ?? (Object.hasOwn(BUILT_IN_DATES, at) ? BUILT_IN_DATES[at] : undefined);
-      byId.set(at, code === undefined ? undefined : dateStyle(code));
+      const code = custom.get(at) ?? (Object.hasOwn(BUILT_IN_DATES, at) ? BUILT_IN_DATES[at] : Object.hasOwn(BUILT_IN_NUMBERS, at) ? BUILT_IN_NUMBERS[at] : undefined);
+      byId.set(at, code === undefined ? undefined : understood(code));
     }
     return byId.get(at);
   });
@@ -459,6 +474,232 @@ export function excelDate(serial: number, style: DateStyle, date1904: boolean): 
   else if (day === 60) date = "1900-02-29";
   else date = new Date(Date.UTC(1899, 11, day < 60 ? 31 : 30) + day * DAY_MS).toISOString().slice(0, 10);
   return style.time ? `${date} ${clock}` : date;
+}
+
+/** The built-in number formats other than General, dates and text that read as a person sees them, as Excel writes them for en-US. Scientific (11, 48) and fraction (12, 13) formats aren't among them. */
+const BUILT_IN_NUMBERS: Record<number, string> = {
+  1: "0",
+  2: "0.00",
+  3: "#,##0",
+  4: "#,##0.00",
+  5: '"$"#,##0_);\\("$"#,##0\\)',
+  6: '"$"#,##0_);[Red]\\("$"#,##0\\)',
+  7: '"$"#,##0.00_);\\("$"#,##0.00\\)',
+  8: '"$"#,##0.00_);[Red]\\("$"#,##0.00\\)',
+  9: "0%",
+  10: "0.00%",
+  37: "#,##0_);(#,##0)",
+  38: "#,##0_);[Red](#,##0)",
+  39: "#,##0.00_);(#,##0.00)",
+  40: "#,##0.00_);[Red](#,##0.00)",
+  41: '_(* #,##0_);_(* \\(#,##0\\);_(* "-"_);_(@_)',
+  42: '_("$"* #,##0_);_("$"* \\(#,##0\\);_("$"* "-"_);_(@_)',
+  43: '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)',
+  44: '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)',
+};
+
+/** One section of a number format: the text before and after the digits, and how the digits are written. */
+interface NumberSection {
+  before: string;
+  after: string;
+  /** Whether the section shows the number at all ("-" for zero doesn't). */
+  digits: boolean;
+  /** The placeholders (0, # and ?) before the decimal point, and after it. */
+  int: string;
+  frac: string;
+  point: boolean;
+  /** Thousands separators between the integer placeholders. */
+  group: boolean;
+  /** How many times the number is multiplied by 100 (each %) and divided by 1,000 (each comma after the last placeholder). */
+  percent: number;
+  scale: number;
+}
+
+/** A number format code understood as up to three sections: for positive numbers, negative numbers and zero. */
+export interface NumberFormat {
+  sections: NumberSection[];
+}
+
+/** Characters a format shows as written without quotes, besides a space. */
+const BARE_LITERALS = new Set([..."$-+():!^&'~{}<>=€£¥¢₹₩₽₪₫฿"]);
+const COLOR = /^(?:black|blue|cyan|green|magenta|red|white|yellow|color\s*\d{1,2})$/i;
+const PLACEHOLDER = new Set(["0", "#", "?"]);
+
+/** A format code's sections, split at semicolons outside quotes, brackets and escapes. Undefined for a quote or bracket left open. */
+function splitSections(code: string): string[] | undefined {
+  const out: string[] = [];
+  let start = 0;
+  for (let at = 0; at < code.length; at++) {
+    const ch = code[at];
+    if (ch === '"' || ch === "[") {
+      const end = code.indexOf(ch === '"' ? '"' : "]", at + 1);
+      if (end < 0) return undefined;
+      at = end;
+    } else if (ch === "\\" || ch === "_" || ch === "*") at++;
+    else if (ch === ";") {
+      out.push(code.slice(start, at));
+      start = at + 1;
+    }
+  }
+  out.push(code.slice(start));
+  return out;
+}
+
+/**
+ * One section of a format: literal text, then one run of digit placeholders
+ * (with a decimal point and thousands separators), then literal text. Undefined
+ * for anything else: letters (General, dates, scientific E), text (@),
+ * fractions (/), a condition or other bracket, or text between the digits.
+ */
+function parseSection(text: string): NumberSection | undefined {
+  const section: NumberSection = { before: "", after: "", digits: false, int: "", frac: "", point: false, group: false, percent: 0, scale: 0 };
+  // 0 before the digits, 1 in them, 2 after them.
+  let phase = 0;
+  let commas = 0;
+  const literal = (s: string) => {
+    if (phase === 1) {
+      section.scale = commas;
+      phase = 2;
+    }
+    if (phase === 0) section.before += s;
+    else section.after += s;
+  };
+  for (let at = 0; at < text.length; at++) {
+    const ch = text[at]!;
+    if (PLACEHOLDER.has(ch) || (ch === "." && phase === 0 && PLACEHOLDER.has(text[at + 1] ?? ""))) {
+      if (phase === 2) return undefined;
+      phase = 1;
+      if (ch === ".") {
+        section.point = true;
+        continue;
+      }
+      if (commas) {
+        if (section.point) return undefined;
+        section.group = true;
+        commas = 0;
+      }
+      section.digits = true;
+      if (section.point) section.frac += ch;
+      else section.int += ch;
+    } else if (phase === 1 && ch === ".") {
+      if (section.point || commas) return undefined;
+      section.point = true;
+    } else if (phase === 1 && ch === ",") commas++;
+    else if (ch === '"') {
+      const end = text.indexOf('"', at + 1);
+      literal(text.slice(at + 1, end));
+      at = end;
+    } else if (ch === "\\") {
+      if (at + 1 >= text.length) return undefined;
+      literal(text[++at]!);
+    } else if (ch === "_" || ch === "*") {
+      // Padding and fill only space the cell out; they aren't read.
+      if (at + 1 >= text.length) return undefined;
+      at++;
+      literal("");
+    } else if (ch === "[") {
+      const end = text.indexOf("]", at + 1);
+      const inside = text.slice(at + 1, end);
+      at = end;
+      if (COLOR.test(inside)) continue;
+      const currency = /^\$([^-]*)(?:-[0-9A-Fa-f]{1,8})?$/.exec(inside);
+      if (!currency) return undefined;
+      literal(currency[1]!);
+    } else if (ch === "%") {
+      section.percent++;
+      literal("%");
+    } else if (ch === " " || BARE_LITERALS.has(ch)) literal(ch);
+    else return undefined;
+  }
+  if (phase === 1) section.scale = commas;
+  // More than two of either would push a number far past what a cell holds.
+  if (section.percent > 2 || section.scale > 3) return undefined;
+  return section;
+}
+
+/**
+ * A number format code as sections for positive numbers, negative numbers
+ * and zero (a fourth, for text, isn't used), when every section is one this
+ * reader writes: percent, fixed decimals, thousands separators, currency
+ * symbols (quoted, or `[$€-x]`), colors, and negatives in parentheses.
+ * Undefined for General, text, dates, scientific and fraction formats,
+ * conditions, and any code it doesn't understand, so the number is read as
+ * stored; and for a code longer than Excel allows.
+ */
+export function numberFormat(code: string): NumberFormat | undefined {
+  if (code.length > 255) return undefined;
+  const parts = splitSections(code);
+  if (!parts || parts.length > 4) return undefined;
+  const sections: NumberSection[] = [];
+  for (const part of parts.slice(0, 3)) {
+    const section = parseSection(part);
+    if (!section) return undefined;
+    sections.push(section);
+  }
+  if (!sections[0]!.digits) return undefined;
+  return { sections };
+}
+
+/**
+ * A non-negative number's digits, shifted `shift` places left (by percent and
+ * scaling), rounded half away from zero to `decimals` places. It is read to
+ * 15 significant digits first, as Excel shows numbers, so the float a cell
+ * stores (1.005 is 1.00499...) rounds as the person typed it.
+ */
+function roundDigits(abs: number, shift: number, decimals: number): { int: string; frac: string } {
+  const [mantissa, exponent] = abs.toPrecision(15).split("e");
+  const dot = mantissa!.indexOf(".");
+  let digits = mantissa!.replace(".", "");
+  let point = (dot < 0 ? mantissa!.length : dot) + Number(exponent ?? 0) + shift;
+  if (point < 0) {
+    digits = "0".repeat(-point) + digits;
+    point = 0;
+  }
+  const keep = point + decimals;
+  digits = digits.padEnd(keep + 1, "0");
+  let kept = digits.slice(0, keep);
+  if (digits[keep]! >= "5") {
+    const carried = (BigInt(`1${kept}`) + 1n).toString();
+    if (carried[0] === "2") {
+      kept = `1${carried.slice(1)}`;
+      point++;
+    } else kept = carried.slice(1);
+  }
+  return { int: kept.slice(0, point).replace(/^0+/, ""), frac: kept.slice(point) };
+}
+
+const groups = (digits: string) => digits.replace(/\B(?=(\d{3})+$)/g, ",");
+
+/**
+ * A number as its format shows it: the section for its sign (negative numbers
+ * in the first section with a minus sign when the format has one section,
+ * zero in the first when it has fewer than three), rounded to the section's
+ * decimals, with its separators and text. Undefined, so the number is read as
+ * stored, when the section it falls in is empty, or for a number that isn't
+ * finite or is 1e21 or more across.
+ */
+export function formatNumber(value: number, format: NumberFormat): string | undefined {
+  const abs = Math.abs(value);
+  if (!(abs < 1e21)) return undefined;
+  const { sections } = format;
+  let section = sections[0]!;
+  let sign = false;
+  if (value < 0) {
+    if (sections[1]) section = sections[1];
+    else sign = true;
+  } else if (value === 0 && sections[2]) section = sections[2];
+  if (!section.digits) return (section.before + section.after).trim() || undefined;
+  const rounded = roundDigits(abs, 2 * section.percent - 3 * section.scale, section.frac.length);
+  // A trailing # or ? after the decimal point drops a trailing zero.
+  const keep = section.frac.lastIndexOf("0") + 1;
+  let frac = rounded.frac;
+  while (frac.length > keep && frac.endsWith("0")) frac = frac.slice(0, -1);
+  const zeroAt = section.int.indexOf("0");
+  let int = rounded.int.padStart(zeroAt < 0 ? 0 : section.int.length - zeroAt, "0");
+  if (section.group) int = groups(int);
+  const zero = !/[1-9]/.test(rounded.int + rounded.frac);
+  const text = `${section.before}${int}${section.point ? `.${frac}` : ""}${section.after}`.trim();
+  return sign && !zero ? `-${text}` : text;
 }
 
 /** Placeholders on a notes page that hold no notes: the slide's picture, its number, the date, header and footer. */

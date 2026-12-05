@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FILE_CONTENT_EXTENSIONS } from "@karatos/core";
 import { syntheticDocx, syntheticPptx, syntheticXlsx, syntheticZip, zipCrc32, type ZipEntrySpec } from "@karatos/connector-testkit";
-import { crc32, dateStyle, excelDate, fileContentText, officeText, OfficeFileError, openZip, resolvePartName, safeZipName, xmlDecode, xmlTokens, ZIP_LIMITS, ZipError, type ZipLimits } from "../src/index.js";
+import { crc32, dateStyle, excelDate, fileContentText, formatNumber, numberFormat, officeText, OfficeFileError, openZip, resolvePartName, safeZipName, xmlDecode, xmlTokens, ZIP_LIMITS, ZipError, type ZipLimits } from "../src/index.js";
 
 /**
  * The ZIP and XML readers behind file search's Word, Excel and PowerPoint
@@ -435,9 +435,11 @@ describe("Excel dates, times and hidden sheets", () => {
     }
     expect(one(0, 14)).toBe("0");
     expect(one(-3, 14)).toBe("-3");
-    expect(one(45000.5, 2)).toBe("45000.5");
-    expect(one(45000.5, "0.00")).toBe("45000.5");
-    for (const id of [13, 23, 44, 48]) expect(one(45000, id), String(id)).toBe("45000");
+    // Number formats beside the date ones aren't dates.
+    expect(one(45000.5, 2)).toBe("45000.50");
+    expect(one(45000.5, "0.00")).toBe("45000.50");
+    expect(one(45000, 44)).toBe("$45,000.00");
+    for (const id of [13, 23, 48]) expect(one(45000, id), String(id)).toBe("45000");
     for (const id of [14, 15, 16, 17, 22]) expect(one(45000, id), String(id)).toMatch(/^2023-03-15/);
     for (const id of [18, 19, 20, 21, 45, 46, 47]) expect(one(0.5, id), String(id)).toMatch(/^12:00/);
 
@@ -483,8 +485,8 @@ describe("Excel dates, times and hidden sheets", () => {
     expect(book(`<styleSheet><cellStyleXfs><xf numFmtId="14"/><xf numFmtId="14"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="0"/></cellXfs></styleSheet>`)).toBe("S\n45000");
     // Only numFmts define formats, not a conditional format's numFmt; the first definition of an id stands, and it overrides a built-in one.
     expect(book(`<styleSheet><dxfs><dxf><numFmt numFmtId="164" formatCode="yyyy"/></dxf></dxfs><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`)).toBe("S\n45000");
-    expect(book(`<styleSheet><numFmts><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="164" formatCode="yyyy"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`)).toBe("S\n45000");
-    expect(book(`<styleSheet><numFmts><numFmt numFmtId="14" formatCode="0.0"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`)).toBe("S\n45000");
+    expect(book(`<styleSheet><numFmts><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="164" formatCode="yyyy"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`)).toBe("S\n45000.0");
+    expect(book(`<styleSheet><numFmts><numFmt numFmtId="14" formatCode="0.0"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`)).toBe("S\n45000.0");
     expect(book(`<styleSheet><numFmts><numFmt numFmtId="2" formatCode="d-m"/><numFmt formatCode="yyyy"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="2"/></cellXfs></styleSheet>`)).toBe("S\n2023-03-15");
     expect(book(`<styleSheet><numFmts><numFmt numFmtId="x" formatCode="yyyy"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="y"/></cellXfs></styleSheet>`)).toBe("S\n45000");
     expect(book(`<styleSheet><numFmts><numFmt numFmtId="164"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>`)).toBe("S\n45000");
@@ -516,6 +518,281 @@ describe("Excel dates, times and hidden sheets", () => {
       { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c><v>1</v></c></row></sheetData></worksheet>` },
     ]);
     expect(officeText("xlsx", visible, 1000)).toBe("V\n1");
+  });
+});
+
+describe("Excel number formats", () => {
+  const fmt = (value: number, code: string) => {
+    const format = numberFormat(code);
+    if (!format) throw new Error(`no format for ${code}`);
+    return formatNumber(value, format);
+  };
+  const one = (value: number | string, format: number | string) =>
+    officeText(
+      "xlsx",
+      syntheticZip([
+        { name: "xl/workbook.xml", data: `<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>` },
+        { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>` },
+        {
+          name: "xl/styles.xml",
+          data: `<styleSheet><numFmts>${typeof format === "string" ? `<numFmt numFmtId="164" formatCode="${format.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"/>` : ""}</numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="${typeof format === "string" ? 164 : format}"/></cellXfs></styleSheet>`,
+        },
+        { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c s="1"><v>${value}</v></c></row></sheetData></worksheet>` },
+      ]),
+      1000,
+    ).split("\n")[1];
+
+  it("writes percents, fixed decimals and thousands separators", () => {
+    expect(fmt(0.125, "0.0%")).toBe("12.5%");
+    expect(fmt(0.125, "0.00%")).toBe("12.50%");
+    expect(fmt(0.125, "0%")).toBe("13%");
+    expect(fmt(0.07, "0%")).toBe("7%");
+    expect(fmt(1.5, "0%")).toBe("150%");
+    expect(fmt(0.5, "0%%")).toBe("5000%%");
+    expect(fmt(1234.5, "#,##0.00")).toBe("1,234.50");
+    expect(fmt(1234.5, "#,##0")).toBe("1,235");
+    expect(fmt(1234567.891, "#,##0.000")).toBe("1,234,567.891");
+    expect(fmt(123, "#,##0")).toBe("123");
+    expect(fmt(1234.5, "0.00")).toBe("1234.50");
+    expect(fmt(1234.5, "0")).toBe("1235");
+    expect(fmt(7, "000")).toBe("007");
+    expect(fmt(7, "#00")).toBe("07");
+    expect(fmt(7, "?0")).toBe("7");
+    expect(fmt(0.5, "0.00")).toBe("0.50");
+    expect(fmt(0.5, "#.00")).toBe(".50");
+    expect(fmt(0, "#,###")).toBe("");
+    expect(fmt(0, "0")).toBe("0");
+    expect(fmt(12.3, "0.0#")).toBe("12.3");
+    expect(fmt(12.345, "0.0#")).toBe("12.35");
+    expect(fmt(12, "0.##")).toBe("12.");
+    expect(fmt(12.3, "0.??")).toBe("12.3");
+    expect(fmt(.5, ".00")).toBe(".50");
+    // Commas after the last placeholder count thousands, then millions.
+    expect(fmt(1234567, "#,##0,")).toBe("1,235");
+    expect(fmt(1234567, '0.0,,"M"')).toBe("1.2M");
+    expect(fmt(1234567890, "0,,,")).toBe("1");
+    expect(fmt(1234567, "0,_)")).toBe("1235");
+    expect(fmt(1e20, "#,##0")).toBe("100,000,000,000,000,000,000");
+    expect(fmt(1e-10, "0.00")).toBe("0.00");
+    expect(fmt(2.5e-7, "0.000000%")).toBe("0.000025%");
+  });
+
+  it("rounds half away from zero at the format's decimals, without float noise", () => {
+    expect(fmt(1.005, "0.00")).toBe("1.01");
+    expect(fmt(-1.005, "0.00")).toBe("-1.01");
+    expect(fmt(2.675, "0.00")).toBe("2.68");
+    expect(fmt(0.075, "0%")).toBe("8%");
+    expect(fmt(0.1 + 0.2, `0.${"0".repeat(17)}`)).toBe(`0.3${"0".repeat(16)}`);
+    expect(fmt(0.1 + 0.2, "0.0%")).toBe("30.0%");
+    expect(fmt(0.005, "0.00")).toBe("0.01");
+    expect(fmt(0.004, "0.00")).toBe("0.00");
+    expect(fmt(0.5, "#")).toBe("1");
+    expect(fmt(0.4, "#")).toBe("");
+    expect(fmt(99.995, "0.00")).toBe("100.00");
+    expect(fmt(999.5, "#,##0")).toBe("1,000");
+    expect(fmt(9.5, "0")).toBe("10");
+    expect(fmt(8.5, "0")).toBe("9");
+    expect(fmt(0.95, "0.0")).toBe("1.0");
+    expect(fmt(0.94, "0.0")).toBe("0.9");
+    expect(fmt(123456789.12345678, "0.0000")).toBe("123456789.1235");
+    // A negative that rounds to zero loses its sign.
+    expect(fmt(-0.001, "0.00")).toBe("0.00");
+    expect(fmt(-0.4, "0")).toBe("0");
+    expect(fmt(-0.5, "0")).toBe("-1");
+    expect(fmt(-0, "0.0")).toBe("0.0");
+  });
+
+  it("uses each section for its sign, with negatives in parentheses and text for zero", () => {
+    const money = '"$"#,##0.00_);\\("$"#,##0.00\\)';
+    expect(fmt(1234.5, money)).toBe("$1,234.50");
+    expect(fmt(-1234.5, money)).toBe("($1,234.50)");
+    expect(fmt(0, money)).toBe("$0.00");
+    expect(fmt(-1234.5, "$#,##0.00")).toBe("-$1,234.50");
+    expect(fmt(-1234.5, '#,##0.00;[Red]-#,##0.00')).toBe("-1,234.50");
+    expect(fmt(-2, "0;0")).toBe("2");
+    const three = '0.0;(0.0);"zero"';
+    expect(fmt(1, three)).toBe("1.0");
+    expect(fmt(-1, three)).toBe("(1.0)");
+    expect(fmt(0, three)).toBe("zero");
+    expect(fmt(-0.01, three)).toBe("(0.0)");
+    expect(fmt(0, "0.0;(0.0);0")).toBe("0");
+    // A fourth section is for text, and doesn't change how a number reads.
+    expect(fmt(-3, '0;(0);"-";"note: "@')).toBe("(3)");
+    // An empty section hides the number in Excel; here it is read as stored.
+    expect(fmt(5, "0.00;;")).toBe("5.00");
+    expect(fmt(-5, "0.00;;")).toBeUndefined();
+    expect(fmt(0, "0.00;;")).toBeUndefined();
+    expect(fmt(0, '0;0;" "')).toBeUndefined();
+    // Not a finite number, or too large to write out.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e21, -1e21]) expect(fmt(bad, "0"), String(bad)).toBeUndefined();
+    expect(fmt(-9.99e20, "0")).toBe("-999000000000000000000");
+  });
+
+  it("writes currency symbols, quoted, bare or by locale, and leaves out padding, fill and colors", () => {
+    expect(fmt(1234567.891, "[$€-407]#,##0.00")).toBe("€1,234,567.89");
+    expect(fmt(1234.5, "#,##0.00 [$€-1]")).toBe("1,234.50 €");
+    expect(fmt(1234.5, "[$-409]#,##0.00")).toBe("1,234.50");
+    expect(fmt(1234.5, "[$USD] #,##0")).toBe("USD 1,235");
+    expect(fmt(1234.5, "[$£-809]#,##0.00;-[$£-809]#,##0.00")).toBe("£1,234.50");
+    expect(fmt(-1234.5, "[$£-809]#,##0.00;-[$£-809]#,##0.00")).toBe("-£1,234.50");
+    expect(fmt(12, "£0")).toBe("£12");
+    expect(fmt(12, "¥0")).toBe("¥12");
+    expect(fmt(12, "0 €")).toBe("12 €");
+    expect(fmt(12, '"USD "0.00')).toBe("USD 12.00");
+    expect(fmt(12, '0" kg"')).toBe("12 kg");
+    expect(fmt(12, "\\$0")).toBe("$12");
+    expect(fmt(12, "+0;-0")).toBe("+12");
+    expect(fmt(12, "[Blue]0;[Red]-0")).toBe("12");
+    expect(fmt(-12, "[Blue]0;[Red]-0")).toBe("-12");
+    expect(fmt(12, "[Color10]0")).toBe("12");
+    expect(fmt(12, "[COLOR 3]0")).toBe("12");
+    expect(fmt(12, "[black]0")).toBe("12");
+    for (const color of ["Cyan", "Green", "Magenta", "White", "Yellow"]) expect(fmt(12, `[${color}]0`), color).toBe("12");
+    expect(fmt(12, "_(0_)")).toBe("12");
+    expect(fmt(12, "*-0")).toBe("12");
+    expect(fmt(12, "* 0")).toBe("12");
+    // Semicolons quoted, escaped or bracketed don't split sections.
+    expect(fmt(-12, '"a;b"0')).toBe("-a;b12");
+    expect(fmt(-12, "\\;0")).toBe("-;12");
+    expect(fmt(-12, "*;0")).toBe("-12");
+    expect(fmt(-12, "_;0")).toBe("-12");
+    expect(fmt(-12, "[$a;b]0")).toBe("-a;b12");
+    // Bare literal characters.
+    for (const ch of [..."$-+():!^&'~{}<>=€£¥¢₹₩₽₪₫฿", " "]) expect(fmt(5, `${ch}0`), ch).toBe(`${ch}5`.trim());
+  });
+
+  it("reads General, text, dates, scientific, fractions, conditions and anything unknown as stored", () => {
+    for (const code of [
+      "General",
+      "@",
+      "",
+      "0.00E+00",
+      "##0.0E+0",
+      "# ?/?",
+      "# ??/??",
+      "0/0",
+      "[>=100]0;0.00",
+      "[<0]0",
+      "[DBNum1]0",
+      "[h]0",
+      "[$€-zz]0",
+      "[$€-123456789]0",
+      "0;yyyy",
+      "0;General",
+      "0;@",
+      "0 pcs",
+      "0.0.0",
+      "000-0000",
+      "(###) ###-####",
+      "0 0",
+      "0,.0",
+      "0,.",
+      "0;.",
+      '0;"a".',
+      "0_)0",
+      "0* 0",
+      "0.0,0",
+      ",0",
+      "0%%%",
+      "0,,,,",
+      '"x"',
+      "\\",
+      "0\\",
+      "0_",
+      "0*",
+      '0"x',
+      "[Red",
+      "0;0;0;0;0",
+      `0${'"x"'.repeat(85)}`,
+      ";0",
+      "x0",
+      "%",
+      "[Red]",
+    ]) {
+      expect(numberFormat(code), code).toBeUndefined();
+    }
+    expect(fmt(12, "0.")).toBe("12.");
+    expect(numberFormat(`0${" ".repeat(254)}`)).toBeDefined();
+    expect(numberFormat(`0${" ".repeat(255)}`)).toBeUndefined();
+    expect(numberFormat("0;0;0;0")).toBeDefined();
+    expect(numberFormat("0;0;0;@")).toBeDefined();
+    expect(numberFormat("0,,,")).toBeDefined();
+    expect(numberFormat("0%%")).toBeDefined();
+  });
+
+  it("reads a workbook's built-in number formats as Excel shows them for en-US", () => {
+    expect(one(1234.567, 1)).toBe("1235");
+    expect(one(1234.567, 2)).toBe("1234.57");
+    expect(one(1234.567, 3)).toBe("1,235");
+    expect(one(1234.567, 4)).toBe("1,234.57");
+    expect(one(1234.5, 5)).toBe("$1,235");
+    expect(one(-1234.5, 5)).toBe("($1,235)");
+    expect(one(-1234.5, 6)).toBe("($1,235)");
+    expect(one(1234.5, 7)).toBe("$1,234.50");
+    expect(one(-1234.5, 7)).toBe("($1,234.50)");
+    expect(one(-1234.5, 8)).toBe("($1,234.50)");
+    expect(one(0.125, 9)).toBe("13%");
+    expect(one(0.125, 10)).toBe("12.50%");
+    expect(one(-0.125, 10)).toBe("-12.50%");
+    expect(one(-1234.5, 37)).toBe("(1,235)");
+    expect(one(1234.5, 38)).toBe("1,235");
+    expect(one(-1234.5, 38)).toBe("(1,235)");
+    expect(one(-1234.5, 39)).toBe("(1,234.50)");
+    expect(one(-1234.5, 40)).toBe("(1,234.50)");
+    expect(one(1234.5, 41)).toBe("1,235");
+    expect(one(-1234.5, 41)).toBe("(1,235)");
+    expect(one(0, 41)).toBe("-");
+    expect(one(1234.5, 42)).toBe("$1,235");
+    expect(one(-1234.5, 42)).toBe("$(1,235)");
+    expect(one(0, 42)).toBe("$-");
+    expect(one(1234.5, 43)).toBe("1,234.50");
+    expect(one(-1234.5, 43)).toBe("(1,234.50)");
+    expect(one(0, 43)).toBe("-");
+    expect(one(1234.5, 44)).toBe("$1,234.50");
+    expect(one(-1234.5, 44)).toBe("$(1,234.50)");
+    expect(one(0, 44)).toBe("$-");
+    // General, scientific, fractions, text, and ids with no format, as stored.
+    for (const id of [0, 11, 12, 13, 23, 36, 48, 49, 59, 163, 164]) expect(one(1234.5, id), String(id)).toBe("1234.5");
+    expect(one(-3, 0)).toBe("-3");
+  });
+
+  it("reads a workbook's custom number formats, keeping dates and anything it doesn't understand as before", () => {
+    expect(one(0.125, "0.0%")).toBe("12.5%");
+    expect(one(-1234.5, '[$€-2] #,##0.00;[Red]\\([$€-2] #,##0.00\\)')).toBe("(€ 1,234.50)");
+    expect(one(1e3, "#,##0.00")).toBe("1,000.00");
+    expect(one("1.005", "0.00")).toBe("1.01");
+    expect(one("0.30000000000000004", "0.00")).toBe("0.30");
+    expect(one("-.5", "0.0")).toBe("-0.5");
+    expect(one("2.5E-1", "0%")).toBe("25%");
+    // Dates still read as dates; a negative in a date format stays as stored.
+    expect(one(45000, "yyyy-mm-dd")).toBe("2023-03-15");
+    expect(one(45000.5, "[$-409]m/d/yy h:mm AM/PM;@")).toBe("2023-03-15 12:00");
+    expect(one(-3, "yyyy-mm-dd")).toBe("-3");
+    expect(one(-3, 14)).toBe("-3");
+    // Formats it doesn't understand, and values that aren't plain numbers, are read as stored.
+    expect(one(1234.5, "General")).toBe("1234.5");
+    expect(one(1234.5, "@")).toBe("1234.5");
+    expect(one(1234.5, "0.00E+00")).toBe("1234.5");
+    expect(one(1234.5, "[>=1000]#,##0;0.00")).toBe("1234.5");
+    for (const value of ["0x10", "Infinity", "-Infinity", "--1", "-", "1e400", "1,5", "+1", "1.2.3"]) expect(one(value, "#,##0.00"), value).toBe(value.trim());
+    // Text, booleans and errors keep their text in a number format.
+    const mixed = syntheticZip([
+      { name: "xl/workbook.xml", data: `<workbook><sheets><sheet name="M" r:id="rId1"/></sheets></workbook>` },
+      { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>` },
+      { name: "xl/styles.xml", data: `<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="10"/></cellXfs></styleSheet>` },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        data: `<worksheet><sheetData><row><c s="1" t="b"><v>1</v></c><c s="1" t="e"><v>#DIV/0!</v></c><c s="1" t="str"><f>A1</f><v>0.5</v></c><c s="1" t="inlineStr"><is><t>0.5</t></is></c><c s="1" t="n"><v>0.5</v></c><c><v>0.5</v></c></row></sheetData></worksheet>`,
+      },
+    ]);
+    expect(officeText("xlsx", mixed, 1000)).toBe("M\nTRUE | #DIV/0! | 0.5 | 0.5 | 50.00% | 0.5");
+  });
+
+  it("reads formats written by the test kit's workbooks", () => {
+    const book = syntheticXlsx([{ name: "Prices", rows: [["Item", "Price", "Margin", "Sold"], ["Ring", { value: 1250.5, format: 0 }, { value: 0.425, format: 1 }, { value: 45000, format: 2 }], ["Return", { value: -80, format: 0 }, { value: -0.05, format: 1 }, null]] }], {
+      formats: [7, "0.0%", 14],
+    });
+    expect(officeText("xlsx", book, 1000)).toBe("Prices\nItem | Price | Margin | Sold\nRing | $1,250.50 | 42.5% | 2023-03-15\nReturn | ($80.00) | -5.0%");
   });
 });
 
