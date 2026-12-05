@@ -10,6 +10,9 @@
  *   - dead letters above the threshold, or more than at the last check
  *   - no migrations applied, or some expected migration missing
  *   - scheduled reasoning failing several runs in a row, or with no success for too long
+ *   - a go-live readiness check failing (or, with readinessAlertOn "warn", warning), read from the
+ *     status's readiness summary: each check's id, status and a fixed phrase. Warnings are shown as
+ *     notes by default, and an instance from before the summary gets a note, never an alert
  *
  * Keys are never in the config: it names the environment variable that holds
  * each instance's key. The report never shows a key, a URL's path or query,
@@ -29,15 +32,25 @@ export interface Thresholds {
   reasoningFailures: number;
   /** Scheduled reasoning with no success for this long needs attention. Null: three intervals, at least an hour. */
   reasoningStaleHours: number | null;
+  /**
+   * Which readiness checks need attention: "fail" (failing checks; warnings are notes), "warn" (warnings too) or
+   * "off" (none; failures and warnings are both notes).
+   */
+  readinessAlertOn: ReadinessAlertOn;
 }
 
-export const DEFAULT_THRESHOLDS: Thresholds = { syncStaleHours: 24, deadLetters: 100, deadLetterGrowth: true, reasoningFailures: 3, reasoningStaleHours: null };
+export type ReadinessAlertOn = "fail" | "warn" | "off";
+const READINESS_ALERT_ON: readonly ReadinessAlertOn[] = ["fail", "warn", "off"];
+
+export const DEFAULT_THRESHOLDS: Thresholds = { syncStaleHours: 24, deadLetters: 100, deadLetterGrowth: true, reasoningFailures: 3, reasoningStaleHours: null, readinessAlertOn: "fail" };
 export const DEFAULT_TIMEOUT_MS = 10_000;
 export const RETRY_DELAY_MS = 1_000;
 /** The most of a response the monitor reads; a status is a few kilobytes. */
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 /** The longest connector error the report repeats. The instance has already scrubbed it. */
 export const MAX_ERROR_CHARS = 200;
+/** The longest readiness phrase the report repeats. The instance sends fixed phrases well under this. */
+export const MAX_READINESS_REASON_CHARS = 120;
 /** The label every monitor issue carries, and the one searched for open issues. */
 export const ISSUE_LABEL = "instance-monitor";
 
@@ -101,6 +114,10 @@ function parseThresholds(where: string, raw: unknown, base: Thresholds): Thresho
     const v = raw.reasoningStaleHours;
     if (v !== null && (typeof v !== "number" || !Number.isFinite(v) || v < 1)) throw new ConfigError(`${where}.thresholds.reasoningStaleHours must be null or a number of at least 1`);
     out.reasoningStaleHours = v;
+  }
+  if (raw.readinessAlertOn !== undefined) {
+    if (!READINESS_ALERT_ON.includes(raw.readinessAlertOn as ReadinessAlertOn)) throw new ConfigError(`${where}.thresholds.readinessAlertOn must be "fail", "warn" or "off"`);
+    out.readinessAlertOn = raw.readinessAlertOn as ReadinessAlertOn;
   }
   return out;
 }
@@ -182,11 +199,13 @@ export type ProblemCode =
   | "migrations_none"
   | "migrations_missing"
   | "reasoning_failing"
-  | "reasoning_stale";
+  | "reasoning_stale"
+  | "readiness_failing"
+  | "readiness_warning";
 
 export interface Problem {
   code: ProblemCode;
-  /** The connector, or null when the problem is the instance's. */
+  /** The connector or readiness check, or null when the problem is the instance's. */
   subject: string | null;
   message: string;
 }
@@ -207,6 +226,8 @@ export const ADVICE: Record<ProblemCode, string> = {
   migrations_missing: "The instance runs an older release than this monitor expects; deploy the current image so it migrates.",
   reasoning_failing: "Check the host's logs for the error class named; reasoning retries at the next interval.",
   reasoning_stale: "Check REASON_SCHEDULE and REASON_INTERVAL_MINUTES, and the host's logs for reasoning runs.",
+  readiness_failing: "Read the instance's go-live readiness report with its instance key (npm run readiness, or GET /v1/readiness): each check says what to do next.",
+  readiness_warning: "Read the instance's readiness report with its instance key (npm run readiness): each warning says what to do, and some can stay as they are.",
 };
 
 /** What the monitor keeps between checks: counts and times only. */
@@ -263,6 +284,38 @@ export interface StatusFacts {
   integrations: { id: string; syncing: boolean; notSyncingReason: string | null; lastSync: LastRun | null }[];
   reasoning: { scheduled: boolean; intervalMinutes: number | null; lastSucceededAt: string | null; consecutiveFailures: number; lastRun: LastRun | null } | null;
   deadLetters: { total: number; bySource: Record<string, number> };
+  readiness: ReadinessFacts;
+}
+
+export type ReadinessCheckStatus = "pass" | "warn" | "fail" | "not_applicable";
+export type ReadinessVerdict = "ready" | "ready_with_warnings" | "not_ready";
+
+/**
+ * The status's readiness summary as the rules read it. reported: the checks. Anything else is never an alert:
+ * absent (a release from before the summary), off (the instance doesn't make the report), error (it couldn't work
+ * the report out) or unreadable (not the shape this monitor reads).
+ */
+export type ReadinessFacts =
+  | { state: "reported"; verdict: ReadinessVerdict; checks: { id: string; status: ReadinessCheckStatus; reason: string }[] }
+  | { state: "absent" | "off" | "unreadable" }
+  | { state: "error"; message: string };
+
+const CHECK_STATUSES: readonly string[] = ["pass", "warn", "fail", "not_applicable"];
+const VERDICTS: readonly string[] = ["ready", "ready_with_warnings", "not_ready"];
+
+/** Reads the readiness section, if any. It never makes the whole status unreadable. */
+export function readReadinessSection(v: unknown): ReadinessFacts {
+  if (v === undefined) return { state: "absent" };
+  if (v === null) return { state: "off" };
+  if (!isObject(v)) return { state: "unreadable" };
+  if (typeof v.error === "string") return { state: "error", message: cleanText(v.error, MAX_READINESS_REASON_CHARS) ?? "" };
+  if (typeof v.verdict !== "string" || !VERDICTS.includes(v.verdict) || !Array.isArray(v.checks)) return { state: "unreadable" };
+  const checks: { id: string; status: ReadinessCheckStatus; reason: string }[] = [];
+  for (const c of v.checks) {
+    if (!isObject(c) || typeof c.status !== "string" || !CHECK_STATUSES.includes(c.status)) return { state: "unreadable" };
+    checks.push({ id: label(c.id), status: c.status as ReadinessCheckStatus, reason: cleanText(c.reason, MAX_READINESS_REASON_CHARS) || c.status });
+  }
+  return { state: "reported", verdict: v.verdict as ReadinessVerdict, checks };
 }
 
 const time = (v: unknown): string | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
@@ -326,6 +379,7 @@ export function readStatus(body: unknown): StatusFacts | null {
     integrations,
     reasoning,
     deadLetters: { total, bySource },
+    readiness: readReadinessSection(body.readiness),
   };
 }
 
@@ -340,7 +394,34 @@ export function ago(ms: number): string {
 
 export interface Evaluation {
   problems: Problem[];
+  /** What the report shows that isn't an alert: readiness not reported, or readiness checks below readinessAlertOn. */
+  notes: string[];
   state: InstanceState;
+}
+
+/** Why an instance's readiness isn't read, for its note. */
+const READINESS_NOT_REPORTED: Record<"absent" | "off" | "unreadable", string> = {
+  absent: "readiness not reported: the instance runs a release from before the readiness summary; upgrade it to have readiness checked",
+  off: "readiness not reported: the readiness report isn't set up on the instance",
+  unreadable: "readiness not reported: the readiness summary isn't the shape this monitor reads; run a monitor from the same release as the instance",
+};
+
+/** Failing readiness checks, and warnings when asked, as problems; the rest that's wrong as notes. */
+function readinessFindings(facts: ReadinessFacts, alertOn: ReadinessAlertOn): { problems: Problem[]; notes: string[] } {
+  if (facts.state === "error") return { problems: [], notes: [`readiness not reported: ${facts.message || "the instance couldn't work it out"}`] };
+  if (facts.state !== "reported") return { problems: [], notes: [READINESS_NOT_REPORTED[facts.state]] };
+  const problems: Problem[] = [];
+  const notes: string[] = [];
+  for (const c of facts.checks) {
+    if (c.status === "fail") {
+      if (alertOn === "off") notes.push(`readiness ${c.id} fails: ${c.reason}`);
+      else problems.push({ code: "readiness_failing", subject: c.id, message: `readiness ${c.id} fails: ${c.reason}` });
+    } else if (c.status === "warn") {
+      if (alertOn === "warn") problems.push({ code: "readiness_warning", subject: c.id, message: `readiness ${c.id} warns: ${c.reason}` });
+      else notes.push(`readiness ${c.id} warns: ${c.reason}`);
+    }
+  }
+  return { problems, notes };
 }
 
 /** Applies every rule to one status. `previous` is the last check's state, when there is one. */
@@ -408,7 +489,10 @@ export function evaluate(status: StatusFacts, thresholds: Thresholds, now: Date,
     }
   }
 
-  return { problems, state: { checkedAt: now.toISOString(), deadLetters: dl.total, connectors } };
+  const readiness = readinessFindings(status.readiness, thresholds.readinessAlertOn);
+  problems.push(...readiness.problems);
+
+  return { problems, notes: readiness.notes, state: { checkedAt: now.toISOString(), deadLetters: dl.total, connectors } };
 }
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -473,6 +557,7 @@ export interface InstanceSummary {
   deadLetters: number;
   migrations: number;
   reasoning: "off" | "ok" | "failing" | "not reported";
+  readiness: ReadinessVerdict | "not reported";
 }
 
 export interface InstanceResult {
@@ -482,6 +567,8 @@ export interface InstanceResult {
   healthy: boolean;
   checkedAt: string;
   problems: Problem[];
+  /** What's shown but doesn't need attention: readiness warnings (by default) and readiness not reported. */
+  notes: string[];
   /** Null when the status couldn't be read. */
   summary: InstanceSummary | null;
 }
@@ -498,8 +585,8 @@ export interface CheckOptions {
 /** Checks one instance. Never throws; anything that goes wrong is a problem in the result. */
 export async function checkInstance(instance: InstanceConfig, key: string | undefined, options: CheckOptions): Promise<{ result: InstanceResult; state: InstanceState | undefined }> {
   const origin = new URL(instance.baseUrl).origin;
-  const done = (problems: Problem[], summary: InstanceSummary | null, state: InstanceState | undefined) => ({
-    result: { name: instance.name, origin, healthy: problems.length === 0, checkedAt: options.now().toISOString(), problems, summary },
+  const done = (problems: Problem[], summary: InstanceSummary | null, state: InstanceState | undefined, notes: string[] = []) => ({
+    result: { name: instance.name, origin, healthy: problems.length === 0, checkedAt: options.now().toISOString(), problems, notes, summary },
     state,
   });
   if (!key) return done([{ code: "key_missing", subject: null, message: `${instance.supportKeyEnv} isn't set, so the status can't be read` }], null, options.previous);
@@ -516,7 +603,7 @@ export async function checkInstance(instance: InstanceConfig, key: string | unde
 
   let answer: HttpAnswer;
   try {
-    answer = await get(options.fetch, new URL("v1/support/status?days=1", instance.baseUrl).href, { accept: "application/json", authorization: `Bearer ${key}` }, options.timeoutMs, delay);
+    answer = await get(options.fetch, new URL("v1/support/status?days=1&readiness=1", instance.baseUrl).href, { accept: "application/json", authorization: `Bearer ${key}` }, options.timeoutMs, delay);
   } catch (error) {
     return done([{ code: "unreachable", subject: null, message: `GET /v1/support/status: ${error instanceof NetworkError ? error.message : "network error"}, after one retry` }], null, options.previous);
   }
@@ -527,7 +614,7 @@ export async function checkInstance(instance: InstanceConfig, key: string | unde
   const status = readStatus(answer.body);
   if (!status) return done([{ code: "status_unreadable", subject: null, message: "GET /v1/support/status answered with something that isn't a support status" }], null, options.previous);
 
-  const { problems, state } = evaluate(status, instance.thresholds, options.now(), options.previous, options.expectedMigrations);
+  const { problems, notes, state } = evaluate(status, instance.thresholds, options.now(), options.previous, options.expectedMigrations);
   const r = status.reasoning;
   const summary: InstanceSummary = {
     version: status.version,
@@ -536,8 +623,9 @@ export async function checkInstance(instance: InstanceConfig, key: string | unde
     deadLetters: status.deadLetters.total,
     migrations: status.migrations.length,
     reasoning: !r ? "not reported" : !r.scheduled ? "off" : problems.some((p) => p.code.startsWith("reasoning_")) ? "failing" : "ok",
+    readiness: status.readiness.state === "reported" ? status.readiness.verdict : "not reported",
   };
-  return done(problems, summary, state);
+  return done(problems, summary, state, notes);
 }
 
 export interface MonitorRun {
@@ -594,11 +682,12 @@ export function renderReport(run: MonitorRun): string {
   for (const i of run.instances) {
     if (i.healthy && i.summary) {
       const s = i.summary;
-      lines.push(`ok    ${i.name} (${i.origin}): v${s.version}, up ${ago(s.uptimeSeconds * 1000)}, ${s.connectorsSyncing} syncing, ${s.deadLetters} dead letters, reasoning ${s.reasoning}`);
-      continue;
+      lines.push(`ok    ${i.name} (${i.origin}): v${s.version}, up ${ago(s.uptimeSeconds * 1000)}, ${s.connectorsSyncing} syncing, ${s.deadLetters} dead letters, reasoning ${s.reasoning}, readiness ${s.readiness}`);
+    } else {
+      lines.push(`FAIL  ${i.name} (${i.origin})`);
+      for (const p of i.problems) lines.push(`      - ${p.message}`);
     }
-    lines.push(`FAIL  ${i.name} (${i.origin})`);
-    for (const p of i.problems) lines.push(`      - ${p.message}`);
+    for (const n of i.notes) lines.push(`      note: ${n}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -627,6 +716,7 @@ export function issueBody(result: InstanceResult): string {
     `**${result.name}** needs attention, as of ${result.checkedAt}:`,
     "",
     problemList(result.problems),
+    ...(result.notes.length ? ["", "Also noted, not alerting:", ...result.notes.map((n) => `- ${n}`)] : []),
     "",
     "The instance monitor keeps this one issue up to date, commenting when what's wrong changes, and closes it when the instance is healthy again.",
   ].join("\n");

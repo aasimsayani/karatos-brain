@@ -8,7 +8,19 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { BrainPipeline, InMemoryStore, gitHubIssueTracker, type IntegrationStatus, type IssueTracker, type TrackedIssue } from "@karatos/core";
-import { createBrainApp, inMemoryDiagnostics, StaticDocumentationSource, supportStatus, type SupportReasoningStatus, type SupportStatusOptions, type SyncStatus } from "@karatos/server";
+import {
+  createBrainApp,
+  inMemoryDiagnostics,
+  StaticDocumentationSource,
+  summarizeReadiness,
+  supportReadiness,
+  supportStatus,
+  type ReadinessStatus,
+  type SupportReadiness,
+  type SupportReasoningStatus,
+  type SupportStatusOptions,
+  type SyncStatus,
+} from "@karatos/server";
 import {
   ADVICE,
   ago,
@@ -25,6 +37,7 @@ import {
   parseConfig,
   parseState,
   parseSupportKeys,
+  readReadinessSection,
   readStatus,
   redact,
   renderReport,
@@ -73,6 +86,18 @@ interface Fixture {
   deadLetters?: { source?: string; reason: string }[];
   migrations?: string[];
   startedHoursAgo?: number;
+  /** The status's readiness section, as GET /v1/support/status?readiness=1 adds it. Left out: a release from before it. */
+  readiness?: SupportReadiness | { error: string } | null;
+}
+
+/** A readiness summary cut by the instance's own code from checks given as [id, subject, status]. */
+function readinessSection(...checks: [string, string | null, ReadinessStatus][]): SupportReadiness {
+  return supportReadiness(
+    summarizeReadiness(
+      checks.map(([id, subject, status]) => ({ id, area: id.startsWith("connector") ? "connector" : id.startsWith("department") ? "department" : "settings", subject, status, reason: "full reason", nextStep: null })),
+      NOW.toISOString(),
+    ),
+  );
 }
 
 /** A status built by the instance's own code, so a change to its shape breaks these tests. */
@@ -92,7 +117,8 @@ async function statusBody(f: Fixture = {}): Promise<unknown> {
     diagnostics: inMemoryDiagnostics(store, f.migrations ?? MIGRATIONS),
     now: () => NOW,
   };
-  return JSON.parse(JSON.stringify(await supportStatus("org_example", options, [], 1)));
+  const status = await supportStatus("org_example", options, [], 1);
+  return JSON.parse(JSON.stringify(f.readiness === undefined ? status : { ...status, readiness: f.readiness }));
 }
 
 async function facts(f: Fixture = {}): Promise<StatusFacts> {
@@ -108,7 +134,7 @@ describe("config", () => {
   const instance = { name: "acme", baseUrl: "https://acme.example.test", supportKeyEnv: "ACME_SUPPORT_KEY" };
 
   it("fills in defaults and lets an instance override the shared thresholds", () => {
-    expect(DEFAULT_THRESHOLDS).toEqual({ syncStaleHours: 24, deadLetters: 100, deadLetterGrowth: true, reasoningFailures: 3, reasoningStaleHours: null });
+    expect(DEFAULT_THRESHOLDS).toEqual({ syncStaleHours: 24, deadLetters: 100, deadLetterGrowth: true, reasoningFailures: 3, reasoningStaleHours: null, readinessAlertOn: "fail" });
     const config = parseConfig({ thresholds: { syncStaleHours: 12 }, instances: [instance, { ...instance, name: "beta", baseUrl: "https://beta.example.test/brain", thresholds: { deadLetters: 5 } }] });
     expect(config.timeoutMs).toBe(10_000);
     expect(config.instances[0]).toEqual({ ...instance, baseUrl: "https://acme.example.test/", thresholds: { ...DEFAULT_THRESHOLDS, syncStaleHours: 12 } });
@@ -120,7 +146,12 @@ describe("config", () => {
       deadLetterGrowth: false,
       reasoningFailures: 1,
       reasoningStaleHours: 6,
+      readinessAlertOn: "fail",
     });
+    // Readiness warnings can alert too, for every instance or one; or readiness can alert on nothing.
+    const alerting = parseConfig({ thresholds: { readinessAlertOn: "warn" }, instances: [instance, { ...instance, name: "beta", thresholds: { readinessAlertOn: "off" } }] });
+    expect(alerting.instances.map((i) => i.thresholds.readinessAlertOn)).toEqual(["warn", "off"]);
+    expect(parseConfig({ instances: [{ ...instance, thresholds: { readinessAlertOn: "fail" } }] }).instances[0]!.thresholds.readinessAlertOn).toBe("fail");
     expect(parseConfig({ instances: [{ ...instance, baseUrl: "http://localhost:8080" }] }).instances[0]!.baseUrl).toBe("http://localhost:8080/");
     expect(parseConfig({ instances: [{ ...instance, baseUrl: "http://127.0.0.1:8080" }] }).instances[0]!.baseUrl).toBe("http://127.0.0.1:8080/");
     expect(parseConfig({ instances: [{ ...instance, baseUrl: "http://[::1]:8080" }] }).instances[0]!.baseUrl).toBe("http://[::1]:8080/");
@@ -158,6 +189,9 @@ describe("config", () => {
     [{ instances: [instance], thresholds: { reasoningStaleHours: Number.POSITIVE_INFINITY } }, "reasoningStaleHours must be null or a number"],
     [{ instances: [{ ...instance, baseUrl: "ftp://localhost" }] }, "must use https"],
     [{ instances: [instance], thresholds: { typo: 1 } }, 'thresholds: unknown field "typo"'],
+    [{ instances: [instance], thresholds: { readinessAlertOn: "warnings" } }, 'readinessAlertOn must be "fail", "warn" or "off"'],
+    [{ instances: [instance], thresholds: { readinessAlertOn: true } }, 'config.thresholds.readinessAlertOn must be'],
+    [{ instances: [{ ...instance, thresholds: { readinessAlertOn: null } }] }, 'config.instances[0].thresholds.readinessAlertOn must be'],
     [{ instances: [instance], timeoutMs: 99 }, "timeoutMs must be"],
     [{ instances: [instance], timeoutMs: 120_001 }, "timeoutMs must be"],
     [{ instances: [instance], timeoutMs: 1000.5 }, "timeoutMs must be"],
@@ -249,6 +283,7 @@ describe("reading the status", () => {
       ],
       reasoning: { scheduled: true, intervalMinutes: 60, lastSucceededAt: hoursAgo(0.49), consecutiveFailures: 0, lastRun: { outcome: "succeeded", finishedAt: hoursAgo(0.49), error: null } },
       deadLetters: { total: 3, bySource: { shopify: 1, other: 1, unknown: 1 } },
+      readiness: { state: "absent" },
     });
     expect(JSON.stringify(s)).not.toContain("Example Jewelers");
     expect(JSON.stringify(s)).not.toContain("org_example");
@@ -305,6 +340,34 @@ describe("reading the status", () => {
     const body = (await statusBody()) as Record<string, any>;
     change(body);
     expect(readStatus(body)).toBeNull();
+  });
+
+  it("reads the readiness summary: each check's id, status and phrase, cleaned", async () => {
+    const section = readinessSection(["settings", null, "pass"], ["connector.stripe.sync", "stripe", "fail"], ["verify", null, "warn"], ["backups", null, "not_applicable"]);
+    expect((await facts({ readiness: section })).readiness).toEqual({
+      state: "reported",
+      verdict: "not_ready",
+      checks: [
+        { id: "settings", status: "pass", reason: "the instance's own settings are set" },
+        { id: "connector.stripe.sync", status: "fail", reason: "last sync failed" },
+        { id: "verify", status: "warn", reason: "sync verification hasn't run or couldn't check everything" },
+        { id: "backups", status: "not_applicable", reason: "backups are the database host's" },
+      ],
+    });
+    const odd = readReadinessSection({ verdict: "ready", checks: [{ id: "Odd Id", status: "warn", reason: "ping @maintainers `now`\n" + "y".repeat(200) }, { id: "x", status: "pass" }] });
+    expect(odd).toEqual({ state: "reported", verdict: "ready", checks: [{ id: "other", status: "warn", reason: `ping (at)maintainers now ${"y".repeat(95)}…` }, { id: "x", status: "pass", reason: "pass" }] });
+  });
+
+  it("tells a release from before readiness, readiness not set up, an error and an odd section apart, and never fails the status over it", async () => {
+    expect((await facts()).readiness).toEqual({ state: "absent" });
+    expect((await facts({ readiness: null })).readiness).toEqual({ state: "off" });
+    expect((await facts({ readiness: { error: "the readiness report couldn't be worked out (typeerror)" } })).readiness).toEqual({ state: "error", message: "the readiness report couldn't be worked out (typeerror)" });
+    expect(readReadinessSection({ error: "x".repeat(300) })).toEqual({ state: "error", message: `${"x".repeat(120)}…` });
+    for (const odd of ["ready", [], { verdict: "fine", checks: [] }, { verdict: "ready" }, { verdict: "ready", checks: {} }, { verdict: "ready", checks: ["x"] }, { verdict: "ready", checks: [{ id: "a", status: "bad" }] }, { verdict: 1, checks: [] }]) {
+      expect(readReadinessSection(odd), JSON.stringify(odd)).toEqual({ state: "unreadable" });
+      const body = (await statusBody()) as Record<string, unknown>;
+      expect(readStatus({ ...body, readiness: odd })!.readiness).toEqual({ state: "unreadable" });
+    }
   });
 
   it("turns down what isn't a status at all", () => {
@@ -463,6 +526,42 @@ describe("rules", () => {
     expect(evaluate(await facts({ reasoning: null }), t(), NOW, undefined).problems).toEqual([]);
   });
 
+  it("flags each failing readiness check by its id, and notes warnings without alerting by default", async () => {
+    const section = readinessSection(["settings", null, "pass"], ["connector.stripe.import", "stripe", "fail"], ["department.inventory", "inventory", "fail"], ["verify", null, "warn"], ["backups", null, "not_applicable"]);
+    const { problems, notes } = evaluate(await facts({ readiness: section }), t(), NOW, undefined);
+    expect(problems).toEqual([
+      { code: "readiness_failing", subject: "connector.stripe.import", message: "readiness connector.stripe.import fails: historical import hasn't finished" },
+      { code: "readiness_failing", subject: "department.inventory", message: "readiness department.inventory fails: has none of the data its rules need" },
+    ]);
+    expect(notes).toEqual(["readiness verify warns: sync verification hasn't run or couldn't check everything"]);
+  });
+
+  it("alerts on readiness warnings when readinessAlertOn is warn, and on nothing when it is off", async () => {
+    const status = await facts({ readiness: readinessSection(["connector.stripe.import", "stripe", "fail"], ["verify", null, "warn"], ["settings", null, "pass"]) });
+    const warn = evaluate(status, t({ readinessAlertOn: "warn" }), NOW, undefined);
+    expect(codes(warn.problems)).toEqual(["readiness_failing:connector.stripe.import", "readiness_warning:verify"]);
+    expect(warn.problems[1]!.message).toBe("readiness verify warns: sync verification hasn't run or couldn't check everything");
+    expect(warn.notes).toEqual([]);
+    const off = evaluate(status, t({ readinessAlertOn: "off" }), NOW, undefined);
+    expect(off.problems).toEqual([]);
+    expect(off.notes).toEqual(["readiness connector.stripe.import fails: historical import hasn't finished", "readiness verify warns: sync verification hasn't run or couldn't check everything"]);
+  });
+
+  it("finds nothing wrong with a ready instance, and only notes readiness it can't read", async () => {
+    const ready = evaluate(await facts({ readiness: readinessSection(["settings", null, "pass"], ["backups", null, "not_applicable"]) }), t({ readinessAlertOn: "warn" }), NOW, undefined);
+    expect([ready.problems, ready.notes]).toEqual([[], []]);
+    const notes = async (readiness: Fixture["readiness"]) => {
+      const e = evaluate(await facts(readiness === undefined ? {} : { readiness }), t({ readinessAlertOn: "warn" }), NOW, undefined);
+      expect(e.problems).toEqual([]);
+      return e.notes;
+    };
+    expect(await notes(undefined)).toEqual(["readiness not reported: the instance runs a release from before the readiness summary; upgrade it to have readiness checked"]);
+    expect(await notes(null)).toEqual(["readiness not reported: the readiness report isn't set up on the instance"]);
+    expect(await notes({ error: "the readiness report couldn't be worked out (typeerror)" })).toEqual(["readiness not reported: the readiness report couldn't be worked out (typeerror)"]);
+    expect(await notes({ error: "" })).toEqual(["readiness not reported: the instance couldn't work it out"]);
+    expect(await notes({ verdict: "ready" } as never)).toEqual(["readiness not reported: the readiness summary isn't the shape this monitor reads; run a monitor from the same release as the instance"]);
+  });
+
   it("has advice for every problem", () => {
     for (const advice of Object.values(ADVICE)) expect(advice.length).toBeGreaterThan(20);
   });
@@ -502,10 +601,11 @@ describe("checking an instance", () => {
       healthy: true,
       checkedAt: NOW.toISOString(),
       problems: [],
-      summary: { version: "0.1.0", uptimeSeconds: 72 * 3600, connectorsSyncing: 2, deadLetters: 0, migrations: 2, reasoning: "ok" },
+      notes: ["readiness not reported: the instance runs a release from before the readiness summary; upgrade it to have readiness checked"],
+      summary: { version: "0.1.0", uptimeSeconds: 72 * 3600, connectorsSyncing: 2, deadLetters: 0, migrations: 2, reasoning: "ok", readiness: "not reported" },
     });
     expect(state?.deadLetters).toBe(0);
-    expect(calls.map((c) => c.url)).toEqual(["https://acme.example.test/brain/healthz", "https://acme.example.test/brain/v1/support/status?days=1"]);
+    expect(calls.map((c) => c.url)).toEqual(["https://acme.example.test/brain/healthz", "https://acme.example.test/brain/v1/support/status?days=1&readiness=1"]);
     expect((calls[0]!.init.headers as Record<string, string>).authorization).toBeUndefined();
     expect((calls[1]!.init.headers as Record<string, string>).authorization).toBe(`Bearer ${key}`);
     for (const c of calls) {
@@ -531,6 +631,19 @@ describe("checking an instance", () => {
     expect(await summaryOf(off)).toBe("off");
     expect(await summaryOf(failing)).toBe("failing");
     expect(await summaryOf(none)).toBe("not reported");
+  });
+
+  it("summarizes readiness by its verdict, carries its notes, and says when it isn't reported", async () => {
+    const summaryOf = async (readiness: Fixture["readiness"]) => {
+      const body = await statusBody(readiness === undefined ? {} : { readiness });
+      return (await checkInstance(acme, "k", options(fakeFetch({ "/healthz": () => json({}), "/v1/support/status": () => json(body) }).fetch))).result;
+    };
+    const failing = await summaryOf(readinessSection(["connector.stripe.import", "stripe", "fail"], ["verify", null, "warn"]));
+    expect(failing).toMatchObject({ healthy: false, summary: { readiness: "not_ready" }, notes: ["readiness verify warns: sync verification hasn't run or couldn't check everything"] });
+    expect(codes(failing.problems)).toEqual(["readiness_failing:connector.stripe.import"]);
+    expect(await summaryOf(readinessSection(["verify", null, "warn"]))).toMatchObject({ healthy: true, summary: { readiness: "ready_with_warnings" } });
+    expect(await summaryOf(readinessSection(["settings", null, "pass"]))).toMatchObject({ healthy: true, summary: { readiness: "ready" }, notes: [] });
+    expect(await summaryOf(null)).toMatchObject({ healthy: true, summary: { readiness: "not reported" }, notes: ["readiness not reported: the readiness report isn't set up on the instance"] });
   });
 
   it("reports a missing key without calling the instance", async () => {
@@ -698,13 +811,14 @@ describe("a run over every instance", () => {
   });
 });
 
-const result = (name: string, problems: Problem[]): InstanceResult => ({
+const result = (name: string, problems: Problem[], notes: string[] = []): InstanceResult => ({
   name,
   origin: `https://${name}.example.test`,
   healthy: problems.length === 0,
   checkedAt: NOW.toISOString(),
   problems,
-  summary: problems.length ? null : { version: "0.1.0", uptimeSeconds: 7200, connectorsSyncing: 2, deadLetters: 0, migrations: 10, reasoning: "ok" },
+  notes,
+  summary: problems.length ? null : { version: "0.1.0", uptimeSeconds: 7200, connectorsSyncing: 2, deadLetters: 0, migrations: 10, reasoning: "ok", readiness: "ready" },
 });
 const failed: Problem = { code: "connector_failed", subject: "stripe", message: "stripe: last sync failed 3h ago" };
 const high: Problem = { code: "dead_letters_high", subject: null, message: "140 dead letters (limit 100)" };
@@ -716,7 +830,7 @@ describe("the report", () => {
       [
         `Instance monitor, ${NOW.toISOString()}: 1 of 2 needs attention`,
         "",
-        "ok    acme (https://acme.example.test): v0.1.0, up 2h, 2 syncing, 0 dead letters, reasoning ok",
+        "ok    acme (https://acme.example.test): v0.1.0, up 2h, 2 syncing, 0 dead letters, reasoning ok, readiness ready",
         "FAIL  beta (https://beta.example.test)",
         "      - stripe: last sync failed 3h ago",
         "      - 140 dead letters (limit 100)",
@@ -725,6 +839,22 @@ describe("the report", () => {
     );
     expect(renderReport(runOf(result("acme", []))).split("\n")[0]).toBe(`Instance monitor, ${NOW.toISOString()}: all 1 healthy`);
     expect(renderReport(runOf(result("acme", [high]), result("beta", [failed]))).split("\n")[0]).toBe(`Instance monitor, ${NOW.toISOString()}: 2 of 2 need attention`);
+  });
+
+  it("shows notes under the instance they belong to, healthy or not", () => {
+    const readinessFailing: Problem = { code: "readiness_failing", subject: "verify", message: "readiness verify fails: the last sync verification found a mismatch" };
+    expect(renderReport(runOf(result("acme", [], ["readiness backups warns: backups aren't set up by the stack itself"]), result("beta", [readinessFailing], ["readiness not reported: x"])))).toBe(
+      [
+        `Instance monitor, ${NOW.toISOString()}: 1 of 2 needs attention`,
+        "",
+        "ok    acme (https://acme.example.test): v0.1.0, up 2h, 2 syncing, 0 dead letters, reasoning ok, readiness ready",
+        "      note: readiness backups warns: backups aren't set up by the stack itself",
+        "FAIL  beta (https://beta.example.test)",
+        "      - readiness verify fails: the last sync verification found a mismatch",
+        "      note: readiness not reported: x",
+        "",
+      ].join("\n"),
+    );
   });
 
   it("redacts every key wherever it appears, longest first, and leaves short strings alone", () => {
@@ -820,6 +950,26 @@ describe("issues", () => {
     expect(log).toEqual(["open #101"]);
   });
 
+  it("keeps one issue for failing readiness checks: same checks unchanged, a new one comments, warnings coming and going change nothing", async () => {
+    const importFails: Problem = { code: "readiness_failing", subject: "connector.stripe.import", message: "readiness connector.stripe.import fails: historical import hasn't finished" };
+    const verifyFails: Problem = { code: "readiness_failing", subject: "verify", message: "readiness verify fails: the last sync verification found a mismatch" };
+    const { tracker, issues, log } = memoryTracker();
+    expect((await syncIssues(runOf(result("acme", [importFails], ["readiness verify warns: x"])), tracker))[0]!.action).toBe("opened");
+    expect(issues[0]!.body).toContain("- `readiness_failing` readiness connector.stripe.import fails: historical import hasn't finished");
+    expect(issues[0]!.body).toContain(`- **readiness_failing**: ${ADVICE.readiness_failing}`);
+    expect(issues[0]!.body).toContain("Also noted, not alerting:\n- readiness verify warns: x");
+    // The same failing check, with other notes or none, leaves the issue alone.
+    expect((await syncIssues(runOf(result("acme", [importFails])), tracker))[0]!.action).toBe("unchanged");
+    expect((await syncIssues(runOf(result("acme", [{ ...importFails, message: "reworded" }], ["readiness backups warns: y"])), tracker))[0]!.action).toBe("unchanged");
+    // Another check failing is a change.
+    expect((await syncIssues(runOf(result("acme", [importFails, verifyFails])), tracker))[0]!.action).toBe("commented");
+    expect(issues[0]!.comments.at(-1)).toContain("readiness verify fails");
+    // Once readiness passes, the issue closes.
+    expect((await syncIssues(runOf(result("acme", [], ["readiness verify warns: x"])), tracker))[0]!.action).toBe("closed");
+    expect(log).toEqual(["open #100", "comment #100", "update #100", "close #100"]);
+    expect(issueBody(result("acme", [importFails]))).not.toContain("Also noted");
+  });
+
   it("fingerprints by what is wrong, not when or in what order", () => {
     expect(fingerprint([failed, high])).toBe(fingerprint([high, { ...failed, message: "other" }]));
     expect(fingerprint([failed])).not.toBe(fingerprint([{ ...failed, subject: "shopify" }]));
@@ -888,7 +1038,7 @@ describe("the command", () => {
   }
 
   /** A real instance app, as main.ts builds it, with a support key. */
-  async function instance(supportKey: string, syncStatus: SyncStatus[]) {
+  async function instance(supportKey: string, syncStatus: SyncStatus[], readiness = false) {
     const memory = new InMemoryStore();
     const pipeline = new BrainPipeline({ memory, normalizers: [], extractors: [], reasoners: [], documentation: new StaticDocumentationSource(["doc_arch"]) });
     const support: SupportStatusOptions = {
@@ -902,7 +1052,18 @@ describe("the command", () => {
       reasoning: () => ({ scheduled: true, intervalMinutes: 60, lastRun: null, lastSucceededAt: new Date().toISOString(), consecutiveFailures: 0 }),
       diagnostics: inMemoryDiagnostics(memory, MIGRATIONS),
     };
-    return serve(createBrainApp({ pipeline, memory, organizationId: "org_example", apiKey: newKey("i"), supportApiKey: supportKey, integrations: [] as IntegrationStatus[], support }));
+    return serve(
+      createBrainApp({
+        pipeline,
+        memory,
+        organizationId: "org_example",
+        apiKey: newKey("i"),
+        supportApiKey: supportKey,
+        integrations: [] as IntegrationStatus[],
+        support,
+        ...(readiness ? { readiness: { setup: { settings: null, webhooks: {} }, departmentsExplicit: true, syncIntervalMinutes: 60, selfHosted: false } } : {}),
+      }),
+    );
   }
 
   it("checks a real instance: exit 0 when healthy, 1 when not, writing the JSON, the state and the job outputs", async () => {
@@ -941,6 +1102,30 @@ describe("the command", () => {
     expect(fine.code).toBe(0);
     expect((JSON.parse(fine.stdout) as MonitorRun).healthy).toBe(true);
     expect(fine.stdout).not.toContain(key);
+  }, 60_000);
+
+  it("reads a real instance's readiness with the support key: failing checks need attention, an instance without the report gets a note", async () => {
+    const key = newKey("s");
+    const now = new Date().toISOString();
+    const synced: SyncStatus[] = [{ id: "stripe", mode: "incremental", outcome: "succeeded", startedAt: now, finishedAt: now }];
+    // Stripe syncs, but its historical import never finished and sales has no data: not ready.
+    const notReady = await instance(key, synced, true);
+    const noReport = await instance(key, synced);
+    const config = JSON.stringify({ instances: [{ name: "acme", baseUrl: notReady, supportKeyEnv: "ACME_KEY" }, { name: "beta", baseUrl: noReport, supportKeyEnv: "BETA_KEY" }] });
+    const out = await cli([], { MONITOR_CONFIG: config, ACME_KEY: key, BETA_KEY: key });
+    expect(out.code).toBe(1);
+    expect(out.stdout).toContain("FAIL  acme");
+    expect(out.stdout).toContain("      - readiness connector.stripe.import fails: historical import hasn't finished");
+    expect(out.stdout).toContain("      - readiness department.sales fails: has none of the data its rules need");
+    expect(out.stdout).toContain("ok    beta");
+    expect(out.stdout).toContain("readiness not reported");
+    expect(out.stdout).toContain("      note: readiness not reported: the readiness report isn't set up on the instance");
+    expect(out.stdout).not.toContain(key);
+    const off = await cli(["--json"], { MONITOR_CONFIG: JSON.stringify({ thresholds: { readinessAlertOn: "off" }, instances: [{ name: "acme", baseUrl: notReady, supportKeyEnv: "ACME_KEY" }] }), ACME_KEY: key });
+    expect(off.code).toBe(0);
+    const run = JSON.parse(off.stdout) as MonitorRun;
+    expect(run.instances[0]!.summary!.readiness).toBe("not_ready");
+    expect(run.instances[0]!.notes).toContain("readiness connector.stripe.import fails: historical import hasn't finished");
   }, 60_000);
 
   it("never prints a key, even one an instance echoes back in every field it can", async () => {

@@ -16,8 +16,8 @@ import { VerifyBusyError, type Verifier } from "./verify.js";
 import { workRoutes, type BrainWorkOptions } from "./tasks.js";
 import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, THRESHOLD_MIN_DAYS, type ThresholdSettings } from "./thresholds.js";
-import { readReadiness, type ReadinessOptions } from "./readiness.js";
-import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportStatus, type SupportStatusOptions } from "./support.js";
+import { readReadiness, supportReadiness, type ReadinessOptions, type SupportReadiness } from "./readiness.js";
+import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
   pipeline: BrainPipeline;
@@ -423,7 +423,10 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
         if (!Number.isInteger(days) || days < 1 || days > MAX_SUPPORT_EVENT_DAYS) {
           throw new HttpError(400, `days must be a whole number from 1 to ${MAX_SUPPORT_EVENT_DAYS}`);
         }
-        return [200, await supportStatus(options.organizationId, options.support, options.integrations ?? [], days)];
+        const flag = url.searchParams.get("readiness");
+        if (flag !== null && flag !== "1") throw new HttpError(400, "readiness must be 1 when given");
+        const status = await supportStatus(options.organizationId, options.support, options.integrations ?? [], days);
+        return [200, flag === null ? status : { ...status, readiness: await readinessForSupport(options, ops) }];
       },
       "support",
     ],
@@ -586,3 +589,17 @@ export function brainOperations(options: BrainAppOptions) {
 }
 
 export type BrainOperations = ReturnType<typeof brainOperations>;
+
+/**
+ * The readiness report cut down for the support key (each check's id, status and a fixed phrase), for
+ * GET /v1/support/status?readiness=1. Null when readiness isn't set up; an error class when it couldn't be worked
+ * out, so the rest of the status still answers.
+ */
+async function readinessForSupport(options: BrainAppOptions, ops: BrainOperations): Promise<SupportReadiness | { error: string } | null> {
+  if (!options.support || !options.readiness) return null;
+  try {
+    return supportReadiness((await ops.readiness()).readiness);
+  } catch (error) {
+    return { error: `the readiness report couldn't be worked out (${error instanceof Error ? supportLabel(error.name.toLowerCase()) : "unknown"})` };
+  }
+}

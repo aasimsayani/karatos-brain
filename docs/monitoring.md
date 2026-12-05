@@ -1,6 +1,6 @@
 # Monitoring instances
 
-The instance monitor checks each client instance you support and tells you when something needs attention. It reads only what the [support key](security.md#support-access-without-seeing-data) can reach, `GET /healthz` and `GET /v1/support/status`, so it sees versions, times and counts, never the business's records.
+The instance monitor checks each client instance you support and tells you when something needs attention. It reads only what the [support key](security.md#support-access-without-seeing-data) can reach, `GET /healthz` and `GET /v1/support/status`, so it sees versions, times and counts, never the business's records. It asks the status for its [readiness summary](deployment/instances.md#readiness-for-the-support-key) too, so it also hears when a go-live readiness check fails.
 
 The same status also shows what each store tuned: every tunable rule setting under `limits`, with its value, its default and whether it is the default (see [what a store tuned](deployment/instances.md#what-a-store-tuned)). The monitor doesn't alert on them; a changed limit is the store's choice. Read the status with the support key when a store asks why a rule raised something sooner or later than another store's.
 
@@ -102,17 +102,22 @@ A report looks like this:
 ```
 Instance monitor, 2026-11-22T12:00:00.000Z: 1 of 2 needs attention
 
-ok    acme (https://acme-brain.example.test): v0.1.0, up 3d, 4 syncing, 0 dead letters, reasoning ok
+ok    acme (https://acme-brain.example.test): v0.1.0, up 3d, 4 syncing, 0 dead letters, reasoning ok, readiness ready_with_warnings
+      note: readiness verify warns: sync verification hasn't run or couldn't check everything
 FAIL  beta (https://beta-brain.example.test)
       - stripe: last sync failed 3h ago: vendor answered 500
       - 140 dead letters (limit 100); most from shopify 120, stripe 20
+      - readiness connector.stripe.import fails: historical import hasn't finished
 ```
+
+Lines starting `note:` are shown but don't need attention, so they never fail the run or open an issue. The JSON result has them under each instance's `notes`, and its `summary.readiness` is the verdict, or `not reported`.
 
 ## What it keeps out of the output
 
 - **Keys.** The config only names variables. The key is sent only to `/v1/support/status`, as a bearer token, never to `/healthz`, and never in a URL. Redirects aren't followed, so a key can't be carried to another host. Before anything is printed or written, every key the run used is replaced with `[redacted]`.
 - **URLs.** The report shows each instance's scheme and host only. Config errors name the field, never its value.
 - **Response bodies.** Only the fields the rules read are kept. An error answer's body is never read. Ids and source names that aren't plain lowercase ids show as `other`. A connector's last error, already scrubbed by the instance, is capped at 200 characters, with backticks and `@` taken out so it can't break an issue's formatting or mention anyone.
+- **Readiness.** The instance sends each check's id, status and a fixed phrase, never the report's own reasons or next steps. The monitor keeps those three, shows an id that isn't a plain lowercase id as `other`, and caps a phrase at 120 characters with backticks and `@` taken out.
 - **State.** The state file holds times and counts per instance and connector, nothing more.
 
 ## What each alert means and what to do
@@ -133,5 +138,15 @@ FAIL  beta (https://beta-brain.example.test)
 | `migrations_missing` | With expected migrations on, some aren't applied | The instance runs an older release than `brain-ref`; deploy the current image |
 | `reasoning_failing` | Scheduled reasoning failed `reasoningFailures` runs in a row (default 3). The error's class name is shown | Check the host's logs for that error; reasoning retries at the next trigger |
 | `reasoning_stale` | Scheduled reasoning hasn't succeeded for three intervals (at least an hour), or `reasoningStaleHours` when set, counting from the start when it hasn't succeeded yet | Check `REASON_SCHEDULE` and `REASON_INTERVAL_MINUTES`, and the host's logs for reasoning runs |
+| `readiness_failing` | A [go-live readiness](deployment/instances.md#going-live) check fails, named by its id with a short phrase. One alert per failing check. Off with `readinessAlertOn: "off"` | Read the full report with the instance key (`npm run readiness`): each check says what to do next |
+| `readiness_warning` | A readiness check warns. Only with `readinessAlertOn: "warn"`; otherwise warnings are notes | As above; some warnings, such as threshold suggestions that differ, can stay as they are |
 
-A connector with nothing to sync (webhook-only, or not built yet) isn't an alert, and neither is reasoning that is off or an instance from before scheduled reasoning. Each threshold can be set for every instance under `thresholds` at the top of the config, and overridden for one instance under its own `thresholds`.
+A connector with nothing to sync (webhook-only, or not built yet) isn't an alert, and neither is reasoning that is off or an instance from before scheduled reasoning.
+
+### Readiness
+
+`readinessAlertOn` decides which [readiness](deployment/instances.md#going-live) checks need attention: `"fail"` (the default) alerts on failing checks and shows warnings as notes, `"warn"` alerts on warnings too, and `"off"` alerts on neither and shows both as notes, for an instance still being set up. Set it under `thresholds` like the others. Each failing check is its own problem, keyed by its id, so the issue stays as it is while the same checks fail, gets a comment when another starts or stops failing, and closes when none does (and nothing else is wrong). A change in warnings that are only notes leaves the issue alone; its body lists the notes from when it last changed.
+
+A readiness check can overlap with the monitor's own rules: a connector whose last sync failed shows as `connector_failed` and as `readiness connector.<id>.sync fails`. Readiness also checks what the monitor's rules don't, such as historical imports, departments' data and sync verification.
+
+An instance that doesn't report readiness is never an alert. Its report line says `readiness not reported`, with a note saying why: it runs a release from before the readiness summary (upgrade it), the readiness report isn't set up there, the instance couldn't work the report out (its error class is shown), or the summary isn't the shape this monitor reads (run a monitor from the same release). Each threshold can be set for every instance under `thresholds` at the top of the config, and overridden for one instance under its own `thresholds`.

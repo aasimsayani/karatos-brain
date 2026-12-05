@@ -46,7 +46,7 @@ Isolation is layered. A request needs the right API key. Every event is pinned t
 
 ## Monitoring instances
 
-Run the [instance monitor](../monitoring.md) from a private ops repo to hear when an instance stops answering, a connector fails or falls behind, dead letters pile up, migrations are missing or scheduled reasoning keeps failing. It uses only each instance's support key, so it never sees business data, and it can keep one GitHub issue per instance in the ops repo, closing it when the instance is healthy again.
+Run the [instance monitor](../monitoring.md) from a private ops repo to hear when an instance stops answering, a connector fails or falls behind, dead letters pile up, migrations are missing, scheduled reasoning keeps failing or a [go-live readiness](#going-live) check fails. It uses only each instance's support key, so it never sees business data, and it can keep one GitHub issue per instance in the ops repo, closing it when the instance is healthy again.
 
 ## Verifying synced numbers
 
@@ -54,7 +54,7 @@ Once a client's systems are connected and their history has imported, run `npm r
 
 ## Going live
 
-When an instance is first connected to a real store, `GET /v1/readiness` answers one question: is it ready to go live, and if not, what's missing? It reads only what the instance already has: its settings (names and whether each is set and in the expected form, never a value), the sync runner's last runs, each connector's import checkpoint, dead-letter counts, which kinds of records are stored and when, scheduled reasoning, the last [sync verification](../verify-sync.md)'s outcome and the [threshold suggestions](../thresholds.md). It calls no vendor, and it never syncs, verifies or reasons itself. It needs the instance key: the support key gets 403, because the report says which kinds of business records the store has and when they are from, and works threshold suggestions out from them. The support status already gives support the rest.
+When an instance is first connected to a real store, `GET /v1/readiness` answers one question: is it ready to go live, and if not, what's missing? It reads only what the instance already has: its settings (names and whether each is set and in the expected form, never a value), the sync runner's last runs, each connector's import checkpoint, dead-letter counts, which kinds of records are stored and when, scheduled reasoning, the last [sync verification](../verify-sync.md)'s outcome and the [threshold suggestions](../thresholds.md). It calls no vendor, and it never syncs, verifies or reasons itself. It needs the instance key: the support key gets 403, because the report says which kinds of business records the store has and when they are from, and works threshold suggestions out from them. The support status already gives support the rest, and a summary of readiness on request (see [readiness for the support key](#readiness-for-the-support-key)).
 
 ```bash
 INSTANCE_API_KEY=... npm run readiness -- --url https://<instance-host>
@@ -85,6 +85,12 @@ The answer is `{ "readiness": { generatedAt, verdict, summary, nextSteps, moreSt
 | `monitoring` | A support key is set, so the [instance monitor](../monitoring.md) can watch the instance | Warns without one |
 
 Sync verification is heavy, so readiness never runs it: each run of `POST /v1/verify` keeps its outcome (when, the store days and each system's match, mismatch or unavailable, never a record id or amount) in the `verify_runs` table, and readiness reads the latest.
+
+### Readiness for the support key
+
+`GET /v1/support/status?readiness=1` adds a `readiness` section to the support status, so whoever supports the instance, and the [instance monitor](../monitoring.md), can see whether it is ready without the instance key. It is the same report cut down to `{ generatedAt, verdict, summary, checks }`, each check only its `id`, its `status` and a fixed phrase for that kind of check and status, such as `{ "id": "connector.stripe.sync", "status": "fail", "reason": "last sync failed" }`. The report's own reasons and next steps are left out, because they name settings, counts, times, vendor errors and commands; so are `area`, `subject`, `at` and `ageHours`. A subject that isn't a plain lowercase id shows as `other`. `npm run readiness` with the instance key gives the full report.
+
+It goes on the support status rather than opening `GET /v1/readiness` to the support key, so the support key still reaches only `GET /healthz`, `GET /v1/integrations` and `GET /v1/support/status`, and the full report stays the instance key's. It is worked out only when asked, since it reads stored records and the threshold history; without `?readiness=1` the status is unchanged. `readiness` is null when the instance doesn't make the report, and `{ "error": "..." }` with the error's class name when the report couldn't be worked out, which leaves the rest of the status answering. Any value other than `1` answers 400.
 
 ## Store hours
 
@@ -237,7 +243,7 @@ The support key gets 403 on every endpoint below except `/healthz`, `GET /v1/int
 | `GET /v1/entities/:kind/:id` | API key | One canonical entity |
 | `GET /v1/signals` | API key | The latest signals, oldest first (`?kind=` up to 10 comma-separated kinds such as `bank.balance,receivable.invoice`; `?limit=`, 200 by default, up to 1,000). The console reads cash position and receivables this way |
 | `GET /v1/integrations` | API key or support key | Every catalog integration and whether this instance has all its settings (`configured`, `missingSettings`). Names settings, never their values |
-| `GET /v1/support/status` | API key or support key | Operational metadata only: instance name, organization id, version, uptime, applied migrations, retention days, enabled departments and integrations, each integration's missing setting names and last sync (times, mode, outcome, counts, scrubbed last error), scheduled reasoning's last run (times, trigger, outcome, counts, error class name), the documentation index's last sync (times, outcome, counts, scrubbed error), the business file index's last sync (times, outcome and counts only, with a fixed sentence on failure), the [store hours](#store-hours) it read, every tunable rule setting under `limits` (see [what a store tuned](#what-a-store-tuned)), dead-letter counts by source and reason, and event counts by day, source and type (`?days=`, 14 by default, up to 90). Never payloads, ids, names, amounts, recommendation text or signal values |
+| `GET /v1/support/status` | API key or support key | Operational metadata only: instance name, organization id, version, uptime, applied migrations, retention days, enabled departments and integrations, each integration's missing setting names and last sync (times, mode, outcome, counts, scrubbed last error), scheduled reasoning's last run (times, trigger, outcome, counts, error class name), the documentation index's last sync (times, outcome, counts, scrubbed error), the business file index's last sync (times, outcome and counts only, with a fixed sentence on failure), the [store hours](#store-hours) it read, every tunable rule setting under `limits` (see [what a store tuned](#what-a-store-tuned)), dead-letter counts by source and reason, and event counts by day, source and type (`?days=`, 14 by default, up to 90). With `?readiness=1`, a [readiness summary](#readiness-for-the-support-key): the verdict, counts and each check's id, status and a fixed phrase. Never payloads, ids, names, amounts, recommendation text or signal values |
 
 ## Choosing a host
 

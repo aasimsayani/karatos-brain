@@ -532,3 +532,71 @@ export async function readReadiness(sources: ReadinessSources): Promise<Readines
   checks.push(reasoningCheck(sources.reasoning, now), verifyCheck(verifyRun, sources), thresholds, backupsCheck(sources), retentionCheck(sources), monitoringCheck(sources));
   return summarizeReadiness(checks, now.toISOString());
 }
+
+/**
+ * One check as the support key sees it, on GET /v1/support/status?readiness=1: its id, its status and a fixed
+ * phrase for that kind of check and status. Never the report's own reason or next step, which can name settings,
+ * counts, times, vendor errors and commands.
+ */
+export interface SupportReadinessCheck {
+  id: string;
+  status: ReadinessStatus;
+  reason: string;
+}
+
+/** The readiness report cut down for the support key: verdict, counts and each check's id, status and fixed phrase. */
+export interface SupportReadiness {
+  generatedAt: string;
+  verdict: ReadinessVerdict;
+  summary: Record<ReadinessStatus, number>;
+  checks: SupportReadinessCheck[];
+}
+
+type Phrases = Partial<Record<ReadinessStatus, string>>;
+
+const DEAD_LETTER_PHRASES: Phrases = { pass: "no dead letters", warn: "some dead letters", fail: "dead letters at or over the limit" };
+
+/**
+ * The phrase the support key sees for each kind of check (its id with the subject as *) and status. Each is fixed
+ * text: nothing from the instance's settings, records or vendors goes into it.
+ */
+export const SUPPORT_READINESS_PHRASES: Readonly<Record<string, Phrases>> = {
+  settings: { pass: "the instance's own settings are set", warn: "an optional setting isn't in the expected form", fail: "a required setting is missing or not in the expected form", not_applicable: "settings can't be checked on this instance" },
+  connectors: { fail: "no system is connected" },
+  "connector.*.settings": { pass: "has its settings and is syncing", warn: "is syncing, but a setting is missing or not in the expected form", fail: "isn't syncing" },
+  "connector.*.import": { pass: "historical import finished", fail: "historical import hasn't finished", not_applicable: "isn't syncing, so no import" },
+  "connector.*.sync": { pass: "synced recently", warn: "no recent sync", fail: "last sync failed", not_applicable: "isn't syncing" },
+  "connector.*.dead_letters": DEAD_LETTER_PHRASES,
+  "connector.*.webhooks": { pass: "webhook signing is set", not_applicable: "webhooks aren't used; the scheduled sync reads every change" },
+  dead_letters: DEAD_LETTER_PHRASES,
+  departments: { pass: "departments turned on have the data their rules need", fail: "no department turned on has the data its rules need" },
+  "department.*": { pass: "has the data its rules need and the rules ran", warn: "lacks data, or the rules haven't run over it yet", fail: "has none of the data its rules need", not_applicable: "has no known data needs" },
+  reasoning: { pass: "scheduled reasoning is running", warn: "reasoning is off, behind or has failed lately", fail: "the rules haven't finished a run, or keep failing", not_applicable: "scheduled reasoning isn't reported" },
+  verify: { pass: "the last sync verification matched", warn: "sync verification hasn't run or couldn't check everything", fail: "the last sync verification found a mismatch", not_applicable: "sync verification doesn't apply" },
+  thresholds: { pass: "threshold suggestions agree with the settings", warn: "threshold suggestions differ from the settings", not_applicable: "no threshold suggestions yet" },
+  backups: { warn: "backups aren't set up by the stack itself", not_applicable: "backups are the database host's" },
+  retention: { pass: "raw vendor data is cleared on schedule" },
+  monitoring: { pass: "a support key is set", warn: "no support key is set" },
+};
+
+const GENERIC_PHRASES: Record<ReadinessStatus, string> = { pass: "passes", warn: "needs a look", fail: "fails", not_applicable: "doesn't apply" };
+
+/** A check's id as the support key sees it, and its kind: the subject, shown as a label, and the id with it as *. */
+function supportCheckId(c: ReadinessCheck): { id: string; kind: string } {
+  const parts = c.id.split(".");
+  if (c.subject === null || parts[1] !== c.subject) return { id: supportLabel(c.id), kind: c.id };
+  return { id: supportLabel([parts[0], supportLabel(c.subject), ...parts.slice(2)].join(".")), kind: [parts[0], "*", ...parts.slice(2)].join(".") };
+}
+
+/** Cuts a report down to what the support key may see. */
+export function supportReadiness(report: ReadinessReport): SupportReadiness {
+  return {
+    generatedAt: report.generatedAt,
+    verdict: report.verdict,
+    summary: { ...report.summary },
+    checks: report.checks.map((c) => {
+      const { id, kind } = supportCheckId(c);
+      return { id, status: c.status, reason: SUPPORT_READINESS_PHRASES[kind]?.[c.status] ?? GENERIC_PHRASES[c.status] };
+    }),
+  };
+}

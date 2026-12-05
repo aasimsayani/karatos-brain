@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { gitHubIssueTracker } from "../packages/core/src/issue-tracker.js";
 import { ConfigError, ISSUE_LABEL, emptyState, parseConfig, parseState, parseSupportKeys, redact, renderReport, runMonitor, syncIssues, type MonitorState } from "./instance-monitor.js";
 
-// npm run monitor -- [options]   checks each instance's /healthz and support status with its support key
+// npm run monitor -- [options]   checks each instance's /healthz and support status (with its readiness summary) with its support key
 //
 //   --config <file>        the instances (or MONITOR_CONFIG_FILE, or the JSON itself in MONITOR_CONFIG)
 //   --state <file>         counts and times kept between runs, for dead-letter growth (or MONITOR_STATE_FILE)
