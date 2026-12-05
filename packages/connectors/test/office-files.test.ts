@@ -582,7 +582,7 @@ describe("Excel number formats", () => {
     expect(fmt(-1.005, "0.00")).toBe("-1.01");
     expect(fmt(2.675, "0.00")).toBe("2.68");
     expect(fmt(0.075, "0%")).toBe("8%");
-    expect(fmt(0.1 + 0.2, "0.00000000000000000")).toBe("0.30000000000000000");
+    expect(fmt(0.1 + 0.2, `0.${"0".repeat(17)}`)).toBe(`0.3${"0".repeat(16)}`);
     expect(fmt(0.1 + 0.2, "0.0%")).toBe("30.0%");
     expect(fmt(0.005, "0.00")).toBe("0.01");
     expect(fmt(0.004, "0.00")).toBe("0.00");
