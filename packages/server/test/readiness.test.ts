@@ -20,10 +20,13 @@ import {
   StaticDocumentationSource,
   summarizeReadiness,
   SUPPORT_KEY_REFUSAL,
+  SUPPORT_READINESS_PHRASES,
+  supportReadiness,
   type ReadinessCheck,
   type ReadinessReport,
   type ReadinessSetting,
   type ReadinessSources,
+  type SupportReadiness,
   type SupportReasoningStatus,
   type SupportStatusOptions,
   type SyncStatus,
@@ -482,6 +485,94 @@ describe("readiness: sync verification keeps its outcome", () => {
   });
 });
 
+describe("readiness: what the support key sees", () => {
+  /** A half-connected instance whose full report names settings, counts, times, a vendor error and commands. */
+  async function halfConnected() {
+    const memory = new InMemoryStore();
+    await memory.appendSignals([signal("sale.line", hoursAgo(3), { sku: "SKU-1", quantity: 1 })]);
+    await memory.saveCheckpoint(ORG, "shopify", HISTORICAL_COMPLETE, daysAgo(2));
+    for (let i = 0; i < READINESS_DEAD_LETTER_LIMIT; i++) await memory.appendDeadLetter(deadLetter("stripe", "invalid_payload"));
+    await memory.appendDeadLetter(deadLetter("klaviyo", "unknown_type"));
+    return readReadiness(
+      sources(memory, {
+        setup: { settings: [...ALL_SET, { name: "STRIPE_SECRET_KEY", status: "invalid", required: true, instance: false, integrations: ["stripe"] }], webhooks: { stripe: { names: ["STRIPE_WEBHOOK_SECRET"], set: [] } } },
+        enabledIntegrations: ["shopify", "stripe", "square"],
+        skipped: [{ id: "square", reason: "missing SQUARE_APPLICATION_ID" }],
+        syncStatus: [synced("shopify", hoursAgo(30)), synced("stripe", hoursAgo(2), { outcome: "failed", error: "Error: vendor answered 500 for https://api.example.test/v1/charges?key=abc for zephyrine@example.test" })],
+        reasoning: reasoningRan(hoursAgo(0.5), { consecutiveFailures: 1 }),
+        departments: ["sales", "inventory"],
+        verifyRuns: new InMemoryVerifyRunStore(),
+        selfHosted: true,
+      }),
+    );
+  }
+
+  const phrases = new Set(Object.values(SUPPORT_READINESS_PHRASES).flatMap((p) => Object.values(p)));
+
+  it("cuts each check to its id, its status and a fixed phrase", async () => {
+    const report = await halfConnected();
+    const cut = supportReadiness(report);
+    expect(Object.keys(cut).sort()).toEqual(["checks", "generatedAt", "summary", "verdict"]);
+    expect(cut).toMatchObject({ generatedAt: report.generatedAt, verdict: "not_ready", summary: report.summary });
+    expect(cut.checks.map((c) => [c.id, c.status])).toEqual(report.checks.map((c) => [c.id, c.status]));
+    for (const c of cut.checks) {
+      expect(Object.keys(c).sort(), c.id).toEqual(["id", "reason", "status"]);
+      expect(phrases.has(c.reason), `${c.id}: ${c.reason}`).toBe(true);
+      expect(c.reason, c.id).not.toMatch(/\d/);
+    }
+    const byCut = Object.fromEntries(cut.checks.map((c) => [c.id, c]));
+    expect(byCut["connector.stripe.sync"]).toEqual({ id: "connector.stripe.sync", status: "fail", reason: "last sync failed" });
+    expect(byCut["connector.stripe.dead_letters"]).toEqual({ id: "connector.stripe.dead_letters", status: "fail", reason: "dead letters at or over the limit" });
+    expect(byCut["connector.stripe.settings"]).toEqual({ id: "connector.stripe.settings", status: "warn", reason: "is syncing, but a setting is missing or not in the expected form" });
+    expect(byCut["connector.square.settings"]).toEqual({ id: "connector.square.settings", status: "fail", reason: "isn't syncing" });
+    expect(byCut["connector.shopify.sync"]).toEqual({ id: "connector.shopify.sync", status: "warn", reason: "no recent sync" });
+    expect(byCut["department.inventory"]).toEqual({ id: "department.inventory", status: "fail", reason: "has none of the data its rules need" });
+    expect(byCut.backups).toEqual({ id: "backups", status: "warn", reason: "backups aren't set up by the stack itself" });
+    // The full report's reasons and steps carry what the support key must not see; the cut carries none of it.
+    const full = JSON.stringify(report);
+    const text = JSON.stringify(cut);
+    for (const marker of ["example.test", "https://", "STRIPE_SECRET_KEY", "SQUARE_APPLICATION_ID", "invalid_payload", "npm run", "hours ago", "nextStep", "ageHours"]) {
+      expect(full, marker).toContain(marker);
+      expect(text, marker).not.toContain(marker);
+    }
+  });
+
+  it("has a phrase of its own for every kind of check and status a report makes", async () => {
+    const { memory, options } = await readyInstance();
+    const reports = [
+      await halfConnected(),
+      await readReadiness(sources(memory, options)),
+      await readReadiness(sources(new InMemoryStore(), { setup: { settings: null, webhooks: {} }, departmentsExplicit: false, departments: ["sales", "repairs"], supportKey: false, reasoning: null })),
+    ];
+    for (const report of reports) {
+      for (const c of supportReadiness(report).checks) expect(["passes", "needs a look", "fails", "doesn't apply"], `${c.id} ${c.status}`).not.toContain(c.reason);
+    }
+  });
+
+  it("shows a subject that isn't a plain id as other, and a kind it doesn't know with a plain phrase", () => {
+    const report = summarizeReadiness(
+      [
+        { id: "connector.Weird Co.sync", area: "connector", subject: "Weird Co", status: "pass", reason: "Weird Co synced", nextStep: null },
+        { id: "department.Weird Co", area: "department", subject: "Weird Co", status: "warn", reason: "x", nextStep: null },
+        { id: "something_new", area: "settings", subject: null, status: "fail", reason: "x", nextStep: "y" },
+        { id: "Odd Check", area: "settings", subject: null, status: "not_applicable", reason: "x", nextStep: null },
+        { id: "retention", area: "retention", subject: null, status: "warn", reason: "x", nextStep: null },
+        // A subject that isn't the id's second part leaves the id as it is.
+        { id: "settings", area: "settings", subject: "shopify", status: "pass", reason: "x", nextStep: null },
+      ],
+      NOW.toISOString(),
+    );
+    expect(supportReadiness(report).checks).toEqual([
+      { id: "connector.other.sync", status: "pass", reason: "synced recently" },
+      { id: "department.other", status: "warn", reason: "lacks data, or the rules haven't run over it yet" },
+      { id: "something_new", status: "fail", reason: "fails" },
+      { id: "other", status: "not_applicable", reason: "doesn't apply" },
+      { id: "retention", status: "warn", reason: "needs a look" },
+      { id: "settings", status: "pass", reason: "the instance's own settings are set" },
+    ]);
+  });
+});
+
 // GET /v1/readiness over HTTP.
 const newKey = (prefix: string) => `${prefix}${randomBytes(32).toString("hex")}`;
 const INSTANCE_KEY = newKey("i");
@@ -524,7 +615,12 @@ async function serve(withReadiness = true, withSupport = true, supportKey = true
   );
   await new Promise<void>((resolve) => server!.listen(0, resolve));
   const base = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
-  return { reads, get: (key: string) => fetch(`${base}/v1/readiness`, { headers: { authorization: `Bearer ${key}` } }) };
+  return {
+    memory,
+    reads,
+    get: (key: string) => fetch(`${base}/v1/readiness`, { headers: { authorization: `Bearer ${key}` } }),
+    status: (key: string, query = "?readiness=1") => fetch(`${base}/v1/support/status${query}`, { headers: { authorization: `Bearer ${key}` } }),
+  };
 }
 
 describe("GET /v1/readiness", () => {
@@ -563,5 +659,51 @@ describe("GET /v1/readiness", () => {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
       server = undefined;
     }
+  });
+});
+
+describe("GET /v1/support/status?readiness=1", () => {
+  it("gives the support key the readiness summary, cut from the same report the instance key reads", async () => {
+    const { get, status } = await serve();
+    const res = await status(SUPPORT_KEY);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { readiness: SupportReadiness; instance: unknown };
+    expect(body.instance).toMatchObject({ name: "Example Jewelers" });
+    const { readiness: full } = (await (await get(INSTANCE_KEY)).json()) as { readiness: ReadinessReport };
+    expect(body.readiness).toEqual(supportReadiness(full));
+    expect(body.readiness).toMatchObject({ generatedAt: NOW.toISOString(), verdict: "ready" });
+    expect(body.readiness.checks).toContainEqual({ id: "connector.shopify.sync", status: "pass", reason: "synced recently" });
+    // The instance key reads the same section.
+    expect(((await (await status(INSTANCE_KEY)).json()) as { readiness: unknown }).readiness).toEqual(body.readiness);
+  });
+
+  it("leaves the section out unless asked, and takes only 1", async () => {
+    const { status, reads } = await serve();
+    const plain = (await (await status(SUPPORT_KEY, "")).json()) as Record<string, unknown>;
+    expect("readiness" in plain).toBe(false);
+    // Without the flag, nothing readiness reads (stored records) is read.
+    expect(reads).toEqual([]);
+    for (const bad of ["?readiness=0", "?readiness=true", "?readiness=", "?days=1&readiness=yes"]) {
+      const res = await status(SUPPORT_KEY, bad);
+      expect(res.status, bad).toBe(400);
+      expect(await res.json()).toEqual({ error: "readiness must be 1 when given" });
+    }
+    expect((await status(SUPPORT_KEY, "?days=1&readiness=1")).status).toBe(200);
+  });
+
+  it("answers null when readiness isn't set up, and names the error class when it can't be worked out", async () => {
+    const off = await serve(false);
+    expect(((await (await off.status(SUPPORT_KEY)).json()) as { readiness: unknown }).readiness).toBeNull();
+    await new Promise<void>((resolve) => server!.close(() => resolve()));
+    server = undefined;
+    const broken = await serve();
+    broken.memory.getCheckpoint = async () => {
+      throw new TypeError("checkpoint for zephyrine@example.test unreadable");
+    };
+    const res = await broken.status(SUPPORT_KEY);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { readiness: unknown; integrations: unknown[] };
+    expect(body.readiness).toEqual({ error: "the readiness report couldn't be worked out (typeerror)" });
+    expect(body.integrations.length).toBe(1);
   });
 });

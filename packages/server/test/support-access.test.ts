@@ -160,7 +160,8 @@ describe("support access: which routes the support key reaches", () => {
     // Threshold suggestions are worked out from the store's own customers, sales, repairs and bench jobs: business data, so never the support key.
     expect(table().find((r) => r.name === "GET /v1/thresholds/suggestions")).toMatchObject({ access: "instance" });
     // The readiness report carries which kinds of business records are stored and when, threshold suggestions worked
-    // out from them and the last verification's outcome: the instance key's alone. Support status has the rest.
+    // out from them and the last verification's outcome: the instance key's alone. Support status has the rest, and with
+    // ?readiness=1 a summary of it: each check's id, status and a fixed phrase, on the route the support key already reads.
     expect(table().find((r) => r.name === "GET /v1/readiness")).toMatchObject({ access: "instance" });
   });
 
@@ -483,16 +484,18 @@ describe("GET /v1/support/status", () => {
   });
 
   it("never carries business data: payloads, ids, customer refs, amounts, names, recommendation text or signal values", async () => {
-    const { call, memory } = await start({}, syncRuns);
+    // Readiness is set up, so ?readiness=1 adds its summary, worked out over the same seeded data.
+    const { call, memory } = await start({ readiness: { setup: { settings: null, webhooks: {} }, departmentsExplicit: true, syncIntervalMinutes: 60, selfHosted: false } }, syncRuns);
     await seedBusinessData(memory);
     // The data is there for the instance key to read...
     const recs = await (await call("/v1/recommendations")).text();
     expect(recs).toContain("Zephyrine");
     // ...and absent from the status, whichever key asks.
     for (const auth of [SUPPORT_KEY, INSTANCE_KEY]) {
-      for (const query of ["", "?days=90"]) {
+      for (const query of ["", "?days=90", "?readiness=1", "?days=90&readiness=1"]) {
         const text = await (await call(`/v1/support/status${query}`, { auth })).text();
         for (const marker of MARKERS) expect(text, `${marker} with ${query || "no query"}`).not.toContain(marker);
+        expect(text.includes('"readiness":{"generatedAt"'), query).toBe(query.includes("readiness"));
       }
     }
   });
