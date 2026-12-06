@@ -26,6 +26,7 @@
     "verify-sync": "node --import tsx scripts/verify-sync-cli.ts",
     "thresholds": "node --import tsx scripts/thresholds-cli.ts",
     "readiness": "node --import tsx scripts/readiness-cli.ts",
+    "backup:record": "node --conditions=source --import tsx packages/server/src/backup-record.ts",
     "test:coverage": "vitest run --coverage",
     "secrets:plan": "node --import tsx scripts/secrets.ts plan",
     "secrets:setup": "node --import tsx scripts/secrets.ts setup",

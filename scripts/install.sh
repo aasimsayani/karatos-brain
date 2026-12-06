@@ -4,7 +4,7 @@
 #   scripts/install.sh [install] [--name "Store Name"] [--org store-id] [--port 8080]
 #   scripts/install.sh upgrade   back up, pull the new code (or image), rebuild, apply new migrations;
 #                                --no-pull builds the checkout as it is
-#   scripts/install.sh backup    dump Postgres to deploy/self-hosted/backups/
+#   scripts/install.sh backup    dump Postgres to deploy/self-hosted/backups/, read it back and record it for readiness
 #   scripts/install.sh status    show the containers and whether the instance answers
 #
 # Secrets are generated inside the image from secrets/manifest.json with a CSPRNG, written to
@@ -147,7 +147,29 @@ backup() {
     fail "pg_dump failed, so no backup was saved"
   fi
   chmod 600 "$file"
-  say "Backup saved: $file ($(wc -c <"$file" | tr -d ' ') bytes). It holds the business's data: keep it as private as instance.env."
+  # A dump pg_restore can't read back isn't a backup.
+  if ! compose exec -T postgres pg_restore --list <"$file" >/dev/null 2>&1; then
+    rm -f "$file"
+    fail "pg_restore couldn't read the dump back, so no backup was saved"
+  fi
+  local size
+  size=$(wc -c <"$file" | tr -d ' ')
+  say "Backup saved: $file ($size bytes), read back with pg_restore. It holds the business's data: keep it as private as instance.env."
+  record_backup "$size" "$(checksum "$file")"
+}
+
+checksum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1; }
+
+# Tells the instance a backup finished, for its go-live readiness report: when, the size, the checksum and that it is
+# on this machine. Never the path. A backup that can't be recorded is still saved; readiness says when none is recent.
+record_backup() {
+  if [ -z "$(compose ps --status running -q instance 2>/dev/null)" ]; then
+    say "The instance isn't running, so this backup wasn't recorded for readiness."
+    return 0
+  fi
+  if ! compose exec -T instance node packages/server/dist/backup-record.js --where same_machine --verified --size "$1" --sha256 "$2"; then
+    say "The backup is saved, but couldn't be recorded for readiness; the error is above." >&2
+  fi
 }
 
 upgrade() {

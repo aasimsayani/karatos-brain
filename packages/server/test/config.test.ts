@@ -70,6 +70,13 @@ describe("loadInstanceConfig", () => {
     expect(loadInstanceConfig({ ...valid, RAW_RETENTION_DAYS: "90" }).RAW_RETENTION_DAYS).toBe(90);
     expect(loadInstanceConfig({ ...valid, RAW_RETENTION_DAYS: "365" }).RAW_RETENTION_DAYS).toBe(365);
     for (const bad of ["0", "-1", "366", "1.5", "forever"]) expect(() => loadInstanceConfig({ ...valid, RAW_RETENTION_DAYS: bad })).toThrow(/RAW_RETENTION_DAYS/);
+    // Backups readiness: 26 hours, from 1 to 720, and recorded backups unless the host is said to take them.
+    expect(loadInstanceConfig(valid)).toMatchObject({ BACKUP_MAX_AGE_HOURS: 26, BACKUP_PROVIDER_MANAGED: false });
+    for (const hours of [1, 48, 720]) expect(loadInstanceConfig({ ...valid, BACKUP_MAX_AGE_HOURS: String(hours) }).BACKUP_MAX_AGE_HOURS).toBe(hours);
+    for (const bad of ["0", "721", "1.5", "daily"]) expect(() => loadInstanceConfig({ ...valid, BACKUP_MAX_AGE_HOURS: bad }), bad).toThrow(/BACKUP_MAX_AGE_HOURS/);
+    expect(loadInstanceConfig({ ...valid, BACKUP_PROVIDER_MANAGED: "on" }).BACKUP_PROVIDER_MANAGED).toBe(true);
+    expect(loadInstanceConfig({ ...valid, BACKUP_PROVIDER_MANAGED: "off" }).BACKUP_PROVIDER_MANAGED).toBe(false);
+    for (const bad of ["yes", "true", "ON"]) expect(() => loadInstanceConfig({ ...valid, BACKUP_PROVIDER_MANAGED: bad }), bad).toThrow(/BACKUP_PROVIDER_MANAGED/);
   });
 });
 

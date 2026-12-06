@@ -11,6 +11,7 @@ export * from "./pipeline.js";
 export * from "./memory.js";
 export * from "./connectors.js";
 export * from "./verify.js";
+export * from "./backups.js";
 export * from "./documentation.js";
 export * from "./doc-search.js";
 export * from "./file-search.js";

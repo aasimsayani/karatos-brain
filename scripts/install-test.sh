@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end test of the self-hosted installer (scripts/install.sh), as CI runs it: a fresh install, a second
-# run that must change no secret and keep the data, an upgrade that applies a new migration, and a backup.
+# run that must change no secret and keep the data, an upgrade that applies a new migration, and a backup that
+# readiness sees.
 # Needs Docker with Compose, curl and jq, and a clone with nothing installed in deploy/self-hosted yet.
 # It removes the stack, its volume and every file it wrote when it finishes.
 # Usage: scripts/install-test.sh
@@ -26,6 +27,7 @@ compose() { docker compose --project-directory "$DIR" -f "$DIR/compose.yaml" --e
 db() { compose exec -T postgres psql -U brain -d brain -tAc "$1"; }
 value() { sed -n "s/^$1=//p" "$DIR/$2"; }
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+backups_check() { curl -fsS -H "authorization: Bearer $KEY" "$URL/v1/readiness" | jq -r '.readiness.checks[] | select(.id == "backups") | .status'; }
 
 [ ! -s "$DIR/instance.env" ] || fail "a self-hosted install is already in $DIR; run this in a fresh clone"
 
@@ -80,6 +82,7 @@ MIGRATIONS=$(find "$ROOT/supabase/migrations" -name '*.sql' | wc -l | tr -d ' ')
 expect "$MIGRATIONS" "$(jq -r .migrations.count <<<"$STATUS")" "migrations applied"
 expect "$(find "$ROOT/supabase/migrations" -name '*.sql' -exec basename {} \; | sort | tr '\n' ' ')" "$(db "select name from schema_migrations order by name" | tr '\n' ' ')" "migrations applied in order"
 expect 1 "$(db "select count(*) from pg_extension where extname = 'vector'")" "pgvector turned on"
+expect fail "$(backups_check)" "readiness backups before any backup"
 
 echo "== second run"
 sha256sum "$DIR/instance.env" "$DIR/postgres.env" >"$LOGS/env.sha"
@@ -121,6 +124,13 @@ for dump in "$DIR"/backups/brain-*.dump; do
   grep -q "TABLE DATA public events " <<<"$contents" || fail "$(basename "$dump") has no events table"
 done
 echo "ok: backups restore-listable"
+# Each backup is recorded for readiness: when, size, checksum and the kind of place, never its path.
+expect 2 "$(db "select count(*) from backup_runs where organization_id = 'install-test' and verified and location = 'same_machine'")" "backups recorded"
+latest=$(find "$DIR/backups" -name 'brain-*.dump' | sort | tail -n 1)
+expect "$(sha256sum "$latest" | cut -d ' ' -f 1)" "$(db "select sha256 from backup_runs order by completed_at desc, id desc limit 1")" "latest backup's recorded checksum"
+expect "$(wc -c <"$latest" | tr -d ' ')" "$(db "select size_bytes from backup_runs order by completed_at desc, id desc limit 1")" "latest backup's recorded size"
+expect 0 "$(db "select count(*) from backup_runs where backup_runs::text like '%brain-%' or backup_runs::text like '%/%'")" "backup paths recorded"
+expect pass "$(backups_check)" "readiness backups after a backup"
 STATE=$("$INSTALL" status)
 grep -q "The instance answers /healthz." <<<"$STATE" || fail "status didn't see the instance"
 echo "ok: status"

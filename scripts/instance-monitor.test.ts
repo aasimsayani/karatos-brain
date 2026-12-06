@@ -351,7 +351,7 @@ describe("reading the status", () => {
         { id: "settings", status: "pass", reason: "the instance's own settings are set" },
         { id: "connector.stripe.sync", status: "fail", reason: "last sync failed" },
         { id: "verify", status: "warn", reason: "sync verification hasn't run or couldn't check everything" },
-        { id: "backups", status: "not_applicable", reason: "backups are the database host's" },
+        { id: "backups", status: "not_applicable", reason: "backup records aren't kept on this instance" },
       ],
     });
     const odd = readReadinessSection({ verdict: "ready", checks: [{ id: "Odd Id", status: "warn", reason: "ping @maintainers `now`\n" + "y".repeat(200) }, { id: "x", status: "pass" }] });
@@ -534,6 +534,17 @@ describe("rules", () => {
       { code: "readiness_failing", subject: "department.inventory", message: "readiness department.inventory fails: has none of the data its rules need" },
     ]);
     expect(notes).toEqual(["readiness verify warns: sync verification hasn't run or couldn't check everything"]);
+  });
+
+  it("alerts when no backup is recorded, and notes one that is old or wasn't read back", async () => {
+    const none = evaluate(await facts({ readiness: readinessSection(["settings", null, "pass"], ["backups", null, "fail"]) }), t(), NOW, undefined);
+    expect(none.problems).toEqual([{ code: "readiness_failing", subject: "backups", message: "readiness backups fails: no backup is recorded" }]);
+    const old = evaluate(await facts({ readiness: readinessSection(["backups", null, "warn"]) }), t(), NOW, undefined);
+    expect([old.problems, old.notes]).toEqual([[], ["readiness backups warns: the last recorded backup is old or wasn't read back"]]);
+    const alerted = evaluate(await facts({ readiness: readinessSection(["backups", null, "warn"]) }), t({ readinessAlertOn: "warn" }), NOW, undefined);
+    expect(alerted.problems).toEqual([{ code: "readiness_warning", subject: "backups", message: "readiness backups warns: the last recorded backup is old or wasn't read back" }]);
+    const fine = evaluate(await facts({ readiness: readinessSection(["backups", null, "pass"]) }), t({ readinessAlertOn: "warn" }), NOW, undefined);
+    expect([fine.problems, fine.notes]).toEqual([[], []]);
   });
 
   it("alerts on readiness warnings when readinessAlertOn is warn, and on nothing when it is off", async () => {
@@ -843,12 +854,12 @@ describe("the report", () => {
 
   it("shows notes under the instance they belong to, healthy or not", () => {
     const readinessFailing: Problem = { code: "readiness_failing", subject: "verify", message: "readiness verify fails: the last sync verification found a mismatch" };
-    expect(renderReport(runOf(result("acme", [], ["readiness backups warns: backups aren't set up by the stack itself"]), result("beta", [readinessFailing], ["readiness not reported: x"])))).toBe(
+    expect(renderReport(runOf(result("acme", [], ["readiness backups warns: the last recorded backup is old or wasn't read back"]), result("beta", [readinessFailing], ["readiness not reported: x"])))).toBe(
       [
         `Instance monitor, ${NOW.toISOString()}: 1 of 2 needs attention`,
         "",
         "ok    acme (https://acme.example.test): v0.1.0, up 2h, 2 syncing, 0 dead letters, reasoning ok, readiness ready",
-        "      note: readiness backups warns: backups aren't set up by the stack itself",
+        "      note: readiness backups warns: the last recorded backup is old or wasn't read back",
         "FAIL  beta (https://beta.example.test)",
         "      - readiness verify fails: the last sync verification found a mismatch",
         "      note: readiness not reported: x",

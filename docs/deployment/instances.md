@@ -80,11 +80,24 @@ The answer is `{ "readiness": { generatedAt, verdict, summary, nextSteps, moreSt
 | `reasoning` | Scheduled reasoning is on and the rules finished a run within three intervals | Fails when they never have, or three runs in a row failed; warns when it is off, behind, or a run just failed |
 | `verify` | The last sync verification matched every system it checked, with when and the days it covered | Warns when it hasn't been run, with the `npm run verify-sync` command for the last 14 store days, or a system couldn't be checked; fails on a mismatch. Not applicable when no system turned on can be verified yet |
 | `thresholds` | The store's history agrees with every threshold it can suggest | Warns with how many suggestions differ, pointing at `GET /v1/thresholds/suggestions`; keeping your own values is fine. Not applicable with too little history |
-| `backups` | | Warns on a [self-hosted](self-hosted.md) instance, which can't see backups taken on its host and gets none set up for it: run `scripts/install.sh backup` on a schedule and copy the dumps off the machine. Not applicable on Supabase, whose backups the instance can't see either |
+| `backups` | A [recorded backup](#backups) finished within `BACKUP_MAX_AGE_HOURS` (default 26) and was read back first, with when, its size and whether it is kept off the database's machine; or `BACKUP_PROVIDER_MANAGED=on` says the database host takes the backups, which passes as provider-managed | Fails when no backup has been recorded; warns when the last one is older than `BACKUP_MAX_AGE_HOURS` or wasn't read back. Not applicable when the instance keeps no backup records |
 | `retention` | Always, saying how many days raw vendor data is kept (`RAW_RETENTION_DAYS`) | |
 | `monitoring` | A support key is set, so the [instance monitor](../monitoring.md) can watch the instance | Warns without one |
 
 Sync verification is heavy, so readiness never runs it: each run of `POST /v1/verify` keeps its outcome (when, the store days and each system's match, mismatch or unavailable, never a record id or amount) in the `verify_runs` table, and readiness reads the latest.
+
+### Backups
+
+The instance can't see its database host's backups, so the backup job tells it about each one. After a backup finishes and has been read back (`pg_restore --list` on the dump), the job runs:
+
+```sh
+ORGANIZATION_ID=... SUPABASE_DB_URL=... npm run backup:record -- --where off_machine --verified --file <dump>
+ORGANIZATION_ID=... SUPABASE_DB_URL=... npm run backup:record -- --where same_machine --verified --size <bytes> --sha256 <hex>
+```
+
+That keeps one row in the `backup_runs` table: when the backup finished (`--at`, an ISO time, default now), its size and SHA-256 (read from `--file`, or given), the kind of place it was kept (`--where`: `same_machine` or `off_machine`, nothing else) and whether it was read back (`--verified`). Never the dump, its path, a host, a bucket or a URL, which can carry credentials. It needs `npm run build` first, and exits 2 on a wrong argument and 1 when the database couldn't take the row. On the [self-hosted stack](self-hosted.md#backups), `scripts/install.sh backup` reads each dump back and records it on its own.
+
+Readiness reads the backup that finished last. Its `backups` check fails until one is recorded, warns when that one is more than `BACKUP_MAX_AGE_HOURS` old (default 26: a daily backup with two hours' slack, allowed 1 to 720) or wasn't read back, and passes otherwise; a backup kept only on the database's machine passes with a reminder to copy it off. Where the database host takes the backups itself, such as a managed Postgres plan that includes them, set `BACKUP_PROVIDER_MANAGED=on` (default off) and the check passes as provider-managed without looking for records. Check the plan first: Supabase's free plan, for one, takes none. Both are plain settings, read when the instance starts.
 
 ### Readiness for the support key
 

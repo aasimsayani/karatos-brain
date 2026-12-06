@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { catalogDocuments } from "@karatos/core";
-import type { ScheduledConnector, SupportStatus } from "../src/index.js";
+import { PostgresBackupRunStore } from "@karatos/store-postgres";
+import { recordBackup, type ScheduledConnector, type SupportStatus } from "../src/index.js";
 
 // The real entry point, with pg backed by an in-process PGlite and one scheduled connector that can't reach its vendor.
 const db = vi.hoisted(() => ({ current: undefined as PGlite | undefined }));
@@ -94,6 +95,7 @@ describe("main: the running instance", () => {
       BENCH_STAGE_LIMIT_DAYS: "casting=1",
       BENCH_METAL_LOSS_PERCENT: "5",
       FILE_SEARCH_EXCLUDE: "dropbox, google_workspace:HR",
+      BACKUP_MAX_AGE_HOURS: "48",
     });
     await import("../src/main.js");
 
@@ -357,7 +359,8 @@ describe("main: go-live readiness", () => {
     expect(first.check("connector.stripe.import")?.status).toBe("fail");
     expect(first.check("verify")).toMatchObject({ status: "warn" });
     expect(first.check("monitoring")?.status).toBe("pass");
-    expect(first.check("backups")?.status).toBe("not_applicable");
+    // A Supabase database whose operator hasn't said the host takes backups, and has recorded none.
+    expect(first.check("backups")).toMatchObject({ status: "fail", reason: "no backup has been recorded, so nothing shows the business's data could be restored" });
     expect(first.check("retention")?.reason).toContain("after 45 days");
     expect(first.nextSteps.length).toBeGreaterThan(0);
     expect((await fetch(`${base}/v1/readiness`, { headers: { authorization: `Bearer ${process.env.SUPPORT_API_KEY}` } })).status).toBe(403);
@@ -369,5 +372,12 @@ describe("main: go-live readiness", () => {
     const after = await readiness();
     expect(after.check("verify")).toMatchObject({ status: "warn" });
     expect(after.check("verify")?.reason).toMatch(new RegExp(`^the last sync verification \\(.+, ${yesterday} to ${yesterday}\\) couldn't check stripe$`));
+
+    // The backup job records a backup in the same database (npm run backup:record): 30 hours old, inside BACKUP_MAX_AGE_HOURS=48.
+    const client = { query: async <T>(text: string, params?: unknown[]) => ({ rows: (await db.current!.query<T>(text, params)).rows }) };
+    const thirtyHoursAgo = new Date(Date.now() - 30 * 3_600_000).toISOString();
+    await recordBackup({ argv: ["--where", "off_machine", "--verified", "--size", "52428800", "--sha256", "c".repeat(64), "--at", thirtyHoursAgo], env: process.env, store: new PostgresBackupRunStore(client), now: new Date() });
+    const backedUp = await readiness();
+    expect(backedUp.check("backups")).toMatchObject({ status: "pass", reason: "the last recorded backup (30 hours ago, 52.4 MB) was read back and is kept off the database's machine" });
   });
 });

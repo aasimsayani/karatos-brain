@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { DocumentIndex, integrationStatuses, parseManifest } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
@@ -180,6 +180,10 @@ const server = createServer(
       syncIntervalMinutes: config.SYNC_INTERVAL_MINUTES,
       selfHosted: isSelfHostedDatabase(config.SUPABASE_DB_URL),
       verifyRuns,
+      // Each finished backup the operator's backup job records (scripts/install.sh backup, npm run backup:record): never a path.
+      backupRuns: new PostgresBackupRunStore(pool),
+      backupMaxAgeHours: config.BACKUP_MAX_AGE_HOURS,
+      backupsProviderManaged: config.BACKUP_PROVIDER_MANAGED,
     },
     support: {
       instanceName: config.INSTANCE_NAME,

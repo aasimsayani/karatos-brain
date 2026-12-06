@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryStore, InMemoryVerifyRunStore, parseManifest, type IntegrationStatus, type SavedVerifyRun, type Signal } from "@karatos/core";
+import { BrainPipeline, InMemoryBackupRunStore, InMemoryStore, InMemoryVerifyRunStore, parseManifest, type IntegrationStatus, type SavedBackupRun, type SavedVerifyRun, type Signal } from "@karatos/core";
 import { storeHours, verifyPeriod } from "@karatos/retail";
 import {
   createBrainApp,
@@ -13,6 +13,7 @@ import {
   inMemoryDiagnostics,
   INSTANCE_DEPARTMENTS,
   isSelfHostedDatabase,
+  READINESS_BACKUP_MAX_AGE_HOURS,
   READINESS_DEAD_LETTER_LIMIT,
   READINESS_MAX_STEPS,
   readinessSetup,
@@ -102,6 +103,16 @@ const matched = (organizationId = ORG, generatedAt = hoursAgo(5)): SavedVerifyRu
   systems: [{ system: "shopify", status: "match" }],
 });
 
+const backedUp = (organizationId = ORG, completedAt = hoursAgo(6), extra: Partial<SavedBackupRun> = {}): SavedBackupRun => ({
+  organizationId,
+  completedAt,
+  sizeBytes: 48_200_000,
+  sha256: "ab".repeat(32),
+  location: "off_machine",
+  verified: true,
+  ...extra,
+});
+
 function sources(memory: InMemoryStore, overrides: Partial<ReadinessSources> = {}): ReadinessSources {
   return {
     setup: { settings: ALL_SET, webhooks: {} },
@@ -135,6 +146,8 @@ async function readyInstance(organizationId = ORG) {
   await memory.saveCheckpoint(organizationId, "shopify", HISTORICAL_COMPLETE, daysAgo(3));
   const verifyRuns = new InMemoryVerifyRunStore();
   await verifyRuns.saveVerifyRun(matched(organizationId));
+  const backupRuns = new InMemoryBackupRunStore();
+  await backupRuns.saveBackupRun(backedUp(organizationId));
   const options: Partial<ReadinessSources> = {
     setup: { settings: ALL_SET, webhooks: { shopify: { names: ["SHOPIFY_WEBHOOK_SECRET"], set: ["SHOPIFY_WEBHOOK_SECRET"] } } },
     enabledIntegrations: ["shopify"],
@@ -142,10 +155,11 @@ async function readyInstance(organizationId = ORG) {
     reasoning: reasoningRan(hoursAgo(0.5)),
     departments: ["sales", "inventory"],
     verifyRuns,
+    backupRuns,
     // The aged-stock limit the store's history suggests (each piece sat 20 days), so no suggestion differs.
     thresholds: { storeHours: storeHours(TZ), retailLimits: { inventoryAgedDays: 20 } },
   };
-  return { memory, verifyRuns, options };
+  return { memory, verifyRuns, backupRuns, options };
 }
 
 describe("readiness: a fresh, empty instance", () => {
@@ -160,6 +174,7 @@ describe("readiness: a fresh, empty instance", () => {
         selfHosted: true,
         supportKey: false,
         verifyRuns: new InMemoryVerifyRunStore(),
+        backupRuns: new InMemoryBackupRunStore(),
         thresholds: { storeHours: storeHours(TZ) },
       }),
     );
@@ -178,7 +193,11 @@ describe("readiness: a fresh, empty instance", () => {
     expect(checks.reasoning).toMatchObject({ status: "fail", reason: "the rules haven't finished a run yet" });
     expect(checks.verify).toMatchObject({ status: "not_applicable" });
     expect(checks.thresholds).toMatchObject({ status: "not_applicable" });
-    expect(checks.backups).toMatchObject({ status: "warn" });
+    expect(checks.backups).toMatchObject({
+      status: "fail",
+      reason: "no backup has been recorded, so nothing shows the business's data could be restored",
+      nextStep: "run scripts/install.sh backup on a schedule (cron, say), which records each dump it reads back, and copy each dump off the machine",
+    });
     expect(checks.monitoring).toMatchObject({ status: "warn" });
     expect(checks.dead_letters).toMatchObject({ status: "pass", reason: "no dead letters from any source" });
     // Failing checks' steps come first, in the order the checks are listed, then the warnings'.
@@ -301,6 +320,7 @@ describe("readiness: a fully ready instance", () => {
     expect(checks.thresholds).toMatchObject({ status: "pass", reason: "the store's history agrees with the current settings on all 1 thresholds it can suggest" });
     expect(checks.reasoning).toMatchObject({ reason: "scheduled reasoning is on, every 60 minutes at most; the rules last finished 30 minutes ago", at: hoursAgo(0.5), ageHours: 0.5 });
     expect(checks.retention!.reason).toContain("after 30 days");
+    expect(checks.backups).toMatchObject({ status: "pass", ageHours: 6 });
   });
 
   it("is ready with warnings once a threshold suggestion differs, and points at the suggestions", async () => {
@@ -378,8 +398,115 @@ describe("readiness: a fully ready instance", () => {
   });
 });
 
+describe("readiness: backups", () => {
+  const backups = async (runs: SavedBackupRun[], overrides: Partial<ReadinessSources> = {}) => {
+    const { memory, options } = await readyInstance();
+    const backupRuns = new InMemoryBackupRunStore();
+    for (const run of runs) await backupRuns.saveBackupRun(run);
+    return byId(await readReadiness(sources(memory, { ...options, backupRuns, ...overrides }))).backups!;
+  };
+  const RECORD_STEP = "have the backup job run npm run backup:record after each backup it reads back, or set BACKUP_PROVIDER_MANAGED=on if the database host takes the backups (check its plan does)";
+  const SELF_HOSTED_STEP = "run scripts/install.sh backup on a schedule (cron, say), which records each dump it reads back, and copy each dump off the machine";
+
+  it("fails when no backup is recorded, saying how to record one for the host", async () => {
+    expect(await backups([])).toEqual({ id: "backups", area: "backups", subject: null, status: "fail", reason: "no backup has been recorded, so nothing shows the business's data could be restored", nextStep: RECORD_STEP });
+    expect(await backups([], { selfHosted: true })).toMatchObject({ status: "fail", nextStep: SELF_HOSTED_STEP });
+    // Another organization's backup is not this one's.
+    expect(await backups([backedUp(OTHER, hoursAgo(1))])).toMatchObject({ status: "fail" });
+    const { memory, options } = await readyInstance();
+    const report = await readReadiness(sources(memory, { ...options, backupRuns: new InMemoryBackupRunStore() }));
+    expect([report.verdict, report.nextSteps]).toEqual(["not_ready", [RECORD_STEP]]);
+  });
+
+  it("passes a recent backup that was read back, saying where it is kept", async () => {
+    expect(await backups([backedUp()])).toEqual({
+      id: "backups",
+      area: "backups",
+      subject: null,
+      status: "pass",
+      reason: "the last recorded backup (6 hours ago, 48.2 MB) was read back and is kept off the database's machine",
+      nextStep: null,
+      at: hoursAgo(6),
+      ageHours: 6,
+    });
+    expect(await backups([backedUp(ORG, hoursAgo(1), { location: "same_machine", sizeBytes: 800 })])).toMatchObject({
+      status: "pass",
+      reason: "the last recorded backup (1 hour ago, 800 bytes) was read back and is kept on the database's machine only, so copy it off too",
+    });
+    expect((await backups([backedUp(ORG, hoursAgo(2), { sizeBytes: 12_340 })])).reason).toContain("(2 hours ago, 12.3 kB)");
+    expect((await backups([backedUp(ORG, hoursAgo(2), { sizeBytes: 1_250_000_000 })])).reason).toContain("(2 hours ago, 1.3 GB)");
+    expect((await backups([backedUp(ORG, hoursAgo(2), { sizeBytes: 1000 })])).reason).toContain("(2 hours ago, 1 kB)");
+  });
+
+  it("reads the backup that finished last, whatever order they were recorded in", async () => {
+    const check = await backups([backedUp(ORG, hoursAgo(3), { verified: false }), backedUp(ORG, hoursAgo(40)), backedUp(OTHER, hoursAgo(0.5))]);
+    expect(check).toMatchObject({ status: "warn", at: hoursAgo(3) });
+    expect((await backups([backedUp(ORG, hoursAgo(40)), backedUp(ORG, hoursAgo(3))])).status).toBe("pass");
+  });
+
+  it("warns once the last backup is older than BACKUP_MAX_AGE_HOURS, 26 unless set", async () => {
+    expect(READINESS_BACKUP_MAX_AGE_HOURS).toBe(26);
+    expect((await backups([backedUp(ORG, hoursAgo(26))])).status).toBe("pass");
+    expect(await backups([backedUp(ORG, hoursAgo(26.1))])).toMatchObject({
+      status: "warn",
+      reason: "the last recorded backup (26 hours ago, 48.2 MB) is more than 26 hours old (BACKUP_MAX_AGE_HOURS)",
+      nextStep: `check the backup job is still running; ${RECORD_STEP}`,
+      ageHours: 26.1,
+    });
+    expect(await backups([backedUp(ORG, daysAgo(3))], { selfHosted: true })).toMatchObject({ status: "warn", nextStep: `check the backup job is still running; ${SELF_HOSTED_STEP}` });
+    expect((await backups([backedUp(ORG, hoursAgo(30))], { backupMaxAgeHours: 48 })).status).toBe("pass");
+    expect(await backups([backedUp(ORG, hoursAgo(3))], { backupMaxAgeHours: 2 })).toMatchObject({ status: "warn", reason: "the last recorded backup (3 hours ago, 48.2 MB) is more than 2 hours old (BACKUP_MAX_AGE_HOURS)" });
+    // Old and not read back: the age is said first.
+    expect((await backups([backedUp(ORG, daysAgo(2), { verified: false })])).reason).toContain("is more than 26 hours old");
+  });
+
+  it("warns about a recent backup that wasn't read back", async () => {
+    expect(await backups([backedUp(ORG, hoursAgo(2), { verified: false })])).toMatchObject({
+      status: "warn",
+      reason: "the last recorded backup (2 hours ago, 48.2 MB) wasn't read back before it was recorded, so nothing shows it restores",
+      nextStep: "read each dump back (pg_restore --list) before recording it, and record it with --verified; scripts/install.sh backup does both",
+      ageHours: 2,
+    });
+  });
+
+  it("passes as provider-managed when the operator says the database host takes them, without reading records", async () => {
+    const reason = "provider-managed: BACKUP_PROVIDER_MANAGED=on says the database host takes the backups, so the instance doesn't record its own";
+    expect(await backups([], { backupsProviderManaged: true })).toEqual({ id: "backups", area: "backups", subject: null, status: "pass", reason, nextStep: null });
+    const unread = { saveBackupRun: async () => undefined, latestBackupRun: async () => Promise.reject(new Error("read")) };
+    expect(await backups([], { backupsProviderManaged: true, backupRuns: unread })).toMatchObject({ status: "pass", reason });
+    const { memory, options } = await readyInstance();
+    const { backupRuns: _b, ...rest } = options;
+    expect(byId(await readReadiness(sources(memory, { ...rest, backupsProviderManaged: true }))).backups).toMatchObject({ status: "pass", reason });
+    expect(await backups([], { backupsProviderManaged: false })).toMatchObject({ status: "fail" });
+  });
+
+  it("doesn't apply when backup records aren't kept", async () => {
+    const { memory, options } = await readyInstance();
+    const { backupRuns: _b, ...rest } = options;
+    expect(byId(await readReadiness(sources(memory, rest))).backups).toEqual({ id: "backups", area: "backups", subject: null, status: "not_applicable", reason: "backup records aren't kept on this instance", nextStep: null });
+  });
+
+  it("shows the support key a fixed phrase for each outcome", async () => {
+    const cut = async (runs: SavedBackupRun[], overrides: Partial<ReadinessSources> = {}) => {
+      const { memory, options } = await readyInstance();
+      const backupRuns = new InMemoryBackupRunStore();
+      for (const run of runs) await backupRuns.saveBackupRun(run);
+      return supportReadiness(await readReadiness(sources(memory, { ...options, backupRuns, ...overrides }))).checks.find((c) => c.id === "backups");
+    };
+    expect(await cut([])).toEqual({ id: "backups", status: "fail", reason: "no backup is recorded" });
+    expect(await cut([backedUp(ORG, daysAgo(2))])).toEqual({ id: "backups", status: "warn", reason: "the last recorded backup is old or wasn't read back" });
+    expect(await cut([backedUp()])).toEqual({ id: "backups", status: "pass", reason: "a recent backup that was read back is recorded, or the database host takes them" });
+    expect(await cut([], { backupsProviderManaged: true })).toEqual({ id: "backups", status: "pass", reason: "a recent backup that was read back is recorded, or the database host takes them" });
+    const { memory, options } = await readyInstance();
+    const { backupRuns: _b, ...rest } = options;
+    expect(supportReadiness(await readReadiness(sources(memory, rest))).checks.find((c) => c.id === "backups")).toEqual({ id: "backups", status: "not_applicable", reason: "backup records aren't kept on this instance" });
+    // The phrases carry no size, time or checksum.
+    for (const phrase of Object.values(SUPPORT_READINESS_PHRASES.backups!)) expect(phrase).not.toMatch(/\d|MB|ago|sha/);
+  });
+});
+
 describe("readiness: organization isolation", () => {
-  it("reads only its own organization's records, checkpoints, dead letters and verifications", async () => {
+  it("reads only its own organization's records, checkpoints, dead letters, verifications and backups", async () => {
     // Another organization's instance data is complete; this one's is empty.
     const { memory, verifyRuns, options } = await readyInstance(OTHER);
     // The other organization, read on its own, is ready.
@@ -394,6 +521,7 @@ describe("readiness: organization isolation", () => {
       "department.inventory": "fail",
       verify: "warn",
       thresholds: "not_applicable",
+      backups: "fail",
     });
     expect(await verifyRuns.latestVerifyRun(ORG)).toBeNull();
   });
@@ -502,6 +630,7 @@ describe("readiness: what the support key sees", () => {
         reasoning: reasoningRan(hoursAgo(0.5), { consecutiveFailures: 1 }),
         departments: ["sales", "inventory"],
         verifyRuns: new InMemoryVerifyRunStore(),
+        backupRuns: new InMemoryBackupRunStore(),
         selfHosted: true,
       }),
     );
@@ -527,7 +656,7 @@ describe("readiness: what the support key sees", () => {
     expect(byCut["connector.square.settings"]).toEqual({ id: "connector.square.settings", status: "fail", reason: "isn't syncing" });
     expect(byCut["connector.shopify.sync"]).toEqual({ id: "connector.shopify.sync", status: "warn", reason: "no recent sync" });
     expect(byCut["department.inventory"]).toEqual({ id: "department.inventory", status: "fail", reason: "has none of the data its rules need" });
-    expect(byCut.backups).toEqual({ id: "backups", status: "warn", reason: "backups aren't set up by the stack itself" });
+    expect(byCut.backups).toEqual({ id: "backups", status: "fail", reason: "no backup is recorded" });
     // The full report's reasons and steps carry what the support key must not see; the cut carries none of it.
     const full = JSON.stringify(report);
     const text = JSON.stringify(cut);
@@ -543,6 +672,7 @@ describe("readiness: what the support key sees", () => {
       await halfConnected(),
       await readReadiness(sources(memory, options)),
       await readReadiness(sources(new InMemoryStore(), { setup: { settings: null, webhooks: {} }, departmentsExplicit: false, departments: ["sales", "repairs"], supportKey: false, reasoning: null })),
+      await readReadiness(sources(memory, { ...options, backupMaxAgeHours: 1 })),
     ];
     for (const report of reports) {
       for (const c of supportReadiness(report).checks) expect(["passes", "needs a look", "fails", "doesn't apply"], `${c.id} ${c.status}`).not.toContain(c.reason);
