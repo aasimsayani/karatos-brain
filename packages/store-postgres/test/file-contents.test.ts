@@ -53,6 +53,8 @@ describe("PostgresFileContentStore", () => {
     const children = [
       { ref: "notion:page:c", title: "Ring sizing", version: "time:2026-11-01T10:00:00.000Z" },
       { ref: "notion:page:d", title: "" },
+      // A row of an inline database, with that database's title.
+      { ref: "notion:page:r", title: "Tanzanite melee", version: "time:2026-11-02T10:00:00.000Z", kind: "row" as const, database: "Bench stock" },
     ];
     await store.save(ORG, row("files/notion/notion:page:p", { source: "notion", version: "time:a", children }));
     await store.save(ORG, row("files/notion/notion:page:c", { source: "notion", version: "time:b", parent: "files/notion/notion:page:p", title: "Ring sizing", checkedAt: AT }));
@@ -66,6 +68,9 @@ describe("PostgresFileContentStore", () => {
     // A list in any other shape reads as its well-formed entries; one that isn't a list, as none.
     await client.query(`update file_contents set children = '[{"ref": "notion:page:e", "title": "E", "version": 3}, {"ref": 1}, 5]'::jsonb where document_id like '%:p'`);
     expect((await store.list(ORG)).find((r) => r.documentId.endsWith(":p"))!.children).toEqual([{ ref: "notion:page:e", title: "E" }]);
+    // A kind other than row, and a database title on anything but a row or not text, are left out.
+    await client.query(`update file_contents set children = '[{"ref": "a", "title": "", "kind": "table", "database": "X"}, {"ref": "b", "title": "", "kind": "row", "database": 4}]'::jsonb where document_id like '%:p'`);
+    expect((await store.list(ORG)).find((r) => r.documentId.endsWith(":p"))!.children).toEqual([{ ref: "a", title: "" }, { ref: "b", title: "", kind: "row" }]);
     await expect(client.query(`update file_contents set children = '{"ref": "x"}'::jsonb where document_id like '%:p'`)).rejects.toThrow(/children_check/);
     await expect(store.save(ORG, row("x", { title: "t".repeat(2001) }))).rejects.toThrow(/title_check/);
     await expect(store.save(ORG, row("x", { parent: "" }))).rejects.toThrow(/parent_document_id_check/);

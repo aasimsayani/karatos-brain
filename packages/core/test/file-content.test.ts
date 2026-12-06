@@ -148,7 +148,7 @@ describe("fileDocuments with content", () => {
     const pageId = `files/notion/notion:page:${PAGE}`;
     const before = fileDocuments([board(), page()]);
     expect(before.documents.map((d) => d.id)).toEqual(["files/notion/notion:data_source:repairs"]);
-    expect(before.candidates).toEqual([{ documentId: pageId, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: `time:${T1}`, folders: ["Repair procedures"] }]);
+    expect(before.candidates).toEqual([{ documentId: pageId, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: `time:${T1}`, folders: ["Repair procedures"], kind: "row" }]);
     expect(before.seen.has(pageId)).toBe(true);
     expect(before.counts.skipped).toBe(0);
     const { documents } = fileDocuments([board(), page()], [], new Map([[pageId, text("# Re-tipping prongs\nCheck each prong.", "notion_blocks")]]));
@@ -163,6 +163,16 @@ describe("fileDocuments with content", () => {
     expect(long.title).toBe("x".repeat(80));
     expect(long.details!.folder).toBeUndefined();
     expect(fileDocuments([page()], [], new Map([[pageId, text("", "notion_blocks")]])).documents).toEqual([]);
+  });
+
+  it("titles a database row read with its title property by that title, its properties first in its text", () => {
+    const pageId = `files/notion/notion:page:${PAGE}`;
+    const row = { ...text("Order: Halo ring\nStage: In CAD\nSketch approved.", "notion_blocks"), title: "  Halo   ring " };
+    const indexed = fileDocuments([board(), page()], [], new Map([[pageId, row]])).documents.find((d) => d.id === pageId)!;
+    expect(indexed).toMatchObject({ title: "Halo ring", text: "# Halo ring\n\nPage in Notion, in Repair procedures.\n\n## Contents\n\nOrder: Halo ring\nStage: In CAD\nSketch approved." });
+    // A row whose title property is empty goes by its first line, as before.
+    const untitled = fileDocuments([board(), page()], [], new Map([[pageId, { ...row, title: " " }]])).documents.find((d) => d.id === pageId)!;
+    expect(untitled.title).toBe("Order: Halo ring");
   });
 
   it("drops a page moved to the trash, or whose database was, and leaves out a database's pages its exclusion names", () => {

@@ -20,7 +20,12 @@ import { sha256Hex } from "./vendor-docs.js";
  *   databases, with `GET /blocks/{id}/children` and the Read content
  *   capability the connection already has. A child page (a `child_page`
  *   block) is a document of its own, with its title from that block and
- *   its parent page as its folder, checked with `GET /blocks/{id}`.
+ *   its parent page as its folder, checked with `GET /blocks/{id}`. A
+ *   database row (a page in a database: one the connector found, or a row
+ *   of an inline database, a `child_database` block, listed with
+ *   `POST /data_sources/{id}/query`) is titled by its title property, and
+ *   its text starts with its properties as "Name: value" lines, read with
+ *   `GET /pages/{id}`.
  *
  * Google Drive and Airtable stay metadata-only; see FILE_CONTENT_METADATA_ONLY.
  */
@@ -121,6 +126,8 @@ export interface FileContentCandidate {
   sizeBytes?: number;
   /** The folders above it, outermost first, as the files index names them: where a child page found inside it goes. */
   folders?: string[];
+  /** A database row: its title and properties are read with its text. */
+  kind?: "row";
 }
 
 /** A file's text as read, or why it couldn't be. */
@@ -140,7 +147,7 @@ export interface StoredFileContent {
   fetchedAt: string;
   /** For a child page: the document id of the page it was found in. Deleting or excluding that page drops this one. */
   parent?: string;
-  /** For a child page: its title, from the `child_page` block it was found by. */
+  /** For a child page: its title, from the `child_page` block it was found by. For a database row: its title property. */
   title?: string;
   /** For a child page: when its version was last checked. The least recently checked are checked first. */
   checkedAt?: string;
@@ -184,6 +191,17 @@ export interface FileContentChild {
   title: string;
   /** What says its content changed (its last edit time), when the block said. */
   version?: string;
+  /** A row of an inline database (a `child_database` block), rather than a child page. */
+  kind?: "row";
+  /** For a row: the title of the inline database it is in, a folder between its page and it. */
+  database?: string;
+}
+
+/** An inline database a page holds that couldn't be read (Notion answered 403 or 404): recorded, and passed over. */
+export interface FileContentSkipped {
+  /** The connector's reference, such as notion:database:…. */
+  ref: string;
+  status: number;
 }
 
 /** A file's text, read: what a fetcher gives back. */
@@ -194,6 +212,10 @@ export interface FetchedFileContent {
   bytes: number;
   /** Pages found inside it, each a document of its own, in the order found. */
   children?: FileContentChild[];
+  /** A database row's title, from its title property. */
+  title?: string;
+  /** Inline databases it holds that couldn't be read, each recorded and passed over. */
+  skipped?: FileContentSkipped[];
 }
 
 /** A child page's version and title now, or null when it is gone (deleted, in the trash, or no longer shared). */
@@ -203,8 +225,8 @@ export type FileContentCheck = { version: string; title: string } | null;
 export interface FileContentFetcher {
   readonly source: FileContentSource;
   fetch(candidate: FileContentCandidate, limits: Pick<FileContentLimits, "maxFileBytes" | "maxChars">): Promise<FetchedFileContent>;
-  /** A child page's version now, without reading its text: so an unchanged child isn't read again. */
-  check?(ref: string): Promise<FileContentCheck>;
+  /** A child page's (or, with kind "row", an inline database row's) version now, without reading its text: so an unchanged child isn't read again. */
+  check?(ref: string, kind?: "row"): Promise<FileContentCheck>;
 }
 
 /**
@@ -282,3 +304,7 @@ function headingText(line: string): string | undefined {
 /** A key for one failed read, so it is dead-lettered once per attempt. */
 export const fileContentFailureId = (organizationId: string, documentId: string, version: string, attempt: number) =>
   `file_content_${sha256Hex(`${organizationId}\u0000${documentId}\u0000${version}\u0000${attempt}`).slice(0, 32)}`;
+
+/** A key for one inline database a page's read couldn't see, so it is dead-lettered once per version of that page. */
+export const fileContentSkippedId = (organizationId: string, documentId: string, version: string, ref: string) =>
+  `file_content_skipped_${sha256Hex(`${organizationId}\u0000${documentId}\u0000${version}\u0000${ref}`).slice(0, 32)}`;

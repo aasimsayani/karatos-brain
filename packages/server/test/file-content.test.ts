@@ -139,7 +139,7 @@ describe("file search with Dropbox content, end to end", () => {
 
     const first = await files().sync();
     // Policies.md only: the CSV is under HR, which is excluded, and the logo is an image.
-    expect(first.content).toEqual({ files: 1, fetched: 1, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: policy.length, pages: 0, checked: 0, passedOver: 0 });
+    expect(first.content).toEqual({ files: 1, fetched: 1, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: policy.length, pages: 0, checked: 0, passedOver: 0, rows: 0, databasesSkipped: 0 });
     expect(downloads()).toBe(1);
     const [hit] = await files().search("resized at no charge");
     expect(hit).toMatchObject({ title: "Policies.md", content: "file_text", heading: "Policies.md > Contents > Returns", system: "dropbox" });

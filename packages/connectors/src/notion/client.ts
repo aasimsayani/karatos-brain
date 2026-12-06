@@ -1,12 +1,14 @@
 /**
  * A small client for Notion's API: the data sources (database tables) a
  * connection can see, each one's properties, and its pages. It sends only
- * five requests, to Notion's fixed address, with bodies it builds itself:
+ * seven requests, to Notion's fixed address, with bodies it builds itself:
  * a search for data sources, a data source's schema, a query of its pages,
  * and, for file search's content fetch only, a page's blocks (`GET
- * /blocks/{id}/children`) and one block (`GET /blocks/{id}`, to check a
- * child page's last edit time and title). Search and query are POSTs in
- * Notion's API, but both only read; the rest are GETs.
+ * /blocks/{id}/children`), one block (`GET /blocks/{id}`, to check a child
+ * page's last edit time and title), one page (`GET /pages/{id}`, a database
+ * row's properties) and one database (`GET /databases/{id}`, the data
+ * sources an inline database's rows are queried through). Search and query
+ * are POSTs in Notion's API, but both only read; the rest are GETs.
  *
  * Every query names the properties it wants with filter_properties, by id.
  * Notion returns every property when none are named, so a query naming none
@@ -94,6 +96,10 @@ export interface NotionClient {
   blockChildren(id: string, cursor?: string | null): Promise<NotionPage>;
   /** One block (a child page is a block), for file search's content fetch: its type, title and last edit time. */
   block(id: string): Promise<Record<string, unknown>>;
+  /** One page with every property, for file search's content fetch only: a database row's title and properties. */
+  page(id: string): Promise<Record<string, unknown>>;
+  /** One database, for file search's content fetch only: its title and the data sources its rows are queried through. */
+  database(id: string): Promise<Record<string, unknown>>;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -193,6 +199,12 @@ export function notionClient(options: NotionClientOptions): NotionClient {
     },
     async block(block) {
       return send("GET", `/blocks/${id(block, "block")}`, [], undefined, "a block");
+    },
+    async page(page) {
+      return send("GET", `/pages/${id(page, "page")}`, [], undefined, "a page");
+    },
+    async database(database) {
+      return send("GET", `/databases/${id(database, "database")}`, [], undefined, "a database");
     },
   };
 }

@@ -19,7 +19,8 @@ import { contentLines, FILE_CONTENT_EXTENSIONS, FILE_CONTENT_MAX_CHARS, isFileCo
  *   Records' free text is never read by the connector.
  *
  * Where the owner turns content on (FILE_CONTENT_FETCH), the text inside
- * Dropbox and OneDrive text files and PDFs, and Notion pages' blocks, is
+ * Dropbox and OneDrive text files and PDFs, and Notion pages' blocks (for a
+ * database row, its title and properties first), is
  * read by a separate, read-only fetch (see file-content.ts) and handed in
  * here as `contents`, keyed by document id. The child pages that fetch
  * finds inside Notion pages are handed in as `pages`, each a document of its
@@ -169,6 +170,8 @@ export interface FileText {
   text: string;
   truncated: boolean;
   format: FileContentFormat;
+  /** A database row's title, from its title property. */
+  title?: string;
 }
 
 interface FolderState {
@@ -392,6 +395,8 @@ export function fileDocuments(
         ...(file.sizeBytes !== undefined ? { sizeBytes: file.sizeBytes } : {}),
         // A page's folders go to the pages found inside it.
         ...(file.kind === "page" && folderNames.length ? { folders: [...folderNames] } : {}),
+        // A page the connector found is a row of a database: its title and properties are read with its text.
+        ...(file.kind === "page" ? { kind: "row" as const } : {}),
       });
     }
     const content = format ? contents?.get(id) : undefined;
@@ -400,7 +405,9 @@ export function fileDocuments(
       if (file.kind !== "page") counts.skipped++;
       continue;
     }
-    documents.push(fileDocument(file, folderNames, chain.refs, ranges, content));
+    // A database row read with its title property goes by that title.
+    const rowTitle = file.kind === "page" && content?.title ? flat(content.title) : "";
+    documents.push(fileDocument(rowTitle ? { ...file, name: rowTitle } : file, folderNames, chain.refs, ranges, content));
   }
   // Sheets ranges read with no Drive file seen for them: the spreadsheet isn't in the folders the connector reads, but its ranges are the owner's choice.
   for (const [k, ranges] of sheets) {

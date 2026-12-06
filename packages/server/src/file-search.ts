@@ -1,5 +1,6 @@
 import {
   fileContentFailureId,
+  fileContentSkippedId,
   FileContentTooLargeError,
   fileDocumentId,
   fileDocuments,
@@ -137,6 +138,10 @@ export interface FileContentSyncCounts {
   checked: number;
   /** Child pages passed over: past the depth limit, or a page already reached another way (a loop, or found twice). */
   passedOver: number;
+  /** Of the child pages kept, rows of inline databases. */
+  rows: number;
+  /** Inline databases Notion wouldn't show (403 or 404), each recorded as a dead letter and passed over. */
+  databasesSkipped: number;
 }
 
 /** What support status shows about file search: times and counts, never a file's name, id, text or folder. */
@@ -222,7 +227,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
     const on = new Set<string>(contentSources);
     const fetcherOf = new Map(fetchers.map((f) => [f.source, f]));
     const stored = new Map((await store.list(org)).map((c) => [c.documentId, c]));
-    const counts: FileContentSyncCounts = { files: 0, fetched: 0, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 0, pages: 0, checked: 0, passedOver: 0 };
+    const counts: FileContentSyncCounts = { files: 0, fetched: 0, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 0, pages: 0, checked: 0, passedOver: 0, rows: 0, databasesSkipped: 0 };
     const texts = new Map<string, FileText>();
     const wanted = new Set<string>();
     const busy = new Set<string>();
@@ -231,16 +236,17 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
     let reads = 0;
 
     const keepLast = (candidate: FileContentCandidate, before: StoredFileContent | undefined) => {
-      if (before?.text) texts.set(candidate.documentId, { text: before.text, truncated: before.truncated, format: candidate.format });
+      if (before?.text) texts.set(candidate.documentId, { text: before.text, truncated: before.truncated, format: candidate.format, ...(candidate.kind === "row" && before.title !== undefined ? { title: before.title } : {}) });
     };
 
     /**
      * Reads one file's text unless it is unchanged since it was read, given up
      * on, or the sync's limits or a busy vendor say wait. `child` is what is
      * kept with a child page: the page it was found in, its title and when
-     * its version was checked.
+     * its version was checked. A database row read gives back its title,
+     * from its title property.
      */
-    const readOne = async (candidate: FileContentCandidate, fetcher: FileContentFetcher, child?: Required<Pick<StoredFileContent, "parent" | "title" | "checkedAt">>): Promise<void> => {
+    const readOne = async (candidate: FileContentCandidate, fetcher: FileContentFetcher, child?: Required<Pick<StoredFileContent, "parent" | "title" | "checkedAt">>): Promise<string | undefined> => {
       const id = candidate.documentId;
       const before = stored.get(id);
       const same = before?.version === candidate.version;
@@ -288,9 +294,24 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
           const refs = new Set(children.map((c) => c.ref));
           children = [...children, ...before.children.filter((c) => !refs.has(c.ref))];
         }
-        await store.save(org, { ...base, status: "ok", text: got.text, truncated: got.truncated, attempts: 0, bytes: got.bytes, ...(children?.length ? { children } : {}) });
-        if (got.text) texts.set(id, { text: got.text, truncated: got.truncated, format: candidate.format });
+        const title = got.title ? { title: got.title } : {};
+        await store.save(org, { ...base, ...title, status: "ok", text: got.text, truncated: got.truncated, attempts: 0, bytes: got.bytes, ...(children?.length ? { children } : {}) });
+        if (got.text) texts.set(id, { text: got.text, truncated: got.truncated, format: candidate.format, ...title });
         listed.set(id, children ?? []);
+        // An inline database Notion wouldn't show: recorded once for this version of the page, and passed over.
+        for (const skipped of got.skipped ?? []) {
+          counts.databasesSkipped++;
+          await options.memory.appendDeadLetter({
+            id: fileContentSkippedId(org, id, candidate.version, skipped.ref),
+            organizationId: org,
+            source: candidate.source,
+            reason: "file content database not readable",
+            issues: [{ path: "content", message: `Notion answered HTTP ${skipped.status} for an inline database: share it with the connection to read its rows` }],
+            raw: { documentId: id, fileId: candidate.ref, version: candidate.version, database: skipped.ref, status: skipped.status },
+            receivedAt: at,
+          });
+        }
+        return got.title || undefined;
       } catch (error) {
         if (error instanceof FileContentTooLargeError) {
           await tooLarge();
@@ -336,7 +357,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
       root: string;
     }
     const placed = new Map<string, Placed>();
-    const place = (id: string, at: Omit<Placed, "title">, title: string) => placed.set(id, { ...at, title: pageFolderName(title || pageTitleFromText(texts.get(id)?.text ?? "")) });
+    const place = (id: string, at: Omit<Placed, "title">, title: string) => placed.set(id, { ...at, title: pageFolderName(title || texts.get(id)?.title || pageTitleFromText(texts.get(id)?.text ?? "")) });
 
     // The files the events name.
     for (const candidate of corpus.candidates) {
@@ -373,7 +394,8 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
             counts.passedOver++;
             continue;
           }
-          const folders = [...parent.folders, parent.title];
+          // A row of an inline database is filed under its page, then the database.
+          const folders = [...parent.folders, parent.title, ...(child.kind === "row" && child.database ? [pageFolderName(child.database)] : [])];
           // Exclusions apply before anything is read.
           if (isExcluded(exclusions, parent.source, folders, [])) continue;
           const before = stored.get(documentId);
@@ -381,7 +403,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
           let version = fresh ? child.version : undefined;
           let title = child.title;
           const at = now().toISOString();
-          const candidate = (v: string): FileContentCandidate => ({ documentId, source: parent.source, ref: child.ref, format: parent.format, version: v, folders });
+          const candidate = (v: string): FileContentCandidate => ({ documentId, source: parent.source, ref: child.ref, format: parent.format, version: v, folders, ...(child.kind === "row" ? { kind: "row" as const } : {}) });
           // Never read: what its parent's block last said is enough to read it by (a later check corrects it).
           if (version === undefined && !before && child.version) version = child.version;
           if (version === undefined) {
@@ -389,7 +411,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
             if (!busy.has(parent.source) && (before ? due.has(documentId) : true) && fetcher.check) {
               counts.checked++;
               try {
-                checked = await fetcher.check(child.ref);
+                checked = await fetcher.check(child.ref, ...(child.kind === "row" ? (["row"] as const) : []));
               } catch (error) {
                 // Not now: it keeps its text until a later sync checks it.
                 if (isFileContentBusy(error)) busy.add(parent.source);
@@ -406,11 +428,16 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
               title = before?.title ?? title;
             }
           }
-          if (version !== undefined) await readOne(candidate(version), fetcher, { parent: parentId, title, checkedAt: at });
+          if (version !== undefined) {
+            // A row read again gives back its title property as it is now.
+            const read = await readOne(candidate(version), fetcher, { parent: parentId, title, checkedAt: at });
+            if (read) title = read;
+          }
           const kept = version ?? before?.version ?? "";
           wanted.add(documentId);
           counts.files++;
           counts.pages++;
+          if (child.kind === "row") counts.rows++;
           place(documentId, { source: parent.source, format: parent.format, folders, root: parent.root }, title);
           pages.push({
             documentId,

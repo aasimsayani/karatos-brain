@@ -19,13 +19,20 @@ interface ContentRow {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The child pages kept with a page, as written; anything not in that shape is left out. */
+/** The child pages and inline database rows kept with a page, as written; anything not in that shape is left out. */
 function children(value: unknown): FileContentChild[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value
     .filter(isObject)
     .filter((c) => typeof c.ref === "string" && typeof c.title === "string")
-    .map((c) => ({ ref: c.ref as string, title: c.title as string, ...(typeof c.version === "string" ? { version: c.version } : {}) }));
+    .map((c) => ({
+      ref: c.ref as string,
+      title: c.title as string,
+      ...(typeof c.version === "string" ? { version: c.version } : {}),
+      // A row of an inline database, and that database's title.
+      ...(c.kind === "row" ? { kind: "row" as const } : {}),
+      ...(c.kind === "row" && typeof c.database === "string" ? { database: c.database } : {}),
+    }));
 }
 
 /**
