@@ -358,7 +358,7 @@ Sign up with the pilot form on the [KaratOS website](https://karatos.app/), or o
 ```bash
 scripts/install.sh --name "Example Jewelers" --org example-jewelers
 scripts/install.sh upgrade   # back up, pull, rebuild, apply new migrations
-scripts/install.sh backup    # dump Postgres to deploy/self-hosted/backups/
+scripts/install.sh backup    # dump Postgres to deploy/self-hosted/backups/ and record it for readiness
 ```
 
 Running it again never changes a secret. See [self-hosted install](docs/deployment/self-hosted.md) for connecting systems, HTTPS and restoring a backup.

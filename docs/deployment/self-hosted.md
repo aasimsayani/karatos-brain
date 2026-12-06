@@ -38,7 +38,7 @@ Everything the installer writes is in `deploy/self-hosted/`, which git ignores, 
 | `instance.env` | The instance's settings and secrets, `chmod 600`. Every other instance setting the manifest lists is in it, commented out at its default, and each integration's settings are named at the end with the doc for each |
 | `postgres.env` | The database's user, name and password, `chmod 600`. Only the Postgres container reads it |
 | `settings.env` | Not secret: the port, the bind address (`KARATOS_BIND`, default `127.0.0.1`) and the image |
-| `backups/` | Database dumps from `scripts/install.sh backup`, the folder `chmod 700` and each dump `chmod 600` |
+| `backups/` | Database dumps from `scripts/install.sh backup`, the folder `chmod 700` and each dump `chmod 600`. Each is recorded for readiness without its path |
 | `compose.yaml` | The stack itself. Committed; don't put values in it |
 
 The database lives in the Docker volume `karatos-brain_postgres-data`, so it outlasts the containers.
@@ -99,7 +99,17 @@ To run a published image instead of building, set it once: `KARATOS_IMAGE=ghcr.i
 scripts/install.sh backup
 ```
 
-Saves a `pg_dump` in Postgres's custom format to `deploy/self-hosted/backups/brain-<UTC time>.dump`. A dump holds the business's data, so keep it as private as `instance.env`, and copy it off the machine: a backup on the same disk doesn't survive the disk. To restore one into the running stack:
+Saves a `pg_dump` in Postgres's custom format to `deploy/self-hosted/backups/brain-<UTC time>.dump`, then reads it back with `pg_restore --list`; a dump that can't be read back is removed and the command fails. A dump holds the business's data, so keep it as private as `instance.env`, and copy it off the machine: a backup on the same disk doesn't survive the disk.
+
+Each backup that was read back is then recorded for the instance's [go-live readiness](instances.md#backups) report: when it finished, its size, its SHA-256 and that it is on this machine, never its path. The `backups` check fails until one is recorded and warns when the last is more than `BACKUP_MAX_AGE_HOURS` old (default 26), so run it on a schedule, for example daily from cron (with `crontab -e`, using the clone's own path):
+
+```cron
+15 3 * * * /path/to/karatos-brain/scripts/install.sh backup >>/path/to/karatos-brain/deploy/self-hosted/backups/backup.log 2>&1
+```
+
+A backup taken while the instance isn't running, or by an instance from before backups were recorded, is still saved, but says it wasn't recorded. If your copy job puts the dump somewhere off the machine, it can record that copy too: `npm run backup:record -- --where off_machine --verified --file <dump>` with `ORGANIZATION_ID` and `SUPABASE_DB_URL` set (see [backups](instances.md#backups)).
+
+To restore one into the running stack:
 
 ```bash
 cd deploy/self-hosted
@@ -122,7 +132,7 @@ From `deploy/self-hosted/`:
 
 ## How it is tested
 
-CI's `self-hosted-install` job runs [`scripts/install-test.sh`](../../scripts/install-test.sh) on every pull request: a fresh install that must answer `/healthz`, take the keys, store an event, apply every migration in order and turn pgvector on, with no secret in its output and both env files `chmod 600`; a second run that must leave both files byte for byte and keep the data; a run with `postgres.env` gone that must stop; an upgrade that must apply a new migration; and backups that `pg_restore` can read. You can run it yourself in a fresh clone with Docker, `curl` and `jq`; it removes everything it made.
+CI's `self-hosted-install` job runs [`scripts/install-test.sh`](../../scripts/install-test.sh) on every pull request: a fresh install that must answer `/healthz`, take the keys, store an event, apply every migration in order and turn pgvector on, with no secret in its output and both env files `chmod 600`; a second run that must leave both files byte for byte and keep the data; a run with `postgres.env` gone that must stop; an upgrade that must apply a new migration; and backups that `pg_restore` can read, each recorded with its size and checksum and no path, so the readiness `backups` check goes from failing to passing. You can run it yourself in a fresh clone with Docker, `curl` and `jq`; it removes everything it made.
 
 ## Limits
 

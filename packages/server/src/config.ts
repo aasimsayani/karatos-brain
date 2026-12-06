@@ -41,6 +41,7 @@ import {
   type StoreHours,
 } from "@karatos/retail";
 import { INSTANCE_DEPARTMENTS } from "./brain.js";
+import { READINESS_BACKUP_MAX_AGE_HOURS } from "./readiness.js";
 import type { SupportLimit } from "./support.js";
 
 const DEPARTMENT_IDS = INSTANCE_DEPARTMENTS.map((d) => d.id);
@@ -147,6 +148,19 @@ export const InstanceConfigSchema = z
    * references are kept. See docs/architecture/data-retention.md.
    */
   RAW_RETENTION_DAYS: z.coerce.number().int().min(MIN_RAW_RETENTION_DAYS).max(MAX_RAW_RETENTION_DAYS).default(DEFAULT_RAW_RETENTION_DAYS),
+  /**
+   * Hours since the last recorded database backup before the go-live readiness report warns that it is old.
+   * The default is a day's backup with two hours' slack. See docs/deployment/instances.md#backups.
+   */
+  BACKUP_MAX_AGE_HOURS: z.coerce.number().int().min(1).max(720).default(READINESS_BACKUP_MAX_AGE_HOURS),
+  /**
+   * "on" when the database host takes the backups itself (a managed Postgres plan that includes them), so the
+   * readiness report passes backups as provider-managed instead of looking for recorded ones.
+   */
+  BACKUP_PROVIDER_MANAGED: z
+    .enum(["on", "off"])
+    .default("off")
+    .transform((v) => v === "on"),
   /** The store's IANA time zone: the daily brief's days run midnight to midnight there. */
   STORE_TIME_ZONE: z.string().default(DEFAULT_BRIEF_TIME_ZONE).refine(isTimeZone, { message: "use an IANA time zone, e.g. America/New_York" }),
   /** The hour on the store's clock from which yesterday's daily brief is built. See docs/daily-brief.md. */

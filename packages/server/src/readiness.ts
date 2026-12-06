@@ -1,4 +1,4 @@
-import { INTEGRATIONS, planSecrets, type IntegrationStatus, type MemoryStore, type SavedVerifyRun, type SecretsManifest, type VerifyRunStore } from "@karatos/core";
+import { INTEGRATIONS, planSecrets, type BackupRunStore, type IntegrationStatus, type MemoryStore, type SavedBackupRun, type SavedVerifyRun, type SecretsManifest, type VerifyRunStore } from "@karatos/core";
 import { addDays, localDay } from "@karatos/retail";
 import type { SupportReasoningStatus } from "./reasoning.js";
 import { SELF_HOST_DB_HOST } from "./self-host.js";
@@ -86,6 +86,12 @@ export interface ReadinessOptions {
   selfHosted: boolean;
   /** Where sync verification keeps each run's outcome. Absent: verification is reported as not set up. */
   verifyRuns?: VerifyRunStore;
+  /** Where the operator's backup job records each finished backup. Absent: backups are reported as not kept here. */
+  backupRuns?: BackupRunStore;
+  /** BACKUP_MAX_AGE_HOURS: a last recorded backup older than this warns. Absent: READINESS_BACKUP_MAX_AGE_HOURS. */
+  backupMaxAgeHours?: number;
+  /** BACKUP_PROVIDER_MANAGED=on: the operator says the database host takes the backups, so none is recorded here. */
+  backupsProviderManaged?: boolean;
 }
 
 /** Everything one report is worked out from. */
@@ -118,6 +124,8 @@ export const READINESS_SYNC_STALE_HOURS = 24;
 export const READINESS_REASONING_FAILURES = 3;
 /** The most steps nextSteps lists. */
 export const READINESS_MAX_STEPS = 10;
+/** A last recorded backup older than this many hours warns, unless BACKUP_MAX_AGE_HOURS says otherwise: a day's backup, with two hours' slack. */
+export const READINESS_BACKUP_MAX_AGE_HOURS = 26;
 /** Store days the suggested verify-sync command covers, ending yesterday. */
 export const READINESS_VERIFY_DAYS = 14;
 
@@ -451,18 +459,42 @@ async function thresholdCheck(sources: ReadinessSources): Promise<ReadinessCheck
   return check("thresholds", "thresholds", null, "pass", `the store's history agrees with the current settings on all ${made.length} thresholds it can suggest`, null);
 }
 
-function backupsCheck(sources: ReadinessSources): ReadinessCheck {
-  if (sources.selfHosted) {
+/** "1.2 GB", "340 MB", "12 kB", "800 bytes". */
+function size(bytes: number): string {
+  for (const [unit, scale] of [["GB", 1e9], ["MB", 1e6], ["kB", 1e3]] as const) {
+    if (bytes >= scale) return `${Math.round((bytes / scale) * 10) / 10} ${unit}`;
+  }
+  return `${bytes} bytes`;
+}
+
+function backupsCheck(latest: SavedBackupRun | null, sources: ReadinessSources): ReadinessCheck {
+  if (sources.backupsProviderManaged) {
+    return check("backups", "backups", null, "pass", "provider-managed: BACKUP_PROVIDER_MANAGED=on says the database host takes the backups, so the instance doesn't record its own", null);
+  }
+  if (!sources.backupRuns) return check("backups", "backups", null, "not_applicable", "backup records aren't kept on this instance", null);
+  const record = sources.selfHosted
+    ? "run scripts/install.sh backup on a schedule (cron, say), which records each dump it reads back, and copy each dump off the machine"
+    : "have the backup job run npm run backup:record after each backup it reads back, or set BACKUP_PROVIDER_MANAGED=on if the database host takes the backups (check its plan does)";
+  if (!latest) return check("backups", "backups", null, "fail", "no backup has been recorded, so nothing shows the business's data could be restored", record);
+  const when = age(latest.completedAt, sources.now);
+  const maxHours = sources.backupMaxAgeHours ?? READINESS_BACKUP_MAX_AGE_HOURS;
+  const what = `the last recorded backup (${ago(latest.completedAt, sources.now)}, ${size(latest.sizeBytes)})`;
+  if (sources.now.getTime() - Date.parse(latest.completedAt) > maxHours * HOUR_MS) {
+    return check("backups", "backups", null, "warn", `${what} is more than ${maxHours} hours old (BACKUP_MAX_AGE_HOURS)`, `check the backup job is still running; ${record}`, when);
+  }
+  if (!latest.verified) {
     return check(
       "backups",
       "backups",
       null,
       "warn",
-      "the instance can't see backups taken on its host, and the self-hosted stack sets none up on its own",
-      "run scripts/install.sh backup on a schedule (cron, say) and copy each dump off the machine",
+      `${what} wasn't read back before it was recorded, so nothing shows it restores`,
+      "read each dump back (pg_restore --list) before recording it, and record it with --verified; scripts/install.sh backup does both",
+      when,
     );
   }
-  return check("backups", "backups", null, "not_applicable", "the database's backups are the Supabase project's, which the instance can't see", "check the project's backups in the Supabase dashboard");
+  const where = latest.location === "off_machine" ? "kept off the database's machine" : "kept on the database's machine only, so copy it off too";
+  return check("backups", "backups", null, "pass", `${what} was read back and is ${where}`, null, when);
 }
 
 function retentionCheck(sources: ReadinessSources): ReadinessCheck {
@@ -497,9 +529,10 @@ export function summarizeReadiness(checks: readonly ReadinessCheck[], generatedA
 export async function readReadiness(sources: ReadinessSources): Promise<ReadinessReport> {
   const { memory, organizationId, now } = sources;
   const enabled = [...new Set(sources.enabledIntegrations)];
-  const [deadLetters, verifyRun, imports, departments, thresholds] = await Promise.all([
+  const [deadLetters, verifyRun, backupRun, imports, departments, thresholds] = await Promise.all([
     sources.diagnostics.deadLetterCounts(organizationId),
     sources.verifyRuns ? sources.verifyRuns.latestVerifyRun(organizationId) : Promise.resolve(null),
+    sources.backupRuns && !sources.backupsProviderManaged ? sources.backupRuns.latestBackupRun(organizationId) : Promise.resolve(null),
     // A connector's source is its integration id, which its historical import checkpoint is kept under.
     Promise.all(enabled.map((id) => memory.getCheckpoint(organizationId, id, HISTORICAL_COMPLETE))),
     Promise.all(
@@ -529,7 +562,7 @@ export async function readReadiness(sources: ReadinessSources): Promise<Readines
   });
   checks.push(deadLetterCheck("dead_letters", null, enabled.length ? "other sources" : "any source", deadLetters.filter((d) => d.source === null || !enabled.includes(d.source))));
   checks.push(...departmentChecks(departments, sources));
-  checks.push(reasoningCheck(sources.reasoning, now), verifyCheck(verifyRun, sources), thresholds, backupsCheck(sources), retentionCheck(sources), monitoringCheck(sources));
+  checks.push(reasoningCheck(sources.reasoning, now), verifyCheck(verifyRun, sources), thresholds, backupsCheck(backupRun, sources), retentionCheck(sources), monitoringCheck(sources));
   return summarizeReadiness(checks, now.toISOString());
 }
 
@@ -574,7 +607,12 @@ export const SUPPORT_READINESS_PHRASES: Readonly<Record<string, Phrases>> = {
   reasoning: { pass: "scheduled reasoning is running", warn: "reasoning is off, behind or has failed lately", fail: "the rules haven't finished a run, or keep failing", not_applicable: "scheduled reasoning isn't reported" },
   verify: { pass: "the last sync verification matched", warn: "sync verification hasn't run or couldn't check everything", fail: "the last sync verification found a mismatch", not_applicable: "sync verification doesn't apply" },
   thresholds: { pass: "threshold suggestions agree with the settings", warn: "threshold suggestions differ from the settings", not_applicable: "no threshold suggestions yet" },
-  backups: { warn: "backups aren't set up by the stack itself", not_applicable: "backups are the database host's" },
+  backups: {
+    pass: "a recent backup that was read back is recorded, or the database host takes them",
+    warn: "the last recorded backup is old or wasn't read back",
+    fail: "no backup is recorded",
+    not_applicable: "backup records aren't kept on this instance",
+  },
   retention: { pass: "raw vendor data is cleared on schedule" },
   monitoring: { pass: "a support key is set", warn: "no support key is set" },
 };

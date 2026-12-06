@@ -11,7 +11,7 @@ export default defineConfig({
       provider: "v8",
       include: ["packages/*/src/**/*.ts"],
       // Process entry points: exercised by the Docker smoke test, not unit tests.
-      exclude: ["packages/server/src/main.ts", "packages/server/src/self-host-env.ts", "packages/demo/src/main.ts", "packages/*/src/index.ts"],
+      exclude: ["packages/server/src/main.ts", "packages/server/src/self-host-env.ts", "packages/server/src/backup-record.ts", "packages/demo/src/main.ts", "packages/*/src/index.ts"],
       thresholds: { lines: 90, functions: 90, branches: 85, statements: 90 },
     },
   },
