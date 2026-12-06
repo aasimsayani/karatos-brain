@@ -116,5 +116,13 @@ export function backupRecordFailure(error: unknown): string {
   if (error instanceof BackupRecordError) return error.message;
   const name = error instanceof Error ? error.name : "Error";
   const message = error instanceof Error ? error.message : String(error);
-  return `the backup couldn't be recorded (${name}): ${message.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[address]").slice(0, 200)}`;
+  return `the backup couldn't be recorded (${name}): ${withoutAddresses(message).slice(0, 200)}`;
+}
+
+/** The text with every whitespace-separated word holding "://" replaced by [address]. No regex: an error message is uncontrolled input. */
+function withoutAddresses(text: string): string {
+  return text
+    .split(/(\s+)/)
+    .map((part) => (part.includes("://") ? "[address]" : part))
+    .join("");
 }

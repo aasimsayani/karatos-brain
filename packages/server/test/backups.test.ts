@@ -125,6 +125,9 @@ describe("recording a backup", () => {
     const failure = backupRecordFailure(new TypeError(`couldn't reach ${address} now`));
     expect(failure).toBe("the backup couldn't be recorded (TypeError): couldn't reach [address] now");
     expect(failure).not.toContain("hunter2");
+    const quoted = backupRecordFailure(new Error(`refused ("${address}")\tthen\nretry`));
+    expect(quoted).toBe("the backup couldn't be recorded (Error): refused [address]\tthen\nretry");
+    expect(backupRecordFailure(new Error(`${"a".repeat(50_000)}!`))).toBe(`the backup couldn't be recorded (Error): ${"a".repeat(200)}`);
     expect(backupRecordFailure("plain")).toBe("the backup couldn't be recorded (Error): plain");
     expect(backupRecordFailure(new Error("x".repeat(300)))).toHaveLength("the backup couldn't be recorded (Error): ".length + 200);
     expect(BACKUP_RECORD_USAGE).toContain("never a path or URL");
