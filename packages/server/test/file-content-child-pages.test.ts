@@ -34,7 +34,6 @@ const CHILD = "cccccccc-0000-4000-8000-000000000002";
 const GRAND = "dddddddd-0000-4000-8000-000000000003";
 const SIBLING = "eeeeeeee-0000-4000-8000-000000000004";
 const GREAT = "ffffffff-0000-4000-8000-000000000005";
-const INLINE = "abababab-0000-4000-8000-000000000006";
 const E1 = "2026-11-01T10:00:00.000Z";
 const E2 = "2026-11-05T10:00:00.000Z";
 const MIGRATIONS_DIR = fileURLToPath(new URL("../../../supabase/migrations", import.meta.url));
@@ -55,7 +54,6 @@ function workspace(blocks: Record<string, Record<string, unknown>[]> = {}) {
         { id: "h1", type: "heading_1", heading_1: { rich_text: [{ plain_text: "Re-tipping prongs" }] } },
         para("p1", "Check each prong under the loupe."),
         childPage(CHILD, "Ring sizing"),
-        { id: INLINE, type: "child_database", child_database: { title: "Stock" }, has_children: true },
       ],
       [CHILD]: [para("p2", "Use the steel mandrel for sizing."), childPage(GRAND, "Half sizes")],
       [GRAND]: [para("p3", "Quarter sizes take a sizing bead.")],
@@ -112,8 +110,8 @@ describe("Notion child pages in file search", () => {
     const from = w.fetch.calls.length;
     const counts = await w.files().sync();
     expect(counts).toMatchObject({ files: 4, bySystem: { notion: 4 }, content: { files: 3, fetched: 3, pages: 2, checked: 0, passedOver: 0, deferred: 0 } });
-    // The page, its child and its grandchild, one listing each; the inline database is never asked for, and no child is checked on the sync that lists it.
-    expect(w.since(from).sort()).toEqual([`GET /blocks/${PAGE}/children`, `GET /blocks/${CHILD}/children`, `GET /blocks/${GRAND}/children`]);
+    // The database row's properties, then the page, its child and its grandchild, one listing each; no child is checked on the sync that lists it.
+    expect(w.since(from).sort()).toEqual([`GET /blocks/${PAGE}/children`, `GET /blocks/${CHILD}/children`, `GET /blocks/${GRAND}/children`, `GET /pages/${PAGE}`]);
     const [child] = await w.files().search("steel mandrel sizing");
     expect(child).toMatchObject({
       title: "Ring sizing",
@@ -132,7 +130,7 @@ describe("Notion child pages in file search", () => {
       [doc(CHILD), doc(PAGE), "Ring sizing", "ok"],
       [doc(GRAND), doc(CHILD), "Half sizes", "ok"],
     ]);
-    expect(rows[0]!.text).toBe("# Re-tipping prongs\nCheck each prong under the loupe.\nRing sizing\nStock");
+    expect(rows[0]!.text).toBe("# Re-tipping prongs\nCheck each prong under the loupe.\nRing sizing");
     expect(rows[1]!.text).not.toContain("Quarter");
     w.allReads();
   });
@@ -232,7 +230,7 @@ describe("Notion child pages in file search", () => {
     const from = w.fetch.calls.length;
     const counts = await w.files().sync();
     expect(counts.content).toMatchObject({ fetched: 1, checked: 0, pages: 0, dropped: 2 });
-    expect(w.since(from)).toEqual([`GET /blocks/${PAGE}/children`]);
+    expect(w.since(from)).toEqual([`GET /pages/${PAGE}`, `GET /blocks/${PAGE}/children`]);
     expect((await w.store.list(ORG)).map((r) => r.documentId)).toEqual([doc(PAGE)]);
     expect(counts.files).toBe(2);
   });

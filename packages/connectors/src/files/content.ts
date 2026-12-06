@@ -1,4 +1,13 @@
-import { FileContentTooLargeError, type FetchedFileContent, type FileContentCandidate, type FileContentChild, type FileContentFetcher, type FileContentFormat, type FileContentLimits } from "@karatos/core";
+import {
+  FileContentTooLargeError,
+  type FetchedFileContent,
+  type FileContentCandidate,
+  type FileContentChild,
+  type FileContentFetcher,
+  type FileContentFormat,
+  type FileContentLimits,
+  type FileContentSkipped,
+} from "@karatos/core";
 import { dropboxClient, DropboxApiError, type DropboxClient, type DropboxClientOptions } from "../dropbox/client.js";
 import { dropboxContentHash } from "../dropbox/connector.js";
 import { MicrosoftApiError, microsoftClient, MicrosoftTooLargeError, type MicrosoftClient, type MicrosoftClientOptions } from "../microsoft_onedrive/client.js";
@@ -24,6 +33,14 @@ import { pdfLines } from "./pdf.js";
  *   connection already has. The child pages a page holds (`child_page`
  *   blocks) are handed back to be read as documents of their own, never
  *   read into it; `GET /blocks/{child}` checks one's last edit time.
+ *   A database row (a page the connector found in a database, or a row of
+ *   an inline database) is read with `GET /pages/{row}` first: its title
+ *   property is its title, and its properties start its text as
+ *   "Name: value" lines. The rows of an inline database (a `child_database`
+ *   block) are listed with `GET /databases/{id}` (its data sources) and
+ *   `POST /data_sources/{id}/query` (a read, naming only the title
+ *   property), and handed back like child pages; `GET /pages/{row}` checks
+ *   one's last edit time.
  *
  * Text files are read as UTF-8, CSV files row by row, PDFs with the PDF
  * reader the statement imports use, and Word, Excel and PowerPoint files
@@ -37,6 +54,12 @@ export const NOTION_CONTENT_MAX_BLOCKS = 1000;
 export const NOTION_CONTENT_MAX_DEPTH = 3;
 /** Requests one Notion page may take, at most. */
 export const NOTION_CONTENT_MAX_REQUESTS = 50;
+/** Child pages and inline database rows handed back from one Notion page, at most. */
+export const NOTION_CONTENT_MAX_CHILDREN = 1000;
+/** The longest property value read, in characters. */
+export const NOTION_PROPERTY_MAX_CHARS = 500;
+/** Rows of an inline database are listed whatever their edit time: a query from this time on. */
+const NOTION_EPOCH = "1970-01-01T00:00:00.000Z";
 /** The most pages read from one PDF. */
 export const FILE_CONTENT_MAX_PDF_PAGES = 300;
 
@@ -160,6 +183,93 @@ export function microsoftOneDriveContentFetcher(options: MicrosoftClientOptions 
   };
 }
 
+const oneLine = (text: string) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > NOTION_PROPERTY_MAX_CHARS ? `${flat.slice(0, NOTION_PROPERTY_MAX_CHARS)}…` : flat;
+};
+const optionName = (value: unknown) => (isObject(value) && typeof value.name === "string" ? value.name : "");
+const finite = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? String(value) : "");
+const dateText = (value: unknown) => {
+  if (!isObject(value) || typeof value.start !== "string") return "";
+  return typeof value.end === "string" && value.end ? `${value.start} to ${value.end}` : value.start;
+};
+
+/** One property's value as text, or "" when it is empty or of a kind that isn't read. */
+function propertyText(property: Record<string, unknown>): string {
+  const type = typeof property.type === "string" ? property.type : "";
+  const v = property[type];
+  switch (type) {
+    case "title":
+    case "rich_text":
+      return plain(v);
+    case "number":
+      return finite(v);
+    case "select":
+    case "status":
+      return optionName(v);
+    case "multi_select":
+      return (Array.isArray(v) ? v : []).map(optionName).filter(Boolean).join(", ");
+    case "date":
+      return dateText(v);
+    case "checkbox":
+      return v === true ? "Yes" : v === false ? "No" : "";
+    case "url":
+    case "email":
+    case "phone_number":
+      return typeof v === "string" ? v : "";
+    case "people": {
+      const people = Array.isArray(v) ? v.filter(isObject) : [];
+      // Without the user information capability Notion leaves names out: then only how many.
+      const names = people.map((p) => (typeof p.name === "string" ? p.name.trim() : "")).filter(Boolean);
+      if (names.length) return names.join(", ");
+      return people.length ? `${people.length} ${people.length === 1 ? "person" : "people"}` : "";
+    }
+    case "relation": {
+      // A count: the related pages' titles aren't in the reply. Notion lists 25 at most, with has_more past that.
+      const count = Array.isArray(v) ? v.length : 0;
+      return property.has_more === true ? `${count}+` : count ? String(count) : "";
+    }
+    case "unique_id":
+      return isObject(v) && typeof v.number === "number" && Number.isInteger(v.number) ? `${typeof v.prefix === "string" && v.prefix ? `${v.prefix}-` : ""}${v.number}` : "";
+    case "formula":
+    case "rollup": {
+      // Only simple results: a string, a number, a true or false, or a date. A rollup's array isn't read.
+      if (!isObject(v)) return "";
+      const kind = typeof v.type === "string" ? v.type : "";
+      if (kind === "string") return typeof v.string === "string" ? v.string : "";
+      if (kind === "number") return finite(v.number);
+      if (kind === "boolean") return v.boolean === true ? "Yes" : v.boolean === false ? "No" : "";
+      if (kind === "date") return dateText(v.date);
+      return "";
+    }
+    default:
+      // Files, created and edited times and people, buttons, verification and places aren't read.
+      return "";
+  }
+}
+
+/**
+ * A database row's title and its properties as "Name: value" lines: the
+ * title property first, then the rest in the order Notion gives them.
+ * Empty values, and properties of a kind that isn't read, are left out.
+ */
+export function notionRowProperties(properties: unknown): { title: string; lines: string[] } {
+  const entries = (isObject(properties) ? Object.entries(properties) : []).filter((e): e is [string, Record<string, unknown>] => isObject(e[1]));
+  const ordered = [...entries.filter(([, p]) => p.type === "title"), ...entries.filter(([, p]) => p.type !== "title")];
+  let title = "";
+  const lines: string[] = [];
+  for (const [name, property] of ordered) {
+    const value = oneLine(propertyText(property));
+    if (property.type === "title" && !title) title = value;
+    const label = oneLine(name);
+    if (value && label) lines.push(`${label}: ${value}`);
+  }
+  return { title, lines };
+}
+
+/** A row's title from the title property a query kept, or "". */
+const rowTitle = (properties: unknown) => notionRowProperties(isObject(properties) ? Object.fromEntries(Object.entries(properties).filter(([, p]) => isObject(p) && p.type === "title")) : {}).title;
+
 /** A block's last edit time as a version, or undefined when it doesn't read as a time. */
 function editedVersion(block: Record<string, unknown>): string | undefined {
   const at = typeof block.last_edited_time === "string" ? Date.parse(block.last_edited_time) : NaN;
@@ -171,16 +281,32 @@ function editedVersion(block: Record<string, unknown>): string | undefined {
  * child pages and databases are read as lines too. Each child page (a
  * `child_page` block) is handed back, with its title and last edit time, to
  * be read as a document of its own; its blocks are never read into this
- * page. An inline database (`child_database`) isn't read through the page:
- * its pages come from the connector, when it reads that database.
+ * page. Each row of an inline database (`child_database`) is handed back the
+ * same way, with its title property, its last edit time and the database's
+ * title; an inline database Notion won't show (403 or 404) is handed back
+ * as skipped. A database row is read with its properties first.
  */
 export function notionContentFetcher(options: NotionClientOptions & { client?: NotionClient }): FileContentFetcher {
   const client = options.client ?? notionClient(options);
   return {
     source: "notion",
-    async check(ref) {
+    async check(ref, kind) {
       const page = tail("notion:page:", ref, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
       if (!page) throw new NotionApiError("the item isn't a Notion page", 0);
+      if (kind === "row") {
+        // A row is a page in a database: GET /pages/{id} answers its last edit time, trash and title property.
+        let row: Record<string, unknown>;
+        try {
+          row = await client.page(page);
+        } catch (error) {
+          if (error instanceof NotionApiError && error.status === 404) return null;
+          throw error;
+        }
+        if (row.object !== "page" || row.in_trash === true || row.archived === true) return null;
+        const version = editedVersion(row);
+        if (!version) throw new NotionApiError("Notion answered a page without a last edit time that reads", 200);
+        return { version, title: notionRowProperties(row.properties).title };
+      }
       let block: Record<string, unknown>;
       try {
         block = await client.block(page);
@@ -200,10 +326,77 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
       if (!page || candidate.format !== "notion_blocks") throw new NotionApiError("the item isn't a Notion page", 0);
       const lines: string[] = [];
       const children: FileContentChild[] = [];
+      const skipped: FileContentSkipped[] = [];
       let blocks = 0;
       let requests = 0;
       let length = 0;
       let truncated = false;
+      let title: string | undefined;
+      const handBack = (child: FileContentChild) => {
+        if (child.ref === `notion:page:${page}` || children.some((c) => c.ref === child.ref)) return;
+        if (children.length >= NOTION_CONTENT_MAX_CHILDREN) truncated = true;
+        else children.push(child);
+      };
+      const unseen = (error: unknown) => error instanceof NotionApiError && (error.status === 403 || error.status === 404);
+      /** The rows of an inline database, through each of its data sources, handed back like child pages. */
+      const rows = async (id: string, blockTitle: string): Promise<void> => {
+        if (requests >= NOTION_CONTENT_MAX_REQUESTS) {
+          truncated = true;
+          return;
+        }
+        requests++;
+        let database: Record<string, unknown>;
+        try {
+          database = await client.database(id);
+        } catch (error) {
+          // Not shared with the connection, or not allowed: recorded and passed over, never failing the page.
+          if (!unseen(error)) throw error;
+          skipped.push({ ref: `notion:database:${id}`, status: (error as NotionApiError).status });
+          return;
+        }
+        if (database.in_trash === true || database.archived === true) return;
+        const named = plain(database.title) || blockTitle;
+        const sources = (Array.isArray(database.data_sources) ? database.data_sources : []).map((s) => (isObject(s) ? notionId(s.id) : undefined)).filter((s): s is string => s !== undefined);
+        for (const source of sources) {
+          let cursor: string | null = null;
+          do {
+            if (requests >= NOTION_CONTENT_MAX_REQUESTS || children.length >= NOTION_CONTENT_MAX_CHILDREN) {
+              truncated = true;
+              return;
+            }
+            requests++;
+            let reply: Awaited<ReturnType<NotionClient["pages"]>>;
+            try {
+              // Only the title property is named: the rest of a row is read when the row is.
+              reply = await client.pages(source, ["title"], NOTION_EPOCH, cursor);
+            } catch (error) {
+              if (!unseen(error)) throw error;
+              skipped.push({ ref: `notion:data_source:${source}`, status: (error as NotionApiError).status });
+              break;
+            }
+            for (const row of reply.data) {
+              const ref = row.in_trash === true || row.archived === true ? undefined : notionId(row.id);
+              if (!ref) continue;
+              const version = editedVersion(row);
+              handBack({ ref: `notion:page:${ref}`, title: rowTitle(row.properties), ...(version ? { version } : {}), kind: "row", ...(named ? { database: named } : {}) });
+            }
+            // A query past Notion's 10,000 results is past the cap on rows too.
+            if (!reply.next && !reply.complete) truncated = true;
+            cursor = reply.next;
+          } while (cursor);
+        }
+      };
+      if (candidate.kind === "row") {
+        requests++;
+        const row = await client.page(page);
+        if (row.in_trash === true || row.archived === true) return { text: "", truncated: false, bytes: 0, title: "", children: [] };
+        const properties = notionRowProperties(row.properties);
+        title = properties.title;
+        for (const line of properties.lines) {
+          lines.push(line);
+          length += line.length + 1;
+        }
+      }
       const read = async (id: string, depth: number): Promise<void> => {
         let cursor: string | null = null;
         do {
@@ -227,10 +420,12 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
             const type = typeof block.type === "string" ? block.type : "";
             const child = typeof block.id === "string" ? block.id : "";
             const childPage = type === "child_page" && block.in_trash !== true && block.archived !== true ? notionId(child) : undefined;
-            if (childPage && childPage !== page && !children.some((c) => c.ref === `notion:page:${childPage}`)) {
+            if (childPage) {
               const version = editedVersion(block);
-              children.push({ ref: `notion:page:${childPage}`, title: notionBlockText(block), ...(version ? { version } : {}) });
+              handBack({ ref: `notion:page:${childPage}`, title: notionBlockText(block), ...(version ? { version } : {}) });
             }
+            const inline = type === "child_database" && block.in_trash !== true && block.archived !== true ? notionId(child) : undefined;
+            if (inline) await rows(inline, notionBlockText(block));
             if (block.has_children === true && type !== "child_page" && type !== "child_database" && child) {
               if (depth + 1 >= NOTION_CONTENT_MAX_DEPTH) truncated = true;
               else await read(child, depth + 1);
@@ -241,7 +436,14 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
       };
       await read(page, 0);
       const text = cut(lines.join("\n"), limits.maxChars);
-      return { text: text.text, truncated: truncated || text.truncated, bytes: new TextEncoder().encode(text.text).byteLength, children };
+      return {
+        text: text.text,
+        truncated: truncated || text.truncated,
+        bytes: new TextEncoder().encode(text.text).byteLength,
+        children,
+        ...(title !== undefined ? { title } : {}),
+        ...(skipped.length ? { skipped } : {}),
+      };
     },
   };
 }

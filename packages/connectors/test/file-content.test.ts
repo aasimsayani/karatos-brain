@@ -386,6 +386,8 @@ describe("Notion content", () => {
     ["POST", /^https:\/\/api\.notion\.com\/v1\/data_sources\/[0-9a-f-]+\/query\?filter_properties=/],
     ["GET", /^https:\/\/api\.notion\.com\/v1\/blocks\/[0-9a-f-]+\/children\?page_size=100(&start_cursor=cursor-\d+)?$/],
     ["GET", /^https:\/\/api\.notion\.com\/v1\/blocks\/[0-9a-f-]+$/],
+    ["GET", /^https:\/\/api\.notion\.com\/v1\/pages\/[0-9a-f-]+$/],
+    ["GET", /^https:\/\/api\.notion\.com\/v1\/databases\/[0-9a-f-]+$/],
   ];
 
   it("reads the blocks of the pages its sync found, nested ones too, as text, with GETs only", async () => {
@@ -393,19 +395,24 @@ describe("Notion content", () => {
     const connector = notionConnector({ token: TOKEN, fetch, sleep: noSleep, now: () => new Date("2026-11-10T00:00:00Z") });
     const events = await synced("notion", connector.historicalImport({ organizationId: ORG, cursor: null }));
     const { candidates } = fileDocuments(events);
-    expect(candidates).toEqual([{ documentId: `files/notion/notion:page:${PAGE}`, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: "time:2026-11-01T10:00:00.000Z", folders: ["Repair procedures"] }]);
+    expect(candidates).toEqual([{ documentId: `files/notion/notion:page:${PAGE}`, source: "notion", ref: `notion:page:${PAGE}`, format: "notion_blocks", version: "time:2026-11-01T10:00:00.000Z", folders: ["Repair procedures"], kind: "row" }]);
     const listed = fetch.calls.length;
     const got = await notionContentFetcher({ token: TOKEN, fetch, sleep: noSleep }).fetch(candidates[0]!, LIMITS);
     expect(got).toEqual({
-      text: "# Re-tipping prongs\nCheck each prong under the loupe.\nPlatinum\n- Use a platinum welder\n14k | Yes\nPolishing\nStock",
+      // A database row: its properties first, then its blocks.
+      text: "Status: Done\n# Re-tipping prongs\nCheck each prong under the loupe.\nPlatinum\n- Use a platinum welder\n14k | Yes\nPolishing\nStock",
       truncated: false,
-      bytes: 112,
+      bytes: 125,
       // A child page is handed back to be read as a page of its own, with its title and last edit time.
       children: [{ ref: `notion:page:${SUB}`, title: "Polishing", version: "time:2026-11-03T08:30:00.000Z" }],
+      // This row's database has no title property in the mock.
+      title: "",
+      // The inline database isn't shared with the connection in this mock: recorded and passed over.
+      skipped: [{ ref: `notion:database:${INLINE}`, status: 404 }],
     });
     expectReads(fetch.calls, NOTION_READS);
-    // The page and its toggle; a child page is never read as part of this one, and an inline database isn't read through the page.
-    expect(fetch.calls.slice(listed).map((c) => new URL(c.url).pathname)).toEqual([`/v1/blocks/${PAGE}/children`, `/v1/blocks/${TOGGLE}/children`]);
+    // The row, the page's blocks and its toggle's, and the inline database; a child page is never read as part of this one.
+    expect(fetch.calls.slice(listed).map((c) => new URL(c.url).pathname)).toEqual([`/v1/pages/${PAGE}`, `/v1/blocks/${PAGE}/children`, `/v1/blocks/${TOGGLE}/children`, `/v1/databases/${INLINE}`]);
   });
 
   it("hands back each child page once, wherever it sits, and none in the trash, itself, or without a Notion id", async () => {
