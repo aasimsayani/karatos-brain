@@ -11,6 +11,7 @@ COPY packages/server/package.json packages/server/
 COPY packages/testkit/package.json packages/testkit/
 COPY packages/connectors/package.json packages/connectors/
 COPY packages/demo/package.json packages/demo/
+# --ignore-scripts also skips ssh2's optional native crypto addon (SFTP export pickup): it runs on Node's own crypto.
 RUN npm ci --ignore-scripts
 COPY packages packages
 RUN npm run build -w @karatos/core -w @karatos/store-postgres \
