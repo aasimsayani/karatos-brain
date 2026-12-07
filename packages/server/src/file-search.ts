@@ -7,6 +7,7 @@ import {
   fileHit,
   FILE_CONTENT_EVENT_TYPES,
   FILE_CONTENT_LIMITS,
+  fileContentLookups,
   FILE_SEARCH_EVENT_TYPES,
   FILE_SEARCH_SOURCES,
   isFileContentBusy,
@@ -142,7 +143,18 @@ export interface FileContentSyncCounts {
   rows: number;
   /** Inline databases Notion wouldn't show (403 or 404), each recorded as a dead letter and passed over. */
   databasesSkipped: number;
+  /** Lookups the reads made (a related page's title, the rest of a long property), out of the sync's maxLookupsPerSync. */
+  lookups: number;
+  /** Reads the lookups ran out in, so something fell back (a relation to its count): each is read again next sync. */
+  partial: number;
 }
+
+/**
+ * Kept as the version of a read the sync's lookups ran out in, so the next
+ * sync doesn't find it unchanged and reads it again, lookups permitting.
+ */
+const PARTIAL = "#partial";
+const unpartial = (version: string) => (version.endsWith(PARTIAL) ? version.slice(0, -PARTIAL.length) : version);
 
 /** What support status shows about file search: times and counts, never a file's name, id, text or folder. */
 export interface FileSearchStatus {
@@ -227,7 +239,9 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
     const on = new Set<string>(contentSources);
     const fetcherOf = new Map(fetchers.map((f) => [f.source, f]));
     const stored = new Map((await store.list(org)).map((c) => [c.documentId, c]));
-    const counts: FileContentSyncCounts = { files: 0, fetched: 0, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 0, pages: 0, checked: 0, passedOver: 0, rows: 0, databasesSkipped: 0 };
+    const counts: FileContentSyncCounts = { files: 0, fetched: 0, unchanged: 0, tooLarge: 0, failed: 0, givenUp: 0, deferred: 0, dropped: 0, bytes: 0, pages: 0, checked: 0, passedOver: 0, rows: 0, databasesSkipped: 0, lookups: 0, partial: 0 };
+    // Shared by every read in this sync: the lookups left, and the titles they found.
+    const lookups = fileContentLookups(Math.max(0, limits.maxLookupsPerSync));
     const texts = new Map<string, FileText>();
     const wanted = new Set<string>();
     const busy = new Set<string>();
@@ -285,8 +299,9 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
       }
       reads++;
       try {
-        const got = await fetcher.fetch(candidate, limits);
+        const got = await fetcher.fetch(candidate, limits, lookups);
         counts.fetched++;
+        if (got.partial) counts.partial++;
         counts.bytes += got.bytes;
         let children = got.children;
         // A read cut short by a limit may not have reached every child page: those found before stay.
@@ -295,7 +310,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
           children = [...children, ...before.children.filter((c) => !refs.has(c.ref))];
         }
         const title = got.title ? { title: got.title } : {};
-        await store.save(org, { ...base, ...title, status: "ok", text: got.text, truncated: got.truncated, attempts: 0, bytes: got.bytes, ...(children?.length ? { children } : {}) });
+        await store.save(org, { ...base, ...(got.partial ? { version: `${candidate.version}${PARTIAL}` } : {}), ...title, status: "ok", text: got.text, truncated: got.truncated, attempts: 0, bytes: got.bytes, ...(children?.length ? { children } : {}) });
         if (got.text) texts.set(id, { text: got.text, truncated: got.truncated, format: candidate.format, ...title });
         listed.set(id, children ?? []);
         // An inline database Notion wouldn't show: recorded once for this version of the page, and passed over.
@@ -433,7 +448,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
             const read = await readOne(candidate(version), fetcher, { parent: parentId, title, checkedAt: at });
             if (read) title = read;
           }
-          const kept = version ?? before?.version ?? "";
+          const kept = unpartial(version ?? before?.version ?? "");
           wanted.add(documentId);
           counts.files++;
           counts.pages++;
@@ -478,6 +493,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
       .map((c) => c.documentId);
     if (drop.length) await store.remove(org, drop);
     counts.dropped = drop.length;
+    counts.lookups = Math.max(0, limits.maxLookupsPerSync) - lookups.left;
     return { texts, pages, counts };
   };
 

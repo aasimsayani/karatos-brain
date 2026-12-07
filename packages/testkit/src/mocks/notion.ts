@@ -5,7 +5,10 @@ import { checkDocMock, type DocMock, type DocMockModule, type DocMockResponse } 
  * reading one data source's schema, querying its pages, listing a block's
  * children (a page's blocks), retrieving one block (a child page is a
  * `child_page` block, with its title and last edit time), retrieving one
- * page (a database row, with every property) and retrieving one database
+ * page (a database row, with every property, a list of more than 25 items
+ * cut to 25 as Notion does), retrieving one page property item (the whole
+ * of a relation, people, title or text value, a page of items at a time)
+ * and retrieving one database
  * (its title and the data sources its rows are queried through), built from
  * the API reference. Data is synthetic. Like Notion, the mock returns every
  * property of a page when the query names none, and only the named ones
@@ -40,7 +43,12 @@ export interface NotionMockPage {
   last_edited_time: string;
   url: string;
   in_trash?: boolean;
-  /** Property values by property name: each `{ id, type, [type]: value }`. */
+  /**
+   * Property values by property name: each `{ id, type, [type]: value }`,
+   * whole. GET /pages and a query list a relation, people, title or text
+   * value's first 25 items (a relation with has_more true past that); GET
+   * /pages/{id}/properties/{property} lists them all.
+   */
   properties: Record<string, Record<string, unknown>>;
 }
 
@@ -56,7 +64,7 @@ export interface NotionMockData {
    * answers 404; one in `forbidden` answers 403.
    */
   databases?: Record<string, { title: string; dataSources: string[]; in_trash?: boolean }>;
-  /** Ids (databases or data sources) that answer 403, as when the connection lacks access. */
+  /** Ids (databases, data sources or pages) that answer 403, as when the connection lacks access. */
   forbidden?: string[];
   /**
    * Blocks by their parent's id (a page's or a block's), each `{ id, type,
@@ -80,6 +88,22 @@ export interface NotionMockData {
 const error = (status: number, code: string, message: string): DocMockResponse => ({ status, body: { object: "error", status, code, message, request_id: "test-request" } });
 const QUERY_KEYS = new Set(["filter", "sorts", "start_cursor", "page_size", "is_archived", "result_type"]);
 const SEARCH_KEYS = new Set(["query", "filter", "sort", "start_cursor", "page_size"]);
+/** The most items of one property a page object lists. */
+const LISTED = 25;
+/** Property types whose value is a list of items, paged through GET /pages/{id}/properties/{property}. */
+const LISTS = new Set(["relation", "people", "title", "rich_text"]);
+
+/** A page's properties as a page object shows them: a list cut to its first 25 items, a relation saying has_more past that. */
+function listed(properties: Record<string, Record<string, unknown>>): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(
+    Object.entries(properties).map(([name, p]) => {
+      const type = String(p.type);
+      const items = p[type];
+      if (!LISTS.has(type) || !Array.isArray(items) || items.length <= LISTED) return [name, p];
+      return [name, { ...p, [type]: items.slice(0, LISTED), ...(type === "relation" ? { has_more: true } : {}) }];
+    }),
+  );
+}
 
 export function notionDocMock(data: NotionMockData): DocMock {
   const denied = (request: { headers: Headers }): DocMockResponse | null => {
@@ -141,7 +165,7 @@ export function notionDocMock(data: NotionMockData): DocMock {
     parent: { type: "data_source_id", data_source_id: s.id, database_id: s.databaseId },
     url: p.url,
     public_url: null,
-    properties: p.properties,
+    properties: listed(p.properties),
   });
   /** A block as Notion shows it, with the fields every block has. */
   const shown = (b: Record<string, unknown>, parent: string) => ({
@@ -171,7 +195,9 @@ export function notionDocMock(data: NotionMockData): DocMock {
       "A child_page block's last_edited_time is the child page's last edit time, so it changes when the child's text does; GET /blocks/{id} answers the same block, with in_trash true once the page is in the trash",
       "An inline database in a page shared with the connection is shared too, so search with the data_source filter lists it",
       "A child_database block's id is the inline database's id; GET /databases/{id} answers its title and data_sources (each id and name), and its rows are queried through each data source",
-      "A database row is a page: GET /pages/{id} answers it with every property, in_trash and last_edited_time; a relation or people property lists 25 items at most, with has_more past that",
+      "A database row is a page: GET /pages/{id} answers it with every property, in_trash and last_edited_time; a relation, people, title or rich_text property lists 25 items at most, a relation with has_more past that",
+      "GET /pages/{id}/properties/{property_id} takes the property id as the page lists it (URL-encoded), page_size up to 100 and start_cursor, and answers a list of property_item objects, each { object, id, type, [type]: one item }, with next_cursor and has_more, and property_item naming the property",
+      "A relation's property items each hold { id } of one related page; people's, one user; title and rich_text's, one rich text item with plain_text",
       "The title property's id is title, so filter_properties=title keeps only a row's title",
       "A query leaves out pages in the trash",
       "A database or data source the connection can see but may not read answers 403 restricted_resource",
@@ -264,11 +290,42 @@ export function notionDocMock(data: NotionMockData): DocMock {
           const no = denied(request);
           if (no) return no;
           if ([...request.url.searchParams.keys()].length) return error(400, "validation_error", "query failed validation.");
+          if (data.forbidden?.includes(params.page_id ?? "")) return error(403, "restricted_resource", "Insufficient permissions for this endpoint.");
           for (const s of data.dataSources) {
             const p = (data.pages[s.id] ?? []).find((row) => row.id === params.page_id);
             if (p) return { status: 200, body: pageShown(p, s) };
           }
           return error(404, "object_not_found", `Could not find page with ID: ${params.page_id}. Make sure the relevant pages and databases are shared with your integration.`);
+        },
+      },
+      {
+        method: "GET",
+        path: "/pages/{page_id}/properties/{property_id}",
+        documentedAt: `${DOCS}/retrieve-a-page-property`,
+        respond(request, params) {
+          const no = denied(request);
+          if (no) return no;
+          const query = request.url.searchParams;
+          if ([...query.keys()].some((k) => k !== "page_size" && k !== "start_cursor")) return error(400, "validation_error", "query failed validation.");
+          if (data.forbidden?.includes(params.page_id ?? "")) return error(403, "restricted_resource", "Insufficient permissions for this endpoint.");
+          const p = Object.values(data.pages)
+            .flat()
+            .find((row) => row.id === params.page_id);
+          if (!p) return error(404, "object_not_found", `Could not find page with ID: ${params.page_id}. Make sure the relevant pages and databases are shared with your integration.`);
+          const property = Object.values(p.properties).find((v) => decodeURIComponent(String(v.id)) === params.property_id);
+          if (!property) return error(404, "object_not_found", `Could not find property with ID: ${params.property_id}.`);
+          const type = String(property.type);
+          const value = property[type];
+          // A property that isn't a list answers one property_item, not a list.
+          if (!LISTS.has(type) || !Array.isArray(value)) return { status: 200, body: { object: "property_item", id: property.id, type, [type]: value } };
+          const size = query.get("page_size");
+          const body: Record<string, unknown> = { ...(size !== null ? { page_size: Number(size) } : {}), ...(query.has("start_cursor") ? { start_cursor: query.get("start_cursor") } : {}) };
+          const items = value.map((item) => ({ object: "property_item", id: property.id, type, [type]: item }));
+          const reply = paged(items, body);
+          if (reply.status !== 200) return reply;
+          const page = { ...(reply.body as Record<string, unknown>) };
+          delete page.page_or_data_source;
+          return { ...reply, body: { ...page, type: "property_item", property_item: { id: property.id, next_url: page.has_more ? `${API}/pages/${p.id}/properties/${String(property.id)}?start_cursor=${String(page.next_cursor)}` : null, type, [type]: {} } } };
         },
       },
       {
@@ -325,7 +382,7 @@ export function notionDocMock(data: NotionMockData): DocMock {
 
 export default {
   integration: "notion",
-  covers: "Notion's search, retrieve data source, query data source, block children, retrieve block, retrieve page and retrieve database endpoints (API version 2026-03-11)",
-  watchPages: [`${DOCS}/intro`, `${DOCS}/post-search`, `${DOCS}/retrieve-a-data-source`, `${DOCS}/query-a-data-source`, DOCS, `${DOCS}/retrieve-a-block`],
+  covers: "Notion's search, retrieve data source, query data source, block children, retrieve block, retrieve page, retrieve page property item and retrieve database endpoints (API version 2026-03-11)",
+  watchPages: [`${DOCS}/intro`, `${DOCS}/post-search`, `${DOCS}/retrieve-a-data-source`, `${DOCS}/query-a-data-source`, DOCS, `${DOCS}/retrieve-a-page-property`, `${DOCS}/retrieve-a-block`],
   docMocks: () => [notionDocMock({ dataSources: [], pages: {} })],
 } satisfies DocMockModule;

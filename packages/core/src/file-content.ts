@@ -25,7 +25,11 @@ import { sha256Hex } from "./vendor-docs.js";
  *   of an inline database, a `child_database` block, listed with
  *   `POST /data_sources/{id}/query`) is titled by its title property, and
  *   its text starts with its properties as "Name: value" lines, read with
- *   `GET /pages/{id}`.
+ *   `GET /pages/{id}`. A relation is written as the related pages' titles,
+ *   each read with `GET /pages/{id}`, and a relation, people, title or text
+ *   value past the 25 items a page lists is read in full with
+ *   `GET /pages/{id}/properties/{property}`: lookups, under a budget the
+ *   sync's reads share (FILE_CONTENT_SYNC_MAX_LOOKUPS).
  *
  * Google Drive and Airtable stay metadata-only; see FILE_CONTENT_METADATA_ONLY.
  */
@@ -65,6 +69,13 @@ export const FILE_CONTENT_MAX_ATTEMPTS = 3;
 export const FILE_CONTENT_MAX_PAGE_DEPTH = 3;
 /** The most child pages whose version is checked in one sync; the rest keep their text until a later sync. */
 export const FILE_CONTENT_SYNC_MAX_CHECKS = 200;
+/**
+ * The most lookups the reads of one sync make between them: requests past a
+ * file's own text, such as a related Notion page's title or the rest of a
+ * long property. Past it a read falls back (a relation to its count) and is
+ * read again next sync.
+ */
+export const FILE_CONTENT_SYNC_MAX_LOOKUPS = 500;
 
 /** The limits a sync reads content under. Tests lower them. */
 export interface FileContentLimits {
@@ -77,6 +88,8 @@ export interface FileContentLimits {
   maxPageDepth: number;
   /** Child pages whose version is checked in one sync. */
   maxChecksPerSync: number;
+  /** Lookups the reads of one sync make between them. */
+  maxLookupsPerSync: number;
 }
 
 export const FILE_CONTENT_LIMITS: FileContentLimits = {
@@ -87,6 +100,7 @@ export const FILE_CONTENT_LIMITS: FileContentLimits = {
   maxAttempts: FILE_CONTENT_MAX_ATTEMPTS,
   maxPageDepth: FILE_CONTENT_MAX_PAGE_DEPTH,
   maxChecksPerSync: FILE_CONTENT_SYNC_MAX_CHECKS,
+  maxLookupsPerSync: FILE_CONTENT_SYNC_MAX_LOOKUPS,
 };
 
 export const isFileContentSource = (value: unknown): value is FileContentSource => typeof value === "string" && (FILE_CONTENT_SOURCES as readonly string[]).includes(value);
@@ -216,7 +230,24 @@ export interface FetchedFileContent {
   title?: string;
   /** Inline databases it holds that couldn't be read, each recorded and passed over. */
   skipped?: FileContentSkipped[];
+  /** The sync's lookups ran out while it was read, so something fell back (a relation to its count): it is read again next sync. */
+  partial?: boolean;
 }
+
+/**
+ * What the reads of one sync share: the lookups left (requests past a
+ * file's own text, such as a related page's title), and the titles they
+ * found, so a page related to many rows is asked for once a sync.
+ */
+export interface FileContentLookups {
+  /** Lookups left in this sync; each request takes one. */
+  left: number;
+  /** Titles found in this sync by the connector's reference (notion:page:…); null for one that can't be read (not shared, or in the trash). */
+  readonly titles: Map<string, string | null>;
+}
+
+/** A sync's shared lookups, `left` of them, with nothing found yet. */
+export const fileContentLookups = (left: number): FileContentLookups => ({ left, titles: new Map() });
 
 /** A child page's version and title now, or null when it is gone (deleted, in the trash, or no longer shared). */
 export type FileContentCheck = { version: string; title: string } | null;
@@ -224,7 +255,8 @@ export type FileContentCheck = { version: string; title: string } | null;
 /** Reads one connector's files' text. Only ever reads. */
 export interface FileContentFetcher {
   readonly source: FileContentSource;
-  fetch(candidate: FileContentCandidate, limits: Pick<FileContentLimits, "maxFileBytes" | "maxChars">): Promise<FetchedFileContent>;
+  /** `lookups` is shared by every read in one sync; without it, a read has a sync's worth to itself. */
+  fetch(candidate: FileContentCandidate, limits: Pick<FileContentLimits, "maxFileBytes" | "maxChars">, lookups?: FileContentLookups): Promise<FetchedFileContent>;
   /** A child page's (or, with kind "row", an inline database row's) version now, without reading its text: so an unchanged child isn't read again. */
   check?(ref: string, kind?: "row"): Promise<FileContentCheck>;
 }

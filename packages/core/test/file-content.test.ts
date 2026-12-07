@@ -322,7 +322,7 @@ describe("child pages in fileDocuments", () => {
 
 describe("helpers", () => {
   it("reads content under the documented limits", () => {
-    expect(FILE_CONTENT_LIMITS).toEqual({ maxFileBytes: 10 * 1024 * 1024, maxChars: 50_000, maxFilesPerSync: 200, maxBytesPerSync: 100 * 1024 * 1024, maxAttempts: 3, maxPageDepth: 3, maxChecksPerSync: 200 });
+    expect(FILE_CONTENT_LIMITS).toEqual({ maxFileBytes: 10 * 1024 * 1024, maxChars: 50_000, maxFilesPerSync: 200, maxBytesPerSync: 100 * 1024 * 1024, maxAttempts: 3, maxPageDepth: 3, maxChecksPerSync: 200, maxLookupsPerSync: 500 });
   });
 
   it("knows a busy vendor by 429 and 503", () => {
