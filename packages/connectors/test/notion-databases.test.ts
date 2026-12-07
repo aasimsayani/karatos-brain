@@ -120,6 +120,7 @@ const NOTION_READS: [string, RegExp][] = [
   ["GET", /^https:\/\/api\.notion\.com\/v1\/blocks\/[0-9a-f-]+\/children\?page_size=100(&start_cursor=cursor-\d+)?$/],
   ["GET", /^https:\/\/api\.notion\.com\/v1\/blocks\/[0-9a-f-]+$/],
   ["GET", /^https:\/\/api\.notion\.com\/v1\/pages\/[0-9a-f-]+$/],
+  ["GET", /^https:\/\/api\.notion\.com\/v1\/pages\/[0-9a-f-]+\/properties\/[^/?]+\?page_size=100(&start_cursor=cursor-\d+)?$/],
   ["GET", /^https:\/\/api\.notion\.com\/v1\/databases\/[0-9a-f-]+$/],
 ];
 function expectReads(calls: readonly { method: string; url: string }[]) {
@@ -226,7 +227,9 @@ describe("Notion database rows in the content fetch", () => {
     expect(got.text.endsWith("Ticket: CO-42\nSketch approved on the second pass.")).toBe(true);
     expect(got).toMatchObject({ truncated: false, children: [] });
     expect(got.skipped).toBeUndefined();
-    expect(paths(fetch.calls.slice(from))).toEqual([`GET /pages/${ROW}`, `GET /blocks/${ROW}/children`]);
+    // Its relations' related page (not shared: 404, so counted, once a read) and the rest of the relation past 25.
+    expect(paths(fetch.calls.slice(from))).toEqual([`GET /pages/${ROW}`, `GET /pages/${RELATED}`, `GET /pages/${ROW}/properties/hi`, `GET /blocks/${ROW}/children`]);
+    expect(got.text).toContain("\nMemos: 2\nHistory: 25\n");
     expectReads(fetch.calls);
   });
 

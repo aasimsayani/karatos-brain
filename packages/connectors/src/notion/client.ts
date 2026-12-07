@@ -1,13 +1,16 @@
 /**
  * A small client for Notion's API: the data sources (database tables) a
  * connection can see, each one's properties, and its pages. It sends only
- * seven requests, to Notion's fixed address, with bodies it builds itself:
+ * eight requests, to Notion's fixed address, with bodies it builds itself:
  * a search for data sources, a data source's schema, a query of its pages,
  * and, for file search's content fetch only, a page's blocks (`GET
  * /blocks/{id}/children`), one block (`GET /blocks/{id}`, to check a child
  * page's last edit time and title), one page (`GET /pages/{id}`, a database
- * row's properties) and one database (`GET /databases/{id}`, the data
- * sources an inline database's rows are queried through). Search and query
+ * row's properties), one page property (`GET
+ * /pages/{id}/properties/{property}`, a relation, people, title or text
+ * value past the 25 items a page lists) and one database (`GET
+ * /databases/{id}`, the data sources an inline database's rows are queried
+ * through). Search and query
  * are POSTs in Notion's API, but both only read; the rest are GETs.
  *
  * Every query names the properties it wants with filter_properties, by id.
@@ -100,6 +103,12 @@ export interface NotionClient {
   page(id: string): Promise<Record<string, unknown>>;
   /** One database, for file search's content fetch only: its title and the data sources its rows are queried through. */
   database(id: string): Promise<Record<string, unknown>>;
+  /**
+   * One page of a page property's items, for file search's content fetch
+   * only: a relation's related pages, people, or a title or text's pieces,
+   * past the 25 GET /pages lists. `property` is its id as Notion writes it.
+   */
+  propertyItems(page: string, property: string, cursor?: string | null): Promise<NotionPage>;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -205,6 +214,14 @@ export function notionClient(options: NotionClientOptions): NotionClient {
     },
     async database(database) {
       return send("GET", `/databases/${id(database, "database")}`, [], undefined, "a database");
+    },
+    async propertyItems(page, property, cursor) {
+      const path = `/pages/${id(page, "page")}/properties/`;
+      const decoded = notionPropertyId(property);
+      if (decoded === undefined) throw new NotionApiError("a property id isn't in the expected shape", 0);
+      checkCursor(cursor, "a page property");
+      const query: [string, string][] = [["page_size", String(NOTION_PAGE_SIZE)], ...(cursor ? [["start_cursor", cursor] as [string, string]] : [])];
+      return list(await send("GET", `${path}${encodeURIComponent(decoded)}`, query, undefined, "a page property"), "a page property");
     },
   };
 }

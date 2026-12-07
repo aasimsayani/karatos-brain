@@ -1,4 +1,6 @@
 import {
+  FILE_CONTENT_SYNC_MAX_LOOKUPS,
+  fileContentLookups,
   FileContentTooLargeError,
   type FetchedFileContent,
   type FileContentCandidate,
@@ -6,12 +8,13 @@ import {
   type FileContentFetcher,
   type FileContentFormat,
   type FileContentLimits,
+  type FileContentLookups,
   type FileContentSkipped,
 } from "@karatos/core";
 import { dropboxClient, DropboxApiError, type DropboxClient, type DropboxClientOptions } from "../dropbox/client.js";
 import { dropboxContentHash } from "../dropbox/connector.js";
 import { MicrosoftApiError, microsoftClient, MicrosoftTooLargeError, type MicrosoftClient, type MicrosoftClientOptions } from "../microsoft_onedrive/client.js";
-import { notionClient, NotionApiError, notionId, type NotionClient, type NotionClientOptions } from "../notion/client.js";
+import { notionClient, NotionApiError, notionId, notionPropertyId, type NotionClient, type NotionClientOptions } from "../notion/client.js";
 import { CsvError, parseCsvRecords } from "./csv.js";
 import { officeText } from "./office.js";
 import { pdfLines } from "./pdf.js";
@@ -36,7 +39,12 @@ import { pdfLines } from "./pdf.js";
  *   A database row (a page the connector found in a database, or a row of
  *   an inline database) is read with `GET /pages/{row}` first: its title
  *   property is its title, and its properties start its text as
- *   "Name: value" lines. The rows of an inline database (a `child_database`
+ *   "Name: value" lines. A relation is written as the related pages'
+ *   titles, each read with `GET /pages/{related}`, and a relation, people,
+ *   title or text value longer than the 25 items `GET /pages` lists is read
+ *   in full with `GET /pages/{row}/properties/{property}`: lookups, under a
+ *   budget the sync's reads share and a cache of titles for the sync.
+ *   The rows of an inline database (a `child_database`
  *   block) are listed with `GET /databases/{id}` (its data sources) and
  *   `POST /data_sources/{id}/query` (a read, naming only the title
  *   property), and handed back like child pages; `GET /pages/{row}` checks
@@ -58,6 +66,12 @@ export const NOTION_CONTENT_MAX_REQUESTS = 50;
 export const NOTION_CONTENT_MAX_CHILDREN = 1000;
 /** The longest property value read, in characters. */
 export const NOTION_PROPERTY_MAX_CHARS = 500;
+/** Items of a relation, people, title or text property GET /pages lists, at most; the rest are read with GET /pages/{id}/properties/{property}. */
+export const NOTION_PAGE_PROPERTY_ITEMS = 25;
+/** Related pages one row looks at for their titles, at most; the rest are counted ("+N more"). */
+export const NOTION_ROW_MAX_RELATED_TITLES = 25;
+/** Pages of one property's items (100 a page) read past what GET /pages lists, at most. */
+export const NOTION_PROPERTY_MAX_PAGES = 10;
 /** Rows of an inline database are listed whatever their edit time: a query from this time on. */
 const NOTION_EPOCH = "1970-01-01T00:00:00.000Z";
 /** The most pages read from one PDF. */
@@ -222,10 +236,12 @@ function propertyText(property: Record<string, unknown>): string {
       // Without the user information capability Notion leaves names out: then only how many.
       const names = people.map((p) => (typeof p.name === "string" ? p.name.trim() : "")).filter(Boolean);
       if (names.length) return names.join(", ");
+      // Past the most pages read of a long list: at least this many.
+      if (property.has_more === true) return `${people.length}+ people`;
       return people.length ? `${people.length} ${people.length === 1 ? "person" : "people"}` : "";
     }
     case "relation": {
-      // A count: the related pages' titles aren't in the reply. Notion lists 25 at most, with has_more past that.
+      // A count: the related pages' titles aren't in the reply (a row read looks them up). Notion lists 25 at most, with has_more past that.
       const count = Array.isArray(v) ? v.length : 0;
       return property.has_more === true ? `${count}+` : count ? String(count) : "";
     }
@@ -248,23 +264,145 @@ function propertyText(property: Record<string, unknown>): string {
   }
 }
 
+/** A row's properties that read, the title property first, then the rest in the order Notion gives them. */
+function orderedProperties(properties: unknown): [string, Record<string, unknown>][] {
+  const entries = (isObject(properties) ? Object.entries(properties) : []).filter((e): e is [string, Record<string, unknown>] => isObject(e[1]));
+  return [...entries.filter(([, p]) => p.type === "title"), ...entries.filter(([, p]) => p.type !== "title")];
+}
+
 /**
  * A database row's title and its properties as "Name: value" lines: the
  * title property first, then the rest in the order Notion gives them.
  * Empty values, and properties of a kind that isn't read, are left out.
+ * `values` holds text already worked out for some properties, by name: a
+ * relation's related pages' titles.
  */
-export function notionRowProperties(properties: unknown): { title: string; lines: string[] } {
-  const entries = (isObject(properties) ? Object.entries(properties) : []).filter((e): e is [string, Record<string, unknown>] => isObject(e[1]));
-  const ordered = [...entries.filter(([, p]) => p.type === "title"), ...entries.filter(([, p]) => p.type !== "title")];
+export function notionRowProperties(properties: unknown, values?: ReadonlyMap<string, string>): { title: string; lines: string[] } {
   let title = "";
   const lines: string[] = [];
-  for (const [name, property] of ordered) {
-    const value = oneLine(propertyText(property));
+  for (const [name, property] of orderedProperties(properties)) {
+    const value = oneLine(values?.get(name) ?? propertyText(property));
     if (property.type === "title" && !title) title = value;
     const label = oneLine(name);
     if (value && label) lines.push(`${label}: ${value}`);
   }
   return { title, lines };
+}
+
+/**
+ * A relation as the related pages' titles: those looked up that read, then
+ * how many more ("+N more", "+N+ more" when Notion's list wasn't read to its
+ * end). With no title, only how many, as before: "3", or "25+".
+ */
+export function notionRelationText(titles: readonly string[], total: number, open: boolean): string {
+  if (!titles.length) return open ? `${total}+` : total ? String(total) : "";
+  const rest = total - titles.length;
+  if (rest > 0) return `${titles.join(", ")}, +${rest}${open ? "+" : ""} more`;
+  return open ? `${titles.join(", ")}, +more` : titles.join(", ");
+}
+
+const plainLength = (items: readonly unknown[]) => plain(items).length;
+const nameLength = (items: readonly unknown[]) => items.reduce<number>((n, p) => n + (isObject(p) && typeof p.name === "string" ? p.name.length + 2 : 0), 0);
+
+/**
+ * A database row's properties, read in full where GET /pages cut them
+ * short, and its relations as the related pages' titles: through
+ * `lookups`, which every read in the sync shares. Each request takes one
+ * lookup; with none left, what needed one falls back (the 25 items GET
+ * /pages listed, a relation's count) and `partial` says so. A related page
+ * Notion won't show (403 or 404), or in the trash, is counted, never named.
+ */
+async function notionRowLookups(client: NotionClient, page: string, properties: unknown, lookups: FileContentLookups): Promise<{ title: string; lines: string[]; partial: boolean }> {
+  let partial = false;
+  let looked = 0;
+  const values = new Map<string, string>();
+  const full: Record<string, unknown> = {};
+  const unseen = (error: unknown) => error instanceof NotionApiError && (error.status === 403 || error.status === 404);
+  const take = () => {
+    if (lookups.left <= 0) {
+      partial = true;
+      return false;
+    }
+    lookups.left--;
+    return true;
+  };
+  /** A property's items read with GET /pages/{id}/properties/{property}, from the start, until `enough`; undefined when Notion won't show them. Fewer than GET /pages listed (no lookup left) leaves what it listed. */
+  const items = async (property: Record<string, unknown>, type: string, enough: (items: readonly unknown[]) => boolean): Promise<{ items: unknown[]; open: boolean } | undefined> => {
+    const id = property.id;
+    if (typeof id !== "string" || notionPropertyId(id) === undefined) return undefined;
+    const out: unknown[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      if (pages >= NOTION_PROPERTY_MAX_PAGES || enough(out)) return { items: out, open: true };
+      if (!take()) return { items: out, open: true };
+      pages++;
+      let reply: Awaited<ReturnType<NotionClient["propertyItems"]>>;
+      try {
+        reply = await client.propertyItems(page, id, cursor);
+      } catch (error) {
+        // A property Notion won't show this way: what GET /pages listed stands.
+        if (!unseen(error)) throw error;
+        return undefined;
+      }
+      for (const item of reply.data) if (item.type === type && item[type] !== undefined) out.push(item[type]);
+      cursor = reply.next;
+    } while (cursor);
+    return { items: out, open: false };
+  };
+  /** A related page's title: from this sync's titles, or GET /pages/{id}. null when it can't be read; undefined when no lookup is left. */
+  const titleOf = async (id: string): Promise<string | null | undefined> => {
+    const key = `notion:page:${id}`;
+    const known = lookups.titles.get(key);
+    if (known !== undefined) return known;
+    if (!take()) return undefined;
+    let title: string | null;
+    try {
+      const related = await client.page(id);
+      title = related.object === "page" && related.in_trash !== true && related.archived !== true ? notionRowProperties(related.properties).title || "Untitled" : null;
+    } catch (error) {
+      if (!unseen(error)) throw error;
+      title = null;
+    }
+    lookups.titles.set(key, title);
+    return title;
+  };
+  for (const [name, property] of orderedProperties(properties)) {
+    const type = typeof property.type === "string" ? property.type : "";
+    const listed = Array.isArray(property[type]) ? (property[type] as unknown[]) : undefined;
+    full[name] = property;
+    if (!listed) continue;
+    if (type === "title" || type === "rich_text" || type === "people") {
+      // GET /pages lists 25 items at most, saying nothing of more but for a relation: 25 may be cut short.
+      if (listed.length < NOTION_PAGE_PROPERTY_ITEMS) continue;
+      const read = await items(property, type, (got) => (type === "people" ? nameLength(got) : plainLength(got)) > NOTION_PROPERTY_MAX_CHARS);
+      if (read && read.items.length >= listed.length) full[name] = { ...property, [type]: read.items, ...(type === "people" && read.open ? { has_more: true } : {}) };
+      continue;
+    }
+    if (type !== "relation") continue;
+    let related = listed;
+    let open = property.has_more === true;
+    if (open) {
+      const read = await items(property, "relation", () => false);
+      if (read && read.items.length >= listed.length) {
+        related = read.items;
+        open = read.open;
+      }
+    }
+    const titles: string[] = [];
+    for (const item of related) {
+      if (looked >= NOTION_ROW_MAX_RELATED_TITLES) break;
+      const id = isObject(item) ? notionId(item.id) : undefined;
+      if (!id) continue;
+      const title = await titleOf(id);
+      // No lookup left: counted, and titles this sync already knows are still written.
+      if (title === undefined) continue;
+      looked++;
+      if (title !== null) titles.push(title);
+    }
+    values.set(name, notionRelationText(titles, related.length, open));
+  }
+  return { ...notionRowProperties(full, values), partial };
 }
 
 /** A row's title from the title property a query kept, or "". */
@@ -321,7 +459,8 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
       const body = isObject(block.child_page) ? block.child_page : {};
       return { version, title: typeof body.title === "string" ? body.title.trim() : "" };
     },
-    async fetch(candidate, limits) {
+    async fetch(candidate, limits, shared) {
+      const lookups = shared ?? fileContentLookups(FILE_CONTENT_SYNC_MAX_LOOKUPS);
       const page = tail("notion:page:", candidate.ref, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
       if (!page || candidate.format !== "notion_blocks") throw new NotionApiError("the item isn't a Notion page", 0);
       const lines: string[] = [];
@@ -332,6 +471,7 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
       let length = 0;
       let truncated = false;
       let title: string | undefined;
+      let partial = false;
       const handBack = (child: FileContentChild) => {
         if (child.ref === `notion:page:${page}` || children.some((c) => c.ref === child.ref)) return;
         if (children.length >= NOTION_CONTENT_MAX_CHILDREN) truncated = true;
@@ -390,8 +530,11 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
         requests++;
         const row = await client.page(page);
         if (row.in_trash === true || row.archived === true) return { text: "", truncated: false, bytes: 0, title: "", children: [] };
-        const properties = notionRowProperties(row.properties);
+        const properties = await notionRowLookups(client, page, row.properties, lookups);
+        partial = properties.partial;
         title = properties.title;
+        // A row related to by another row read later in the sync needs no lookup.
+        lookups.titles.set(`notion:page:${page}`, title || "Untitled");
         for (const line of properties.lines) {
           lines.push(line);
           length += line.length + 1;
@@ -443,6 +586,7 @@ export function notionContentFetcher(options: NotionClientOptions & { client?: N
         children,
         ...(title !== undefined ? { title } : {}),
         ...(skipped.length ? { skipped } : {}),
+        ...(partial ? { partial } : {}),
       };
     },
   };
