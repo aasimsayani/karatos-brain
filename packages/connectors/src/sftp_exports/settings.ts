@@ -78,7 +78,9 @@ export function checkSftpDirectory(value: string): string {
   const dir = value.trim();
   const ok = dir.startsWith("/") && dir.length <= 1024 && !/[\x00-\x1f\x7f\\]/.test(dir) && !dir.split("/").some((part) => part === "." || part === "..");
   if (!ok) throw new SftpConfigError("SFTP_EXPORTS_DIR must be the folder's full path on the server, such as /exports, starting with / and without . or .. parts");
-  return dir.length > 1 ? dir.replace(/\/+$/, "") : dir;
+  let end = dir.length;
+  while (end > 1 && dir[end - 1] === "/") end--;
+  return dir.slice(0, end);
 }
 
 /**

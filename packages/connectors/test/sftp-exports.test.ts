@@ -152,6 +152,9 @@ describe("SFTP export settings", () => {
     expect(checkSftpDirectory(" /exports/ ")).toBe("/exports");
     expect(checkSftpDirectory("/")).toBe("/");
     expect(checkSftpDirectory("/a/b")).toBe("/a/b");
+    expect(checkSftpDirectory("/a///")).toBe("/a");
+    expect(checkSftpDirectory("///")).toBe("/");
+    expect(checkSftpDirectory(`/x${"/".repeat(1000)}`)).toBe("/x");
     for (const bad of ["exports", "/a/../b", "/a/./b", "/a\nb", "/a\\b", `/${"a".repeat(1024)}`, ""]) {
       expect(() => checkSftpDirectory(bad)).toThrow("SFTP_EXPORTS_DIR");
     }
