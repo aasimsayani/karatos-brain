@@ -46,6 +46,7 @@ export const DEMO_NOT_YET: Readonly<Record<string, string>> = {
   xero: sameJobAs("QuickBooks"),
   bill_com: sameJobAs("QuickBooks"),
   chase: sameJobAs("Plaid"),
+  sftp_exports: sameJobAs("the POS exports, read from a folder"),
   bank_statements: sameJobAs("Plaid"),
   klaviyo: NEXT,
   gmail: NEXT,

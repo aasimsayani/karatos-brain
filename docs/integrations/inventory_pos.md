@@ -2,6 +2,8 @@
 
 Reads CSV exports from any point-of-sale system out of a folder: item lists, stock counts, customer lists, sales lines, repair tickets and bench job stages. Nothing is sent to or read from the POS itself, so there is nothing to write back and no webhooks.
 
+When the POS sends its exports to an SFTP server instead of a folder, [scheduled exports over SFTP](#scheduled-exports-over-sftp) picks them up and reads them with this connector's reader and profile.
+
 | Setting | What it is |
 | --- | --- |
 | `POS_IMPORT_DIR` | The folder the exports are dropped into, outside any git repo |

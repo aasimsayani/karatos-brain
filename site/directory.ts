@@ -278,6 +278,7 @@ export const SYSTEM_DETAILS: Readonly<Record<string, SystemDetail>> = {
 
   // Store operations
   rfid_counts: { about: "Tray and case scans, checked against what should be there each night." },
+  sftp_exports: { about: "Nightly exports a POS sends to a secure file server, picked up and read without anyone moving files." },
   homebase: { about: "Staff schedules and time clock, set against sales." },
   deputy: { about: "Shifts, timesheets and leave with their hours and cost, by location and area." },
   asana: { about: "Tasks and projects that track repairs, custom orders and buying trips." },
@@ -408,4 +409,5 @@ export const CONNECTED_ON: Readonly<Record<string, string>> = {
   search_the_watch_market: "2026-11-11",
   verkada: "2026-11-11",
   gusto: "2026-10-30",
+  sftp_exports: "2026-12-07",
 };
