@@ -9,8 +9,9 @@ import { sha256Hex } from "./vendor-docs.js";
  *
  * Content is read only where the connector's existing access already
  * allows it, and only for text formats:
- * - Dropbox (`dropbox`): plain text, Markdown, CSV, PDF, Word (.docx), Excel
- *   (.xlsx) and PowerPoint (.pptx) files, with
+ * - Dropbox (`dropbox`): plain text, Markdown, CSV, PDF, RTF, HTML, Word,
+ *   Excel and PowerPoint files (with their macro-enabled and template
+ *   variants), with
  *   `POST /2/files/download` and the `files.content.read` scope the app is
  *   already approved with for file imports.
  * - OneDrive and SharePoint (`microsoft_onedrive`): the same formats, with
@@ -45,15 +46,41 @@ export const FILE_CONTENT_METADATA_ONLY = {
   airtable: "Airtable holds tables, not files: its tables are indexed by their schema, and the connector never asks for text fields.",
 } as const;
 
-/** How a file's bytes are turned into text. Notion pages come as blocks. */
-export type FileContentFormat = "text" | "markdown" | "csv" | "pdf" | "docx" | "xlsx" | "pptx" | "notion_blocks";
+/**
+ * How a file's bytes are turned into text. `docx`, `xlsx` and `pptx` are the
+ * Word, Excel and PowerPoint readers, which also read those formats'
+ * macro-enabled and template variants (never their macros). Notion pages
+ * come as blocks.
+ */
+export type FileContentFormat = "text" | "markdown" | "csv" | "pdf" | "rtf" | "html" | "docx" | "xlsx" | "pptx" | "notion_blocks";
 
 /**
  * The file extensions whose text is read, and how. Everything else is indexed
- * by its name only: macro-enabled Office files (.docm, .xlsm, .pptm), the old
- * binary Office formats (.doc, .xls, .ppt) and images among them.
+ * by its name only: the old binary Office formats (.doc, .xls, .ppt) and
+ * images among them. An RTF or HTML file whose bytes say it
+ * is something else is indexed by its name only too.
  */
-export const FILE_CONTENT_EXTENSIONS: Readonly<Record<string, FileContentFormat>> = { txt: "text", md: "markdown", csv: "csv", pdf: "pdf", docx: "docx", xlsx: "xlsx", pptx: "pptx" };
+export const FILE_CONTENT_EXTENSIONS: Readonly<Record<string, FileContentFormat>> = {
+  txt: "text",
+  md: "markdown",
+  csv: "csv",
+  pdf: "pdf",
+  rtf: "rtf",
+  html: "html",
+  htm: "html",
+  docx: "docx",
+  docm: "docx",
+  dotx: "docx",
+  dotm: "docx",
+  xlsx: "xlsx",
+  xlsm: "xlsx",
+  xltx: "xlsx",
+  xltm: "xlsx",
+  pptx: "pptx",
+  pptm: "pptx",
+  potx: "pptx",
+  potm: "pptx",
+};
 
 /** The largest file downloaded, in bytes. A larger one is indexed by its name only. */
 export const FILE_CONTENT_MAX_BYTES = 10 * 1024 * 1024;

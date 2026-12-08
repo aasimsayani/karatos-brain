@@ -16,8 +16,11 @@ import { dropboxContentHash } from "../dropbox/connector.js";
 import { MicrosoftApiError, microsoftClient, MicrosoftTooLargeError, type MicrosoftClient, type MicrosoftClientOptions } from "../microsoft_onedrive/client.js";
 import { notionClient, NotionApiError, notionId, notionPropertyId, type NotionClient, type NotionClientOptions } from "../notion/client.js";
 import { CsvError, parseCsvRecords } from "./csv.js";
+import { htmlText } from "./html.js";
 import { officeText } from "./office.js";
 import { pdfLines } from "./pdf.js";
+import { rtfText } from "./rtf.js";
+import { sniffFileBytes } from "./sniff.js";
 
 /**
  * Reading the text inside the business's files for file search, with the
@@ -51,10 +54,13 @@ import { pdfLines } from "./pdf.js";
  *   one's last edit time.
  *
  * Text files are read as UTF-8, CSV files row by row, PDFs with the PDF
- * reader the statement imports use, and Word, Excel and PowerPoint files
- * (.docx, .xlsx, .pptx) with the ZIP and XML readers in office.ts, which run
- * nothing from a file. Nothing else is read: macro-enabled and old binary
- * Office files, other spreadsheets, and images keep being indexed by name.
+ * reader the statement imports use, Word, Excel and PowerPoint files (and
+ * their macro-enabled and template variants) with the ZIP and XML readers in
+ * office.ts, RTF with the tokenizer in rtf.ts and HTML with the reader in
+ * html.ts, none of which runs or fetches anything from a file. An RTF or
+ * HTML file whose bytes say it is something else (sniff.ts) is indexed by
+ * its name only. Nothing else is read: old binary Office files, other
+ * spreadsheets, and images keep being indexed by name.
  */
 
 /** Notion blocks read from one page, at most, and how deep under it. */
@@ -88,12 +94,16 @@ function cut(text: string, maxChars: number): { text: string; truncated: boolean
 /**
  * A downloaded file's text: UTF-8 for plain text and Markdown, one line a
  * row (fields joined with " | ") for CSV, the PDF reader's lines, page by
- * page, for PDFs, and the Office reader's lines for Word, Excel and
- * PowerPoint files. A CSV that doesn't parse is read as plain text; an
- * Office file that can't be read safely throws.
+ * page, for PDFs, the Office reader's lines for Word, Excel and PowerPoint
+ * files, and the RTF and HTML readers' lines. A CSV that doesn't parse is
+ * read as plain text; an Office file that can't be read safely throws; an RTF
+ * or HTML file whose bytes are something else has no text, so it is indexed
+ * by its name only and not tried again until it changes.
  */
 export async function fileContentText(format: Exclude<FileContentFormat, "notion_blocks">, bytes: Uint8Array, maxChars: number): Promise<{ text: string; truncated: boolean }> {
   if (format === "docx" || format === "xlsx" || format === "pptx") return cut(officeText(format, bytes, maxChars), maxChars);
+  if (format === "rtf") return sniffFileBytes(bytes) === "rtf" ? cut(rtfText(bytes, maxChars), maxChars) : { text: "", truncated: false };
+  if (format === "html") return sniffFileBytes(bytes) === "text" ? cut(htmlText(bytes, maxChars), maxChars) : { text: "", truncated: false };
   if (format === "pdf") {
     const lines = await pdfLines(bytes, { maxBytes: bytes.byteLength, maxPages: FILE_CONTENT_MAX_PDF_PAGES });
     const out: string[] = [];
@@ -158,7 +168,7 @@ const tail = (prefix: string, ref: string, pattern: RegExp) => {
   return pattern.test(value) ? value : undefined;
 };
 
-/** Dropbox: downloads a text, PDF or Office file by its id and checks it against Dropbox's content hash. */
+/** Dropbox: downloads a text, PDF, RTF, HTML or Office file by its id and checks it against Dropbox's content hash. */
 export function dropboxContentFetcher(options: DropboxClientOptions & { client?: DropboxClient }): FileContentFetcher {
   const client = options.client ?? dropboxClient({ ...options, contents: true });
   return {
@@ -176,7 +186,7 @@ export function dropboxContentFetcher(options: DropboxClientOptions & { client?:
   };
 }
 
-/** OneDrive and SharePoint: downloads a text, PDF or Office file from the one library the app may read. */
+/** OneDrive and SharePoint: downloads a text, PDF, RTF, HTML or Office file from the one library the app may read. */
 export function microsoftOneDriveContentFetcher(options: MicrosoftClientOptions & { driveId: string; client?: MicrosoftClient }): FileContentFetcher {
   const client = options.client ?? microsoftClient(options);
   return {

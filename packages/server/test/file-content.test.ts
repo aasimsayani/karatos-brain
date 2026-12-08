@@ -18,7 +18,7 @@ import {
   type MemoryStore,
   type StoredEvent,
 } from "@karatos/core";
-import { dropboxDocMock, notionDocMock, docMockFetch, syntheticDocx, syntheticPptx, syntheticXlsx, syntheticZip } from "@karatos/connector-testkit";
+import { dropboxDocMock, notionDocMock, docMockFetch, syntheticDocx, syntheticHtml, syntheticPptx, syntheticRtf, syntheticXlsx, syntheticZip, SYNTHETIC_HIDDEN_TEXT, SYNTHETIC_MACRO_TEXT } from "@karatos/connector-testkit";
 import { dropboxConnector, dropboxContentFetcher, notionConnector, notionContentFetcher } from "@karatos/connectors";
 import { loadMigrations, migrate, PostgresDocChunkStore, PostgresFileContentStore, type SqlClient } from "@karatos/store-postgres";
 import { createFileSearch, instanceFileContentFetchers, loadInstanceConfig, readFileEvents, type FileSearch } from "../src/index.js";
@@ -195,7 +195,7 @@ describe("file search with Office files", () => {
   const APP = { appKey: "k".repeat(15), appSecret: "s".repeat(15), refreshToken: "r".repeat(64) };
   const secret = "Hidden appraisal note";
 
-  it("finds Word, Excel and PowerPoint files by their text, and dead-letters a hostile one without its text", async () => {
+  it("finds Word, Excel, PowerPoint, RTF and HTML files by their text, and dead-letters a hostile one without its text", async () => {
     const mock = dropboxDocMock({
       ...APP,
       accountId: "dbid:AAH4f99T0taONIb-OurWxbNQ6ywGRopQngc",
@@ -206,7 +206,10 @@ describe("file search with Office files", () => {
         { path: "/Shop/Stock.xlsx", content: syntheticXlsx([{ name: "Loose stones", rows: [["Stone", "Carat"], ["Tanzanite", 2.1]] }]), serverModified: "2026-11-01T09:00:00Z" },
         { path: "/Shop/Show.pptx", content: syntheticPptx([["Bridal event"], ["Moissanite pricing"]]), serverModified: "2026-11-01T09:00:00Z" },
         { path: "/Shop/Locked.docx", content: syntheticZip([{ name: "word/document.xml", data: `<w:p><w:t>${secret}</w:t></w:p>`, flags: 1 }]), serverModified: "2026-11-01T09:00:00Z" },
-        { path: "/Shop/Macros.docm", content: syntheticDocx(["Macro text"]), serverModified: "2026-11-01T09:00:00Z" },
+        { path: "/Shop/Macros.docm", content: syntheticDocx(["Pearl restringing letter"], [], { variant: "macro" }), serverModified: "2026-11-01T09:00:00Z" },
+        { path: "/Shop/Insurance.rtf", content: syntheticRtf(["Rider covers mysterious disappearance"]), serverModified: "2026-11-01T09:00:00Z" },
+        { path: "/Shop/Renamed.rtf", content: syntheticDocx([secret]), serverModified: "2026-11-01T09:00:00Z" },
+        { path: "/Shop/Warranty.html", content: syntheticHtml("<p>Lifetime prong retipping</p>"), serverModified: "2026-11-01T09:00:00Z" },
       ],
     });
     const memory = new InMemoryStore();
@@ -217,8 +220,13 @@ describe("file search with Office files", () => {
     const store = new InMemoryFileContentStore();
     const files = search(memory, { sources: ["dropbox"], fetchers: [dropboxContentFetcher({ ...APP, fetch: mock.fetch, sleep: noSleep })], store });
     const counts = await files.sync();
-    // Four Office files are read; the macro-enabled one is left to its name.
-    expect(counts.content).toMatchObject({ files: 4, fetched: 3, failed: 1 });
+    // The macro-enabled document is read, never its macros; the .rtf that is a Word file has no text, so it is a name.
+    expect(counts.content).toMatchObject({ files: 8, fetched: 7, failed: 1 });
+    expect((await files.search("pearl restringing"))[0]).toMatchObject({ title: "Macros.docm", content: "file_text" });
+    expect((await files.search("mysterious disappearance"))[0]).toMatchObject({ title: "Insurance.rtf", content: "file_text" });
+    expect((await files.search("prong retipping"))[0]).toMatchObject({ title: "Warranty.html", content: "file_text" });
+    expect(JSON.stringify(await store.list(ORG))).not.toContain(SYNTHETIC_MACRO_TEXT);
+    expect(JSON.stringify(await store.list(ORG))).not.toContain(SYNTHETIC_HIDDEN_TEXT);
     expect((await files.search("opals emeralds"))[0]).toMatchObject({ title: "Care guide.docx", content: "file_text" });
     expect((await files.search("tanzanite"))[0]).toMatchObject({ title: "Stock.xlsx", content: "file_text" });
     expect((await files.search("moissanite pricing"))[0]).toMatchObject({ title: "Show.pptx", content: "file_text" });

@@ -1,9 +1,10 @@
 import { inflateRawSync } from "node:zlib";
 
 /**
- * A small ZIP reader for the Office files file search reads (.docx, .xlsx,
- * .pptx are ZIP archives of XML). It reads only what it is asked for, never
- * writes anything, and turns down any archive it can't read safely:
+ * A small ZIP reader for the Office files file search reads (Word, Excel and
+ * PowerPoint files, in all their forms, are ZIP archives of XML). It reads
+ * only what it is asked for, never writes anything, and turns down any
+ * archive it can't read safely:
  *
  * - Only stored (method 0) and deflated (method 8) entries are read, with
  *   node:zlib's raw inflate, which stops at the size the archive declared.

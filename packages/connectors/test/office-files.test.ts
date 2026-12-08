@@ -1,7 +1,27 @@
 import { describe, expect, it } from "vitest";
 import { FILE_CONTENT_EXTENSIONS } from "@karatos/core";
-import { syntheticDocx, syntheticPptx, syntheticXlsx, syntheticZip, zipCrc32, type ZipEntrySpec } from "@karatos/connector-testkit";
-import { crc32, dateStyle, excelDate, fileContentText, formatNumber, numberFormat, officeText, OfficeFileError, openZip, resolvePartName, safeZipName, xmlDecode, xmlTokens, ZIP_LIMITS, ZipError, type ZipLimits } from "../src/index.js";
+import { OFFICE_CONTENT_TYPES, SYNTHETIC_MACRO_TEXT, syntheticDocx, syntheticPptx, syntheticXlsx, syntheticZip, zipCrc32, type OfficeVariant, type ZipEntrySpec } from "@karatos/connector-testkit";
+import {
+  crc32,
+  dateStyle,
+  excelDate,
+  fileContentText,
+  formatNumber,
+  isMacroPart,
+  numberFormat,
+  OFFICE_MAIN_TYPES,
+  officeMainPart,
+  officeText,
+  OfficeFileError,
+  openZip,
+  resolvePartName,
+  safeZipName,
+  xmlDecode,
+  xmlTokens,
+  ZIP_LIMITS,
+  ZipError,
+  type ZipLimits,
+} from "../src/index.js";
 
 /**
  * The ZIP and XML readers behind file search's Word, Excel and PowerPoint
@@ -948,9 +968,9 @@ describe("PowerPoint speaker notes", () => {
 });
 
 describe("fileContentText for Office files", () => {
-  it("reads .docx, .xlsx and .pptx, and leaves macro-enabled and old binary Office files to their names", () => {
-    expect(FILE_CONTENT_EXTENSIONS).toMatchObject({ docx: "docx", xlsx: "xlsx", pptx: "pptx" });
-    for (const ext of ["docm", "xlsm", "pptm", "doc", "xls", "ppt", "dotx", "xltx", "potx"]) expect(Object.hasOwn(FILE_CONTENT_EXTENSIONS, ext), ext).toBe(false);
+  it("reads the plain, macro-enabled and template Office files, and leaves the old binary ones to their names", () => {
+    expect(FILE_CONTENT_EXTENSIONS).toMatchObject({ docx: "docx", docm: "docx", dotx: "docx", dotm: "docx", xlsx: "xlsx", xlsm: "xlsx", xltx: "xlsx", xltm: "xlsx", pptx: "pptx", pptm: "pptx", potx: "pptx", potm: "pptx" });
+    for (const ext of ["doc", "xls", "ppt", "dot", "xlt", "pot", "xlsb", "ppsx", "bin"]) expect(Object.hasOwn(FILE_CONTENT_EXTENSIONS, ext), ext).toBe(false);
   });
 
   it("cuts the text at the character limit and marks it truncated", async () => {
@@ -958,5 +978,168 @@ describe("fileContentText for Office files", () => {
     expect(await fileContentText("xlsx", syntheticXlsx([{ name: "S", rows: [["a", 1]] }]), 100)).toEqual({ text: "S\na | 1", truncated: false });
     expect(await fileContentText("pptx", syntheticPptx([["Slide"]]), 100)).toEqual({ text: "Slide", truncated: false });
     await expect(fileContentText("docx", new TextEncoder().encode("not a zip at all, just text"), 100)).rejects.toBeInstanceOf(ZipError);
+  });
+});
+
+const TYPES = (overrides: [part: string, type: string][], defaults = "") =>
+  `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${defaults}${overrides.map(([p, t]) => `<Override PartName="/${p}" ContentType="${t}"/>`).join("")}</Types>`;
+const VARIANTS: OfficeVariant[] = ["plain", "macro", "template", "macroTemplate"];
+
+describe("macro-enabled and template Office files", () => {
+  it("knows each kind's four main content types, as Office writes them, whatever their case", () => {
+    for (const kind of ["docx", "xlsx", "pptx"] as const) {
+      expect(OFFICE_MAIN_TYPES[kind]).toHaveLength(4);
+      for (const variant of VARIANTS) expect(OFFICE_MAIN_TYPES[kind]).toContain(OFFICE_CONTENT_TYPES[kind][variant].toLowerCase());
+    }
+  });
+
+  it("reads every variant of every kind, and never the VBA project a macro-enabled one carries", () => {
+    for (const variant of VARIANTS) {
+      const doc = syntheticDocx(["Engraving order"], [], { variant, headers: [["Shop letterhead"]] });
+      expect(officeText("docx", doc, 1000), variant).toBe("Engraving order\n\nHeader:\nShop letterhead");
+      const book = syntheticXlsx([{ name: "Orders", rows: [["Ring", 3]] }], { variant });
+      expect(officeText("xlsx", book, 1000), variant).toBe("Orders\nRing | 3");
+      const deck = syntheticPptx([["Bridal"]], { variant, notes: [["Speak slowly"]] });
+      expect(officeText("pptx", deck, 1000), variant).toBe("Bridal\nNotes:\nSpeak slowly");
+      const macro = variant === "macro" || variant === "macroTemplate";
+      for (const bytes of [doc, book, deck]) {
+        expect(openZip(bytes).names.some((n) => n.endsWith("vbaProject.bin")), variant).toBe(macro);
+        expect(new TextDecoder().decode(bytes).includes(SYNTHETIC_MACRO_TEXT), variant).toBe(false);
+      }
+    }
+  });
+
+  it("never opens a macro part, even one a relationship or the workbook names: one that couldn't be inflated doesn't stop the read", () => {
+    // Each macro part fails its CRC-32 (or isn't a method the reader inflates), so opening any of them would throw.
+    const poisoned = (name: string): ZipEntrySpec => ({ name, data: `Sub AutoOpen() ${SYNTHETIC_MACRO_TEXT}`, crc: 1 });
+    const doc = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["word/document.xml", OFFICE_CONTENT_TYPES.docx.macro], ["word/vbaData.xml", "application/vnd.ms-word.vbaData+xml"], ["word/activeX/activeX1.xml", "application/vnd.ms-office.activeX+xml"]], '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/>') },
+      { name: "word/document.xml", data: W("<w:p><w:r><w:t>Signed estimate</w:t></w:r></w:p>") },
+      {
+        name: "word/_rels/document.xml.rels",
+        data: `<Relationships><Relationship Id="r1" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/><Relationship Id="r2" Type="x/header" Target="vbaData.xml"/><Relationship Id="r3" Type="x/footer" Target="vbaProjectSignature.bin"/></Relationships>`,
+      },
+      poisoned("word/vbaProject.bin"),
+      poisoned("word/vbaProjectSignature.bin"),
+      poisoned("word/vbaData.xml"),
+      { ...poisoned("word/activeX/activeX1.bin"), method: 99 },
+      poisoned("word/activeX/activeX1.xml"),
+    ]);
+    expect(officeText("docx", doc, 1000)).toBe("Signed estimate");
+    // An Excel 4 macro sheet, even one written among the worksheets and listed in the workbook, isn't read.
+    const book = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["xl/workbook.xml", OFFICE_CONTENT_TYPES.xlsx.macro], ["xl/worksheets/sheet2.xml", "application/vnd.ms-excel.macrosheet+xml"], ["xl/macrosheets/sheet1.xml", "application/vnd.ms-excel.macrosheet+xml"]]) },
+      { name: "xl/workbook.xml", data: `<workbook xmlns:r="r"><sheets><sheet name="Data" r:id="rId1"/><sheet name="Macro1" r:id="rId2"/><sheet name="Macro2" r:id="rId3"/></sheets></workbook>` },
+      { name: "xl/_rels/workbook.xml.rels", data: `<Relationships><Relationship Id="rId1" Type="x/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="x/macrosheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="x/macrosheet" Target="macrosheets/sheet1.xml"/></Relationships>` },
+      { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>Ruby</t></is></c></row></sheetData></worksheet>` },
+      poisoned("xl/worksheets/sheet2.xml"),
+      poisoned("xl/macrosheets/sheet1.xml"),
+    ]);
+    expect(officeText("xlsx", book, 1000)).toBe("Data\nRuby");
+    // With no sheet list, the worksheets are taken in their files' order: a macro sheet among them isn't one.
+    const unlisted = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["xl/workbook.xml", OFFICE_CONTENT_TYPES.xlsx.macro], ["xl/worksheets/sheet2.xml", "application/vnd.ms-excel.macrosheet+xml"]]) },
+      { name: "xl/workbook.xml", data: "<workbook/>" },
+      { name: "xl/worksheets/sheet1.xml", data: `<worksheet><sheetData><row><c t="inlineStr"><is><t>Opal</t></is></c></row></sheetData></worksheet>` },
+      poisoned("xl/worksheets/sheet2.xml"),
+    ]);
+    expect(officeText("xlsx", unlisted, 1000)).toBe("Opal");
+  });
+
+  it("tells which parts are macros by name or content type", () => {
+    for (const name of ["word/vbaProject.bin", "xl/VBAPROJECT.BIN", "ppt/anything.bin", "word/vbaData.xml", "customUI/vbaProjectSignature.bin"]) expect(isMacroPart(name), name).toBe(true);
+    for (const type of ["application/vnd.ms-office.vbaProject", "application/vnd.ms-excel.macrosheet+xml", "application/vnd.ms-excel.intlmacrosheet+xml", "application/vnd.ms-office.activeX+xml", "Application/VND.ms-office.VBAProjectSignature; x=1"]) {
+      expect(isMacroPart("xl/part.xml", type), type).toBe(true);
+    }
+    for (const [name, type] of [["word/document.xml", OFFICE_CONTENT_TYPES.docx.macro], ["xl/worksheets/sheet1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"], ["ppt/slides/slide1.xml", ""]] as const) expect(isMacroPart(name, type), name).toBe(false);
+  });
+
+  it("finds the main part by its content type, not by where it usually is", () => {
+    const doc = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["word/main.xml", `${OFFICE_CONTENT_TYPES.docx.macroTemplate.toUpperCase()}; charset=utf-8`]]) },
+      { name: "word/document.xml", data: W("<w:p><w:r><w:t>Decoy</w:t></w:r></w:p>") },
+      { name: "word/main.xml", data: W("<w:p><w:r><w:t>Real body</w:t></w:r></w:p>") },
+      { name: "word/_rels/main.xml.rels", data: `<Relationships><Relationship Id="r1" Type="x/footer" Target="foot.xml"/><Relationship Id="r2" Type="x/footer" Target="sub/foot.xml"/></Relationships>` },
+      { name: "word/foot.xml", data: W("<w:p><w:r><w:t>Page 1</w:t></w:r></w:p>") },
+      { name: "word/sub/foot.xml", data: W("<w:p><w:r><w:t>Below the folder</w:t></w:r></w:p>") },
+    ]);
+    expect(officeMainPart(openZip(doc), "docx")).toBe("word/main.xml");
+    expect(officeText("docx", doc, 1000)).toBe("Real body\n\nFooter:\nPage 1");
+    // A deck and a workbook in other folders, with their slides, sheets, shared strings and notes beside them.
+    const deck = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["deck/show.xml", OFFICE_CONTENT_TYPES.pptx.template]]) },
+      { name: "deck/show.xml", data: `<p:presentation xmlns:p="p" xmlns:r="r"><p:sldIdLst><p:sldId r:id="a"/><p:sldId r:id="b"/><p:sldId r:id="c"/></p:sldIdLst></p:presentation>` },
+      { name: "deck/_rels/show.xml.rels", data: `<Relationships><Relationship Id="a" Type="x/slide" Target="slides/slide2.xml"/><Relationship Id="b" Type="x/slide" Target="slides/slide1.xml"/><Relationship Id="c" Type="x/slide" Target="slides/slidex.xml"/></Relationships>` },
+      { name: "deck/slides/slide1.xml", data: `<p:sld xmlns:a="a" xmlns:p="p"><p:sp><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:sp></p:sld>` },
+      { name: "deck/slides/slide2.xml", data: `<p:sld xmlns:a="a" xmlns:p="p"><p:sp><a:p><a:r><a:t>First</a:t></a:r></a:p></p:sp></p:sld>` },
+      { name: "deck/slides/slidex.xml", data: `<p:sld xmlns:a="a" xmlns:p="p"><p:sp><a:p><a:r><a:t>Not a slide</a:t></a:r></a:p></p:sp></p:sld>` },
+      { name: "deck/slides/_rels/slide2.xml.rels", data: `<Relationships><Relationship Id="n" Type="x/notesSlide" Target="../notesSlides/notes9.xml"/></Relationships>` },
+      { name: "deck/notesSlides/notes9.xml", data: `<p:notes xmlns:a="a" xmlns:p="p"><p:sp><a:p><a:r><a:t>Opening note</a:t></a:r></a:p></p:sp></p:notes>` },
+    ]);
+    expect(officeText("pptx", deck, 1000)).toBe("First\nNotes:\nOpening note\n\nSecond");
+    const book = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["book/wb.xml", OFFICE_CONTENT_TYPES.xlsx.template]]) },
+      { name: "book/wb.xml", data: `<workbook xmlns:r="r"><sheets><sheet name="Prices" r:id="s"/></sheets></workbook>` },
+      { name: "book/_rels/wb.xml.rels", data: `<Relationships><Relationship Id="s" Type="x/worksheet" Target="worksheets/a.xml"/></Relationships>` },
+      { name: "book/sharedStrings.xml", data: `<sst><si><t>Platinum</t></si></sst>` },
+      { name: "book/styles.xml", data: `<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="10"/></cellXfs></styleSheet>` },
+      { name: "book/worksheets/a.xml", data: `<worksheet><sheetData><row><c t="s"><v>0</v></c><c s="1"><v>0.125</v></c></row></sheetData></worksheet>` },
+    ]);
+    expect(officeText("xlsx", book, 1000)).toBe("Prices\nPlatinum | 12.50%");
+  });
+
+  it("takes the first main part of its kind in the archive's order, and falls back to the usual place when none is declared or the declared one is missing", () => {
+    const two = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["word/b.xml", OFFICE_CONTENT_TYPES.docx.plain], ["word/a.xml", OFFICE_CONTENT_TYPES.docx.macro]]) },
+      { name: "word/a.xml", data: W("<w:p><w:r><w:t>A</w:t></w:r></w:p>") },
+      { name: "word/b.xml", data: W("<w:p><w:r><w:t>B</w:t></w:r></w:p>") },
+    ]);
+    expect(officeText("docx", two, 100)).toBe("A");
+    const missing = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["word/gone.xml", OFFICE_CONTENT_TYPES.docx.plain], ["word/document.xml", "application/xml"]]) },
+      { name: "word/document.xml", data: W("<w:p><w:r><w:t>Usual</w:t></w:r></w:p>") },
+    ]);
+    expect(officeText("docx", missing, 100)).toBe("Usual");
+    expect(officeText("docx", syntheticZip([{ name: "word/document.xml", data: W("<w:p><w:r><w:t>No types</w:t></w:r></w:p>") }]), 100)).toBe("No types");
+    // A part name that climbs out of the archive names nothing.
+    const climbing = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["../word/x.xml", OFFICE_CONTENT_TYPES.xlsx.plain]]) },
+      { name: "word/document.xml", data: W("<w:p><w:r><w:t>Still read</w:t></w:r></w:p>") },
+    ]);
+    expect(officeText("docx", climbing, 100)).toBe("Still read");
+  });
+
+  it("turns down a file whose declared main part is another kind's, and one whose content types declare a DTD", () => {
+    const book = syntheticXlsx([{ name: "S", rows: [["x"]] }], { variant: "macro" });
+    expect(() => officeText("docx", book, 100)).toThrow(new OfficeFileError("the file isn't a Word document"));
+    expect(() => officeText("pptx", book, 100)).toThrow(new OfficeFileError("the file isn't a PowerPoint deck"));
+    expect(() => officeText("xlsx", syntheticDocx(["x"], [], { variant: "template" }), 100)).toThrow(new OfficeFileError("the file isn't an Excel workbook"));
+    // Even with a Word body at the usual place, a file declaring a workbook isn't read as a document.
+    const mixed = syntheticZip([
+      { name: "[Content_Types].xml", data: TYPES([["xl/workbook.xml", OFFICE_CONTENT_TYPES.xlsx.plain]]) },
+      { name: "word/document.xml", data: W("<w:p><w:r><w:t>Decoy body</w:t></w:r></w:p>") },
+      { name: "xl/workbook.xml", data: "<workbook/>" },
+    ]);
+    expect(() => officeText("docx", mixed, 100)).toThrow(new OfficeFileError("the file isn't a Word document"));
+    const dtd = syntheticZip([
+      { name: "[Content_Types].xml", data: `<!DOCTYPE Types [<!ENTITY a "aaaa">]><Types/>` },
+      { name: "word/document.xml", data: W("<w:p><w:r><w:t>x</w:t></w:r></w:p>") },
+    ]);
+    expect(() => officeText("docx", dtd, 100)).toThrow(OfficeFileError);
+  });
+
+  it("keeps the ZIP limits for macro-enabled files and templates: entries, sizes and ratio, whether or not the part over them is read", () => {
+    const doc = syntheticDocx(["Text"], [], { variant: "macro" });
+    expect(() => officeText("docx", doc, 100, { ...ZIP_LIMITS, maxEntries: 2 })).toThrow(ZipError);
+    expect(() => officeText("docx", doc, 100, { ...ZIP_LIMITS, maxEntryBytes: 10 })).toThrow(ZipError);
+    // A bomb as the VBA project is never inflated, so it can't be set off; a bomb as the body is turned down.
+    const bombed = (name: string) =>
+      syntheticZip([
+        { name: "[Content_Types].xml", data: TYPES([["word/document.xml", OFFICE_CONTENT_TYPES.docx.macro]]) },
+        { name: "word/document.xml", data: name === "word/document.xml" ? W(`<w:p><w:r><w:t>${"a".repeat(200_000)}</w:t></w:r></w:p>`) : W("<w:p><w:r><w:t>Fine</w:t></w:r></w:p>") },
+        { name: "word/vbaProject.bin", data: "a".repeat(200_000) },
+      ]);
+    expect(officeText("docx", bombed("word/vbaProject.bin"), 100)).toBe("Fine");
+    expect(() => officeText("docx", bombed("word/document.xml"), 100)).toThrow(new ZipError("an entry is compressed too far to be a document"));
   });
 });

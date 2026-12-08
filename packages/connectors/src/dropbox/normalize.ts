@@ -37,9 +37,9 @@ export interface DropboxContext {
 export type DropboxKind = "folder" | "spreadsheet" | "document" | "presentation" | "pdf" | "image" | "design" | "file";
 const KINDS: [RegExp, DropboxKind][] = [
   [/^pdf$/, "pdf"],
-  [/^(csv|tsv|xlsx?|xlsm|ods|numbers)$/, "spreadsheet"],
-  [/^(docx?|odt|rtf|txt|pages|md)$/, "document"],
-  [/^(pptx?|odp|key)$/, "presentation"],
+  [/^(csv|tsv|xlsx?|xlsm|xltx|xltm|ods|numbers)$/, "spreadsheet"],
+  [/^(docx?|docm|dotx|dotm|odt|rtf|txt|pages|md|html?)$/, "document"],
+  [/^(pptx?|pptm|potx|potm|odp|key)$/, "presentation"],
   [/^(jpe?g|png|gif|heic|heif|webp|tiff?|bmp|svg)$/, "image"],
   [/^(3dm|stl|obj|step|stp|iges|igs|dwg|dxf|ai|psd|matrix|jcd)$/, "design"],
 ];

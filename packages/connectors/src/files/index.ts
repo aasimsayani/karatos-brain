@@ -7,3 +7,6 @@ export * from "./pdf.js";
 export * from "./content.js";
 export * from "./office.js";
 export * from "./zip.js";
+export * from "./rtf.js";
+export * from "./html.js";
+export * from "./sniff.js";
