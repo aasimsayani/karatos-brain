@@ -8,3 +8,4 @@ export * from "./mocks/index.js";
 export * from "./pdf.js";
 export * from "./office.js";
 export * from "./imap.js";
+export * from "./markup.js";

@@ -116,6 +116,53 @@ const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relati
 const RELS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';
 
 const REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+
+/** Which of an Office format's four variants a synthetic file is: the plain file, macro-enabled, a template, or a macro-enabled template. */
+export type OfficeVariant = "plain" | "macro" | "template" | "macroTemplate";
+
+/** The main part's content type for each kind and variant, as Office writes it. */
+export const OFFICE_CONTENT_TYPES = {
+  docx: {
+    plain: "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    macro: "application/vnd.ms-word.document.macroEnabled.main+xml",
+    template: "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+    macroTemplate: "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
+  },
+  xlsx: {
+    plain: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+    macro: "application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+    template: "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+    macroTemplate: "application/vnd.ms-excel.template.macroEnabled.main+xml",
+  },
+  pptx: {
+    plain: "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+    macro: "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
+    template: "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
+    macroTemplate: "application/vnd.ms-powerpoint.template.macroEnabled.main+xml",
+  },
+} as const satisfies Record<"docx" | "xlsx" | "pptx", Record<OfficeVariant, string>>;
+
+/** The text a synthetic VBA project holds, so a test can check it is never read. */
+export const SYNTHETIC_MACRO_TEXT = "SyntheticMacroSourceNeverIndexed";
+
+/**
+ * [Content_Types].xml naming `main` with its kind and variant's content type,
+ * and, for a macro-enabled variant, the VBA project the file then carries
+ * (written beside the main part as vbaProject.bin, linked from it).
+ */
+function packageParts(kind: keyof typeof OFFICE_CONTENT_TYPES, variant: OfficeVariant, main: string): { types: ZipEntrySpec; macro: ZipEntrySpec[]; macroRel: [id: string, target: string, type: string][] } {
+  const macro = variant === "macro" || variant === "macroTemplate";
+  const dir = main.slice(0, main.lastIndexOf("/") + 1);
+  const types = `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${
+    macro ? '<Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/>' : ""
+  }<Override PartName="/${main}" ContentType="${OFFICE_CONTENT_TYPES[kind][variant]}"/></Types>`;
+  return {
+    types: { name: "[Content_Types].xml", data: types },
+    // Not a real VBA project: bytes that say so, with text a reader must never index.
+    macro: macro ? [{ name: `${dir}vbaProject.bin`, data: `Attribute VB_Name = "Module1"\nSub AutoOpen()\n  MsgBox "${SYNTHETIC_MACRO_TEXT}"\nEnd Sub\n` }] : [],
+    macroRel: macro ? [["rIdVba", "vbaProject.bin", "vbaProject"]] : [],
+  };
+}
 const rels = (targets: [id: string, target: string, type?: string][]) =>
   `${XML}<Relationships ${RELS}>${targets.map(([id, t, type]) => `<Relationship Id="${id}" Type="${type ? REL_TYPE + type : "x"}" Target="${esc(t)}"/>`).join("")}</Relationships>`;
 const wordParagraphs = (paragraphs: string[]) => paragraphs.map((p) => `<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t xml:space="preserve">${esc(p)}</w:t></w:r></w:p>`).join("");
@@ -132,6 +179,8 @@ export interface DocxParts {
   comments?: string[];
   /** More relationships from the document, as [id, target, type] (type the end of Office's relationship type, such as "header"). */
   rels?: [id: string, target: string, type: string][];
+  /** Which variant to write (.docx, .docm, .dotx or .dotm); "plain" by default. A macro-enabled one carries a VBA project. */
+  variant?: OfficeVariant;
 }
 
 /** A Word document whose body is these paragraphs, one run each, with the other parts given. */
@@ -159,11 +208,14 @@ export function syntheticDocx(paragraphs: string[], extra: ZipEntrySpec[] = [], 
     add("comments", "comments.xml", `<w:comments ${W}>${body}</w:comments>`);
   }
   links.push(...(parts.rels ?? []));
+  const pkg = packageParts("docx", parts.variant ?? "plain", "word/document.xml");
+  links.push(...pkg.macroRel);
   return syntheticZip([
-    { name: "[Content_Types].xml", data: `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>` },
+    pkg.types,
     { name: "word/document.xml", data: `${XML}<w:document ${W}><w:body>${wordParagraphs(paragraphs)}<w:sectPr/></w:body></w:document>` },
     ...(links.length ? [{ name: "word/_rels/document.xml.rels", data: rels(links) }] : []),
     ...entries,
+    ...pkg.macro,
     ...extra,
   ]);
 }
@@ -187,6 +239,8 @@ export interface XlsxOptions {
   styles?: string | null;
   /** The 1904 date system. */
   date1904?: boolean;
+  /** Which variant to write (.xlsx, .xlsm, .xltx or .xltm); "plain" by default. A macro-enabled one carries a VBA project. */
+  variant?: OfficeVariant;
 }
 
 /**
@@ -231,13 +285,15 @@ export function syntheticXlsx(sheets: { name: string; rows: SheetCell[][]; state
           .map((f, i) => `<xf numFmtId="${typeof f === "string" ? 164 + i : f}" xfId="0" applyNumberFormat="1"/>`)
           .join("")}</cellXfs></styleSheet>`;
   const sst = `${XML}<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${shared.length}">${shared.map((s) => `<si><t>${esc(s)}</t></si>`).join("")}</sst>`;
+  const pkg = packageParts("xlsx", options.variant ?? "plain", "xl/workbook.xml");
   return syntheticZip([
-    { name: "[Content_Types].xml", data: `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>` },
+    pkg.types,
     { name: "xl/workbook.xml", data: workbook },
-    { name: "xl/_rels/workbook.xml.rels", data: rels(files.map((f, i) => [`rId${i + 1}`, f.name.slice(3)])) },
+    { name: "xl/_rels/workbook.xml.rels", data: rels([...files.map((f, i): [string, string] => [`rId${i + 1}`, f.name.slice(3)]), ...pkg.macroRel]) },
     { name: "xl/sharedStrings.xml", data: sst },
     ...(styles === null ? [] : [{ name: "xl/styles.xml", data: styles }]),
     ...files,
+    ...pkg.macro,
   ]);
 }
 
@@ -253,7 +309,7 @@ const shape = (paragraphs: string[], placeholder = "") =>
  * `notes` gives each slide's speaker notes (null for none), written as a
  * notes page with its slide picture and slide number, linked from the slide.
  */
-export function syntheticPptx(slides: string[][], options: { notes?: (string[] | null)[] } = {}): Uint8Array {
+export function syntheticPptx(slides: string[][], options: { notes?: (string[] | null)[]; variant?: OfficeVariant } = {}): Uint8Array {
   const notes: ZipEntrySpec[] = [];
   const files = slides.map((paragraphs, i) => {
     const n = slides.length - i;
@@ -267,11 +323,13 @@ export function syntheticPptx(slides: string[][], options: { notes?: (string[] |
     return { name: `ppt/slides/slide${n}.xml`, data: `${XML}<p:sld ${DRAWING}><p:cSld><p:spTree>${shape(paragraphs)}</p:spTree></p:cSld></p:sld>` };
   });
   const presentation = `${XML}<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ${R}><p:sldIdLst>${files.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`).join("")}</p:sldIdLst></p:presentation>`;
+  const pkg = packageParts("pptx", options.variant ?? "plain", "ppt/presentation.xml");
   return syntheticZip([
-    { name: "[Content_Types].xml", data: `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>` },
+    pkg.types,
     { name: "ppt/presentation.xml", data: presentation },
-    { name: "ppt/_rels/presentation.xml.rels", data: rels(files.map((f, i) => [`rId${i + 1}`, f.name.slice(4)])) },
+    { name: "ppt/_rels/presentation.xml.rels", data: rels([...files.map((f, i): [string, string] => [`rId${i + 1}`, f.name.slice(4)]), ...pkg.macroRel]) },
     ...files,
     ...notes,
+    ...pkg.macro,
   ]);
 }

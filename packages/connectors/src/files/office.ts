@@ -1,21 +1,33 @@
 import { openZip, type ZipArchive, type ZipLimits } from "./zip.js";
 
 /**
- * Text from Word documents (.docx), Excel workbooks (.xlsx) and PowerPoint
- * decks (.pptx), for file search. Each is a ZIP archive of XML, read with the
- * ZIP reader beside this (zip.ts) and a minimal XML reader that only ever
- * collects text:
+ * Text from Word documents, Excel workbooks and PowerPoint decks, for file
+ * search: the plain files (.docx, .xlsx, .pptx), the macro-enabled ones
+ * (.docm, .xlsm, .pptm) and the templates (.dotx, .dotm, .xltx, .xltm,
+ * .potx, .potm). Each is a ZIP archive of XML, read with the ZIP reader
+ * beside this (zip.ts) and a minimal XML reader that only ever collects text:
  *
+ * - The main part (the document, workbook or presentation) is the one
+ *   [Content_Types].xml declares with a main content type of the file's kind
+ *   (OFFICE_MAIN_TYPES), whichever of the plain, macro-enabled and template
+ *   variants it is. One that declares the main part of another kind (a
+ *   workbook named .docx) is turned down; one that declares none is read
+ *   from the usual place (word/document.xml, xl/workbook.xml,
+ *   ppt/presentation.xml).
  * - No DTD is read: a document with a `<!DOCTYPE` or `<!ENTITY` is turned
  *   down, so nothing is expanded, fetched or included. Only the five
  *   predefined entities and numeric character references are decoded; any
  *   other `&name;` is left as written.
- * - Nothing in the file runs. Macro-enabled files (.docm, .xlsm, .pptm) and
- *   the old binary formats (.doc, .xls, .ppt) are never handed to this
- *   reader: their extensions aren't read (FILE_CONTENT_EXTENSIONS).
+ * - Nothing in the file runs, and no macro is read: a VBA project
+ *   (vbaProject.bin), its signatures, Word's VBA data, Excel 4 macro sheets,
+ *   ActiveX controls and any other .bin part (see isMacroPart) can't be
+ *   opened through the archive the readers are given, so they are never
+ *   inflated, let alone run. The old binary formats (.doc, .xls, .ppt) are
+ *   never handed to this reader: their extensions aren't read
+ *   (FILE_CONTENT_EXTENSIONS).
  *
  * What is read:
- * - Word: word/document.xml, one line a paragraph, with tabs and line breaks;
+ * - Word: the main part, one line a paragraph, with tabs and line breaks;
  *   then the headers, footers, footnotes, endnotes and comments the document's
  *   relationships name, each kind under its label.
  * - Excel: each sheet in the workbook's order, its name on a line (marked
@@ -24,7 +36,7 @@ import { openZip, type ZipArchive, type ZipLimits } from "./zip.js";
  *   values; a number in a date or time format as an ISO date and time (see
  *   excelDate); a number in a percent, fixed-decimal, thousands or currency
  *   format as the format shows it (see formatNumber); any other number as
- *   stored.
+ *   stored. Only worksheets: macro sheets and chart sheets aren't read.
  * - PowerPoint: each slide in the deck's order, its text runs, one line a
  *   paragraph, then its speaker notes under "Notes:"; slides apart by a blank
  *   line.
@@ -41,7 +53,38 @@ export class OfficeFileError extends Error {
   }
 }
 
+/** An Office file's kind: Word, Excel or PowerPoint, whichever variant (plain, macro-enabled or template) it is. */
 export type OfficeFormat = "docx" | "xlsx" | "pptx";
+
+/**
+ * The content types [Content_Types].xml gives the main part of each kind of
+ * Office file: the plain file, the macro-enabled one, the template and the
+ * macro-enabled template, as Office writes them.
+ */
+export const OFFICE_MAIN_TYPES: Readonly<Record<OfficeFormat, readonly string[]>> = {
+  docx: [
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    "application/vnd.ms-word.document.macroenabled.main+xml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+    "application/vnd.ms-word.template.macroenabledtemplate.main+xml",
+  ],
+  xlsx: [
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+    "application/vnd.ms-excel.sheet.macroenabled.main+xml",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml",
+    "application/vnd.ms-excel.template.macroenabled.main+xml",
+  ],
+  pptx: [
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+    "application/vnd.ms-powerpoint.presentation.macroenabled.main+xml",
+    "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
+    "application/vnd.ms-powerpoint.template.macroenabled.main+xml",
+  ],
+};
+
+/** Where each kind's main part is when [Content_Types].xml declares none. */
+const USUAL_MAIN: Record<OfficeFormat, string> = { docx: "word/document.xml", xlsx: "xl/workbook.xml", pptx: "ppt/presentation.xml" };
+const KIND_NAME: Record<OfficeFormat, string> = { docx: "a Word document", xlsx: "an Excel workbook", pptx: "a PowerPoint deck" };
 
 /** One step through an XML document: an element opening (with its attributes), closing, or text between them. */
 export type XmlToken = { kind: "open"; name: string; attrs: Record<string, string>; selfClosing: boolean } | { kind: "close"; name: string } | { kind: "text"; text: string };
@@ -178,24 +221,25 @@ const WORD_PARTS: [type: string, label: string][] = [
 ];
 
 /**
- * Word: each paragraph of word/document.xml as a line; then each kind of part
+ * Word: each paragraph of the main part (word/document.xml) as a line; then each kind of part
  * in WORD_PARTS that the document's relationships name, under its label,
  * leaving out empty paragraphs and a paragraph already read under the same
  * label (the same footer in each section, say).
  */
-function docxText(zip: ZipArchive, lines: Lines): void {
-  const xml = need(zip, "word/document.xml", "a Word document");
+function docxText(zip: ZipArchive, main: string, lines: Lines): void {
+  const xml = need(zip, main, "a Word document");
   for (const paragraph of wordParagraphs(xml)) {
     lines.push(paragraph);
     if (lines.full) return;
   }
-  const rels = [...relationships(zip, "word/_rels/document.xml.rels", "word/").values()];
+  const dir = folderOf(main);
+  const rels = [...relationships(zip, relsOf(main), dir).values()];
   const read = new Set<string>();
   for (const [type, label] of WORD_PARTS) {
     const seen = new Set<string>();
     let labelled = false;
     for (const rel of rels) {
-      if (!rel.type.endsWith(type) || !/^word\/[^/]+\.xml$/.test(rel.target)) continue;
+      if (!rel.type.endsWith(type) || !directlyIn(rel.target, dir)) continue;
       const part = zip.text(rel.target);
       if (part === undefined || read.has(rel.target)) continue;
       read.add(rel.target);
@@ -245,9 +289,16 @@ function relationships(zip: ZipArchive, path: string, dir: string): Map<string, 
   return out;
 }
 
+/** The folder a part is in, with its trailing slash ("" at the archive's root). */
+const folderOf = (part: string) => part.slice(0, part.lastIndexOf("/") + 1);
+/** Where a part's relationships are: word/document.xml's are in word/_rels/document.xml.rels. */
+const relsOf = (part: string) => `${folderOf(part)}_rels/${part.slice(part.lastIndexOf("/") + 1)}.rels`;
+/** Whether a part is an XML part directly in `dir`, not in a folder below it. */
+const directlyIn = (part: string, dir: string) => part.startsWith(dir) && part.endsWith(".xml") && !part.slice(dir.length).includes("/");
+
 /** The parts a deck or workbook lists, in its order: `element` names each, by relationship id. */
-function ordered(zip: ZipArchive, part: string, rels: string, dir: string, element: string, pattern: RegExp): { path: string; attrs: Record<string, string> }[] {
-  const targets = relationships(zip, rels, dir);
+function ordered(zip: ZipArchive, part: string, element: string, pattern: (path: string) => boolean): { path: string; attrs: Record<string, string> }[] {
+  const targets = relationships(zip, relsOf(part), folderOf(part));
   const out: { path: string; attrs: Record<string, string> }[] = [];
   const xml = zip.text(part);
   if (xml !== undefined) {
@@ -255,7 +306,7 @@ function ordered(zip: ZipArchive, part: string, rels: string, dir: string, eleme
       if (token.kind !== "open" || token.name !== element) continue;
       const id = Object.entries(token.attrs).find(([k]) => local(k) === "id" && k.includes(":"))?.[1];
       const path = id ? targets.get(id)?.target : undefined;
-      if (path && pattern.test(path) && zip.has(path) && !out.some((o) => o.path === path)) out.push({ path, attrs: token.attrs });
+      if (path && pattern(path) && zip.has(path) && !out.some((o) => o.path === path)) out.push({ path, attrs: token.attrs });
     }
   }
   if (out.length) return out;
@@ -268,16 +319,17 @@ function ordered(zip: ZipArchive, part: string, rels: string, dir: string, eleme
     return start < end ? Number(p.slice(start, end)) : 0;
   };
   return zip.names
-    .filter((n) => pattern.test(n))
+    .filter((n) => pattern(n))
     .sort((a, b) => number(a) - number(b) || a.localeCompare(b))
     .map((path) => ({ path, attrs: {} }));
 }
 
 /** Excel: the shared strings, then each sheet's rows. */
-function xlsxText(zip: ZipArchive, lines: Lines): void {
-  if (!zip.has("xl/workbook.xml")) throw new OfficeFileError("the file isn't an Excel workbook");
+function xlsxText(zip: ZipArchive, main: string, lines: Lines): void {
+  const workbook = need(zip, main, "an Excel workbook");
+  const dir = folderOf(main);
   const shared: string[] = [];
-  const sst = zip.text("xl/sharedStrings.xml");
+  const sst = zip.text(`${dir}sharedStrings.xml`);
   if (sst !== undefined) {
     let item: string[] | null = null;
     let inText = false;
@@ -296,12 +348,12 @@ function xlsxText(zip: ZipArchive, lines: Lines): void {
       } else if (token.kind === "text" && inText && item && !phonetic) item.push(token.text);
     }
   }
-  const sheets = ordered(zip, "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/", "sheet", /^xl\/worksheets\/[^/]+\.xml$/);
+  const sheets = ordered(zip, main, "sheet", (path) => directlyIn(path, `${dir}worksheets/`));
   let date1904 = false;
-  for (const token of xmlTokens(zip.text("xl/workbook.xml")!)) {
+  for (const token of xmlTokens(workbook)) {
     if (token.kind === "open" && token.name === "workbookPr") date1904 = token.attrs.date1904 === "1" || token.attrs.date1904 === "true";
   }
-  const styles = cellStyles(zip);
+  const styles = cellStyles(zip, `${dir}styles.xml`);
   for (const sheet of sheets) {
     if (lines.full) return;
     if (lines.out.length) lines.push("");
@@ -415,8 +467,8 @@ const styleIndex = (s: string | undefined) => (s && /^\d{1,9}$/.test(s) ? Number
  * understands it. Without the part every number is read as stored; a format
  * it doesn't understand is too.
  */
-function cellStyles(zip: ZipArchive): (CellFormat | undefined)[] {
-  const xml = zip.text("xl/styles.xml");
+function cellStyles(zip: ZipArchive, part: string): (CellFormat | undefined)[] {
+  const xml = zip.text(part);
   if (xml === undefined) return [];
   // A format id is an unsigned integer; anything else matches no format.
   const id = (value: string | undefined) => (value && /^\s*\d+\s*$/.test(value) ? Number(value) : -1);
@@ -735,9 +787,19 @@ function* slideParagraphs(xml: string, notes: boolean): Generator<string> {
 }
 
 /** PowerPoint: each slide's paragraphs, in the deck's order, then its speaker notes under "Notes:". Layouts and masters aren't read. */
-function pptxText(zip: ZipArchive, lines: Lines): void {
-  if (!zip.has("ppt/presentation.xml")) throw new OfficeFileError("the file isn't a PowerPoint deck");
-  const slides = ordered(zip, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "ppt/", "sldId", /^ppt\/slides\/slide\d+\.xml$/);
+/** Whether a part is a slide: slide<number>.xml directly in `dir`. */
+const isSlide = (path: string, dir: string) => {
+  if (!directlyIn(path, dir)) return false;
+  const name = path.slice(dir.length, -4);
+  if (!name.startsWith("slide") || name.length === 5) return false;
+  for (let i = 5; i < name.length; i++) if (name.charCodeAt(i) < 48 || name.charCodeAt(i) > 57) return false;
+  return true;
+};
+
+function pptxText(zip: ZipArchive, main: string, lines: Lines): void {
+  need(zip, main, "a PowerPoint deck");
+  const dir = folderOf(main);
+  const slides = ordered(zip, main, "sldId", (path) => isSlide(path, `${dir}slides/`));
   // The text only passes the limit at a paragraph, which returns, so each slide starts below it.
   for (const slide of slides) {
     if (lines.out.length) lines.push("");
@@ -745,9 +807,8 @@ function pptxText(zip: ZipArchive, lines: Lines): void {
       lines.push(text);
       if (lines.full) return;
     }
-    // The slide's notes page, by the slide's own relationships, only from ppt/notesSlides/.
-    const file = slide.path.slice(slide.path.lastIndexOf("/") + 1);
-    const notes = [...relationships(zip, `ppt/slides/_rels/${file}.rels`, "ppt/slides/").values()].find((rel) => rel.type.endsWith("/notesSlide") && /^ppt\/notesSlides\/[^/]+\.xml$/.test(rel.target) && zip.has(rel.target));
+    // The slide's notes page, by the slide's own relationships, only from notesSlides/ beside the slides.
+    const notes = [...relationships(zip, relsOf(slide.path), folderOf(slide.path)).values()].find((rel) => rel.type.endsWith("/notesSlide") && directlyIn(rel.target, `${dir}notesSlides/`) && zip.has(rel.target));
     if (!notes) continue;
     let labelled = false;
     for (const text of slideParagraphs(zip.text(notes.target)!, true)) {
@@ -761,17 +822,83 @@ function pptxText(zip: ZipArchive, lines: Lines): void {
   }
 }
 
+/** A content type without its parameters, in lower case, as [Content_Types].xml compares them. */
+const bareType = (type: string) => {
+  const semi = type.indexOf(";");
+  return (semi < 0 ? type : type.slice(0, semi)).trim().toLowerCase();
+};
+
 /**
- * An Office file's text, read until it passes `maxChars`. A file that isn't
- * a readable archive, or isn't the format its extension says, throws an
- * OfficeFileError or a ZipError, with a fixed sentence.
+ * Whether a part holds macros or other code, by its name or content type: a
+ * VBA project (vbaProject.bin) or its signature, Word's VBA data, an Excel 4
+ * macro sheet, an ActiveX control, or any binary (.bin) part. These are never
+ * opened.
  */
-export function officeText(format: OfficeFormat, bytes: Uint8Array, maxChars: number, limits?: ZipLimits): string {
-  const zip = openZip(bytes, limits);
-  const lines = new Lines(maxChars);
-  if (format === "docx") docxText(zip, lines);
-  else if (format === "xlsx") xlsxText(zip, lines);
-  else pptxText(zip, lines);
-  return lines.text();
+export function isMacroPart(name: string, contentType = ""): boolean {
+  const lower = name.toLowerCase();
+  const type = bareType(contentType);
+  return lower.endsWith(".bin") || lower.includes("vbaproject") || lower.includes("vbadata") || type.includes("vba") || type.includes("macrosheet") || type.includes("activex");
 }
 
+/** An archive whose macro parts (isMacroPart) can't be seen or read: each reader only gets this. */
+function withoutMacros(zip: ZipArchive, types: ReadonlyMap<string, string>): ZipArchive {
+  const blocked = new Set(zip.names.filter((name) => isMacroPart(name, types.get(name.toLowerCase()) ?? "")));
+  if (!blocked.size) return zip;
+  return {
+    names: zip.names.filter((name) => !blocked.has(name)),
+    has: (name) => !blocked.has(name) && zip.has(name),
+    read: (name) => (blocked.has(name) ? undefined : zip.read(name)),
+    text: (name) => (blocked.has(name) ? undefined : zip.text(name)),
+  };
+}
+
+/** [Content_Types].xml's overrides, part name (lower case, without its leading slash) to content type. */
+function contentTypes(zip: ZipArchive): Map<string, string> {
+  const out = new Map<string, string>();
+  const xml = zip.text("[Content_Types].xml");
+  if (xml === undefined) return out;
+  for (const token of xmlTokens(xml)) {
+    if (token.kind !== "open" || token.name !== "Override") continue;
+    const part = resolvePartName("", token.attrs.PartName ?? "");
+    if (part && !out.has(part.toLowerCase())) out.set(part.toLowerCase(), token.attrs.ContentType ?? "");
+  }
+  return out;
+}
+
+/**
+ * The main part of an Office file of kind `format`: the part
+ * [Content_Types].xml declares with one of the kind's main content types
+ * (OFFICE_MAIN_TYPES), the first in the archive's order. A file that
+ * declares only another kind's main part isn't this kind; one that declares
+ * none is read from the usual place.
+ */
+export function officeMainPart(zip: ZipArchive, format: OfficeFormat, types: ReadonlyMap<string, string> = contentTypes(zip)): string {
+  let other = false;
+  for (const name of zip.names) {
+    const type = types.get(name.toLowerCase());
+    if (type === undefined) continue;
+    const bare = bareType(type);
+    if (OFFICE_MAIN_TYPES[format].includes(bare)) return name;
+    if ((Object.keys(OFFICE_MAIN_TYPES) as OfficeFormat[]).some((kind) => OFFICE_MAIN_TYPES[kind].includes(bare))) other = true;
+  }
+  if (other) throw new OfficeFileError(`the file isn't ${KIND_NAME[format]}`);
+  return USUAL_MAIN[format];
+}
+
+/**
+ * An Office file's text, read until it passes `maxChars`. A file that isn't
+ * a readable archive, or isn't the kind of file its extension says, throws an
+ * OfficeFileError or a ZipError, with a fixed sentence. Macro parts are
+ * taken out of the archive before anything is read.
+ */
+export function officeText(format: OfficeFormat, bytes: Uint8Array, maxChars: number, limits?: ZipLimits): string {
+  const opened = openZip(bytes, limits);
+  const types = contentTypes(opened);
+  const zip = withoutMacros(opened, types);
+  const main = officeMainPart(zip, format, types);
+  const lines = new Lines(maxChars);
+  if (format === "docx") docxText(zip, main, lines);
+  else if (format === "xlsx") xlsxText(zip, main, lines);
+  else pptxText(zip, main, lines);
+  return lines.text();
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FileContentTooLargeError, FILE_CONTENT_LIMITS, fileDocuments, sha256Json, sourceReferenceFor, type FileContentCandidate, type StoredEvent } from "@karatos/core";
-import { docMockFetch, dropboxDocMock, microsoftOneDriveDocMock, notionDocMock, syntheticDocx, syntheticPdf, syntheticPptx, syntheticXlsx, syntheticZip, statementPage, MICROSOFT_MOCK_DOWNLOAD, type NotionMockData } from "@karatos/connector-testkit";
+import { docMockFetch, dropboxDocMock, microsoftOneDriveDocMock, notionDocMock, syntheticDocx, syntheticHtml, syntheticPdf, syntheticRtf, syntheticPptx, syntheticXlsx, syntheticZip, statementPage, MICROSOFT_MOCK_DOWNLOAD, type NotionMockData } from "@karatos/connector-testkit";
 import {
   dropboxConnector,
   dropboxContentFetcher,
@@ -101,17 +101,21 @@ describe("Dropbox content", () => {
       { path: "/Shop/Consignment terms.docx", content: syntheticDocx(["Consignment terms", "Ninety days, then returned"]), serverModified: "2026-11-01T09:00:00Z" },
       { path: "/Shop/Trunk show.pptx", content: syntheticPptx([["Spring trunk show"], ["Sapphire halo rings"]]), serverModified: "2026-11-01T09:00:00Z" },
       { path: "/Shop/Old price list.xls", content: "binary", serverModified: "2026-11-01T09:00:00Z" },
-      { path: "/Shop/Order form.docm", content: syntheticDocx(["Macro form"]), serverModified: "2026-11-01T09:00:00Z" },
+      { path: "/Shop/Order form.docm", content: syntheticDocx(["Macro form"], [], { variant: "macro" }), serverModified: "2026-11-01T09:00:00Z" },
+      { path: "/Shop/Repair ticket.dotx", content: syntheticDocx(["Repair ticket template"], [], { variant: "template" }), serverModified: "2026-11-01T09:00:00Z" },
+      { path: "/Shop/Care card.rtf", content: syntheticRtf(["Ultrasonic cleaning is safe for diamonds"]), serverModified: "2026-11-01T09:00:00Z" },
+      { path: "/Shop/Not really.rtf", content: pdf, serverModified: "2026-11-01T09:00:00Z" },
+      { path: "/Shop/About.html", content: syntheticHtml("<h1>Our bench</h1><p>Hand-set pav&eacute; since 1998</p>"), serverModified: "2026-11-01T09:00:00Z" },
       { path: "/Shop/Price list.gdoc", content: "", serverModified: "2026-11-01T09:00:00Z", downloadable: false },
     ],
   });
 
-  it("reads the text, PDF and Office files its sync found, by id, with files.content.read, and nothing else", async () => {
+  it("reads the text, PDF, RTF, HTML and Office files its sync found, by id, with files.content.read, and nothing else", async () => {
     const mock = dropboxDocMock(data());
     const connector = dropboxConnector({ ...APP, folder: "/Shop", fetch: mock.fetch, sleep: noSleep, now: () => new Date("2026-11-10T00:00:00Z") });
     const events = await synced("dropbox", connector.historicalImport({ organizationId: ORG, cursor: null }));
     const { candidates } = fileDocuments(events);
-    // Not the old binary workbook, the macro-enabled document or the Google Doc Dropbox can't download.
+    // Not the old binary workbook or the Google Doc Dropbox can't download.
     expect(candidates.map((c) => [c.format, c.version.slice(0, 5)])).toEqual([
       ["markdown", "hash:"],
       ["csv", "hash:"],
@@ -120,24 +124,35 @@ describe("Dropbox content", () => {
       ["xlsx", "hash:"],
       ["docx", "hash:"],
       ["pptx", "hash:"],
+      ["docx", "hash:"],
+      ["docx", "hash:"],
+      ["rtf", "hash:"],
+      ["rtf", "hash:"],
+      ["html", "hash:"],
     ]);
     const listed = mock.fetch.calls.length;
     const fetcher = dropboxContentFetcher({ ...APP, fetch: mock.fetch, sleep: noSleep });
     const texts = [];
     for (const c of candidates) texts.push((await fetcher.fetch(c, LIMITS)).text);
+    // The .rtf that is a PDF has no text: it is indexed by its name. The macro document's VBA project is never read.
     expect(texts.sort()).toEqual([
+      "",
       "# Returns\n\nRings can be resized once at no charge.",
       "Appraisal of a sapphire ring",
       "Call the setter about the halo",
       "Consignment terms\nNinety days, then returned",
+      "Macro form",
       "Metal | Per gram\nGold 14k | 61.5",
+      "Our bench\nHand-set pavé since 1998",
+      "Repair ticket template",
       "Rings\nSKU | Carat\nR-100 | 1.25",
       "Spring trunk show\n\nSapphire halo rings",
+      "Ultrasonic cleaning is safe for diamonds",
     ]);
     expectReads(mock.fetch.calls, DROPBOX_READS);
     const contentCalls = mock.fetch.calls.slice(listed);
     expectReads(contentCalls, DROPBOX_CONTENT_READS);
-    expect(contentCalls.filter((c) => c.url.endsWith("/2/files/download"))).toHaveLength(7);
+    expect(contentCalls.filter((c) => c.url.endsWith("/2/files/download"))).toHaveLength(12);
     // The content client asked Dropbox for files.content.read, which the app was approved with.
     expect(mock.signIns).toBe(2);
   });
@@ -203,7 +218,9 @@ describe("OneDrive and SharePoint content", () => {
       { path: "HR/Handbook.md", content: "# Leave\n\nTwo weeks' notice.", modified: "2026-11-01T09:00:00Z", mimeType: "text/markdown" },
       { path: "Repairs.csv", content: "Ticket,Status\nR-1,Polishing\n", modified: "2026-11-01T09:00:00Z", mimeType: "text/csv" },
       { path: "Contract.docx", content: syntheticDocx(["Repair agreement", "Clasp replaced within 10 days"]), modified: "2026-11-01T09:00:00Z" },
-      { path: "Stock.xlsm", content: syntheticXlsx([{ name: "Macros", rows: [["x"]] }]), modified: "2026-11-01T09:00:00Z" },
+      { path: "Stock.xlsm", content: syntheticXlsx([{ name: "Macros", rows: [["x"]] }], { variant: "macro" }), modified: "2026-11-01T09:00:00Z" },
+      { path: "Memo.rtf", content: syntheticRtf(["Clasp replaced"], { escape: "hex" }), modified: "2026-11-01T09:00:00Z" },
+      { path: "Hours.htm", content: syntheticHtml("<p>Open Tuesday&ndash;Saturday</p>"), modified: "2026-11-01T09:00:00Z" },
       { path: "Old deck.ppt", content: "binary", modified: "2026-11-01T09:00:00Z" },
     ],
     ...extra,
@@ -220,22 +237,32 @@ describe("OneDrive and SharePoint content", () => {
     return fileDocuments(await synced("microsoft_onedrive", connector.historicalImport({ organizationId: ORG, cursor: null }))).candidates;
   }
 
-  it("downloads the text and Office files its sync found through Graph's redirect, sending the token only to Graph", async () => {
+  it("downloads the text, RTF, HTML and Office files its sync found through Graph's redirect, sending the token only to Graph", async () => {
     const mock = microsoftOneDriveDocMock(data());
     const found = await candidates(mock);
-    // Not the macro-enabled workbook or the old binary deck.
+    // Not the old binary deck.
     expect(found.map((c) => [c.format, c.version.slice(0, 5)])).toEqual([
       ["markdown", "hash:"],
       ["csv", "hash:"],
       ["docx", "hash:"],
+      ["xlsx", "hash:"],
+      ["rtf", "hash:"],
+      ["html", "hash:"],
     ]);
     const fetcher = microsoftOneDriveContentFetcher({ ...APP, driveId: DRIVE, fetch: mock.fetch, sleep: noSleep });
     const texts = await Promise.all(found.map((c) => fetcher.fetch(c, LIMITS)));
-    expect(texts.map((t) => t.text).sort()).toEqual(["# Leave\n\nTwo weeks' notice.", "Repair agreement\nClasp replaced within 10 days", "Ticket | Status\nR-1 | Polishing"]);
+    expect(texts.map((t) => t.text).sort()).toEqual([
+      "# Leave\n\nTwo weeks' notice.",
+      "Clasp replaced",
+      "Macros\nx",
+      "Open Tuesday–Saturday",
+      "Repair agreement\nClasp replaced within 10 days",
+      "Ticket | Status\nR-1 | Polishing",
+    ]);
     expect(texts[2]!.bytes).toBe((data().files[3]!.content as Uint8Array).byteLength);
     expectReads(mock.fetch.calls, GRAPH_READS);
     // The download mock answers 400 to any Authorization header, so these show the token went to Graph only.
-    expect(mock.fetch.calls.filter((c) => c.url.startsWith(MICROSOFT_MOCK_DOWNLOAD))).toHaveLength(3);
+    expect(mock.fetch.calls.filter((c) => c.url.startsWith(MICROSOFT_MOCK_DOWNLOAD))).toHaveLength(6);
   });
 
   it("turns down an encrypted Office file from SharePoint without reading its text", async () => {
