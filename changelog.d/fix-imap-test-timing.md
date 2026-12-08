@@ -1,0 +1,1 @@
+- Fixed an IMAP client test that failed on a slow machine: it broke the connection on a 5 ms timer that could fire before the client finished signing in. The test now breaks the connection once the client is open.

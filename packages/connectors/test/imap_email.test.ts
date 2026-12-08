@@ -665,21 +665,19 @@ describe("IMAP client", () => {
     const dropped = await imapClient(clientOptions(drops)).open();
     expect(await errorOf(dropped.examine("INBOX"))).toEqual(new ImapError(`the IMAP server at ${HOST}:993 closed the connection`, true));
 
+    // The connection breaks once it is open and idle: the error is sent after open() returns, never on a timer
+    // that a slow machine could let fire in the middle of the greeting or login.
     const breaks = imapFakeServer(mailbox());
-    const broken = await imapClient(clientOptions({ ...breaks, connect: async () => {
-      const t = await breaks.connect();
-      setTimeout(() => t.emit("error", Object.assign(new Error(`reset ${PASSWORD}`), { code: "ECONNRESET" })), 5);
-      return t;
-    } })).open();
-    const reset = (await errorOf(new Promise((_, reject) => setTimeout(() => broken.list().then(() => reject(new Error("listed")), reject), 30)))) as ImapError;
+    let breaksSocket: ImapFakeTransport | undefined;
+    const broken = await imapClient(clientOptions({ ...breaks, connect: async () => (breaksSocket = (await breaks.connect()) as ImapFakeTransport) })).open();
+    breaksSocket!.emit("error", Object.assign(new Error(`reset ${PASSWORD}`), { code: "ECONNRESET" }));
+    const reset = (await errorOf(broken.list())) as ImapError;
     expect([reset.message, reset.retryable]).toEqual([`lost the connection to the IMAP server at ${HOST}:993 (ECONNRESET)`, true]);
+    expect(reset.message).not.toContain(PASSWORD);
     const plain = imapFakeServer(mailbox());
-    const plainConnection = await imapClient(clientOptions({ ...plain, connect: async () => {
-      const t = await plain.connect();
-      setTimeout(() => t.emit("error", new Error("no code")), 5);
-      return t;
-    } })).open();
-    await new Promise((r) => setTimeout(r, 20));
+    let plainSocket: ImapFakeTransport | undefined;
+    const plainConnection = await imapClient(clientOptions({ ...plain, connect: async () => (plainSocket = (await plain.connect()) as ImapFakeTransport) })).open();
+    plainSocket!.emit("error", new Error("no code"));
     expect(((await errorOf(plainConnection.list())) as Error).message).toBe(`lost the connection to the IMAP server at ${HOST}:993`);
   });
 
