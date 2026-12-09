@@ -22,9 +22,9 @@ import { openZip, type ZipArchive, type ZipLimits } from "./zip.js";
  *   (vbaProject.bin), its signatures, Word's VBA data, Excel 4 macro sheets,
  *   ActiveX controls and any other .bin part (see isMacroPart) can't be
  *   opened through the archive the readers are given, so they are never
- *   inflated, let alone run. The old binary formats (.doc, .xls, .ppt) are
- *   never handed to this reader: their extensions aren't read
- *   (FILE_CONTENT_EXTENSIONS).
+ *   inflated, let alone run. The old binary formats (.doc, .xls, .ppt) have
+ *   readers of their own (legacy-office.ts); one whose bytes are a ZIP is
+ *   handed here, as whichever kind it declares (officeTextAnyKind).
  *
  * What is read:
  * - Word: the main part, one line a paragraph, with tabs and line breaks;
@@ -403,7 +403,7 @@ const NUMBER = /^(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
 const SIGNED = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/;
 
 /** How a cell's number format shows a number: as a date or time, or as a formatted number. */
-type CellFormat = { date: DateStyle } | { number: NumberFormat };
+export type CellFormat = { date: DateStyle } | { number: NumberFormat };
 
 /** What a date or time number format shows: a date, a time of day (with or without seconds), or elapsed time ([h]:mm:ss). */
 export interface DateStyle {
@@ -483,6 +483,17 @@ function cellStyles(zip: ZipArchive, part: string): (CellFormat | undefined)[] {
       if (at >= 0 && !custom.has(at)) custom.set(at, token.attrs.formatCode ?? "");
     } else if (token.kind === "open" && within === "cellXfs" && token.name === "xf") ids.push(id(token.attrs.numFmtId ?? "0"));
   }
+  return excelCellFormats(ids, custom);
+}
+
+/**
+ * How each cell format shows a number, from its number format id: a custom
+ * format from `custom` (by id), else a built-in one; a date or time when
+ * dateStyle says so, else a number format when numberFormat understands it,
+ * else undefined (read as stored). The .xlsx reader's styles.xml and the .xls
+ * reader's FORMAT and XF records both come through here.
+ */
+export function excelCellFormats(ids: readonly number[], custom: ReadonlyMap<number, string>): (CellFormat | undefined)[] {
   const byId = new Map<number, CellFormat | undefined>();
   const understood = (code: string): CellFormat | undefined => {
     const date = dateStyle(code);
@@ -894,7 +905,33 @@ export function officeMainPart(zip: ZipArchive, format: OfficeFormat, types: Rea
 export function officeText(format: OfficeFormat, bytes: Uint8Array, maxChars: number, limits?: ZipLimits): string {
   const opened = openZip(bytes, limits);
   const types = contentTypes(opened);
+  return readOffice(format, withoutMacros(opened, types), types, maxChars);
+}
+
+/**
+ * The text of an Office file whose name doesn't say its kind (an old binary
+ * .doc, .xls or .ppt name on a newer file): read as the kind
+ * [Content_Types].xml declares a main part of, else `preferred` when its
+ * usual main part is there, else as any kind whose usual main part is there.
+ * Undefined, so the file is indexed by its name only, for a ZIP archive that
+ * is no Office file at all; an archive that can't be read safely throws as
+ * for officeText.
+ */
+export function officeTextAnyKind(preferred: OfficeFormat, bytes: Uint8Array, maxChars: number, limits?: ZipLimits): string | undefined {
+  const opened = openZip(bytes, limits);
+  const types = contentTypes(opened);
   const zip = withoutMacros(opened, types);
+  const kinds: OfficeFormat[] = [preferred, ...(Object.keys(OFFICE_MAIN_TYPES) as OfficeFormat[]).filter((k) => k !== preferred)];
+  let kind: OfficeFormat | undefined;
+  for (const name of zip.names) {
+    const type = types.get(name.toLowerCase());
+    if (type !== undefined) kind ??= kinds.find((k) => OFFICE_MAIN_TYPES[k].includes(bareType(type)));
+  }
+  kind ??= kinds.find((k) => zip.has(USUAL_MAIN[k]));
+  return kind && readOffice(kind, zip, types, maxChars);
+}
+
+function readOffice(format: OfficeFormat, zip: ZipArchive, types: ReadonlyMap<string, string>, maxChars: number): string {
   const main = officeMainPart(zip, format, types);
   const lines = new Lines(maxChars);
   if (format === "docx") docxText(zip, main, lines);

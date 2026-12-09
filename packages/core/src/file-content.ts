@@ -11,7 +11,7 @@ import { sha256Hex } from "./vendor-docs.js";
  * allows it, and only for text formats:
  * - Dropbox (`dropbox`): plain text, Markdown, CSV, PDF, RTF, HTML, Word,
  *   Excel and PowerPoint files (with their macro-enabled and template
- *   variants), with
+ *   variants, and the old binary .doc, .xls and .ppt files), with
  *   `POST /2/files/download` and the `files.content.read` scope the app is
  *   already approved with for file imports.
  * - OneDrive and SharePoint (`microsoft_onedrive`): the same formats, with
@@ -49,16 +49,18 @@ export const FILE_CONTENT_METADATA_ONLY = {
 /**
  * How a file's bytes are turned into text. `docx`, `xlsx` and `pptx` are the
  * Word, Excel and PowerPoint readers, which also read those formats'
- * macro-enabled and template variants (never their macros). Notion pages
- * come as blocks.
+ * macro-enabled and template variants (never their macros); `doc`, `xls`
+ * and `ppt` the readers for the old binary Word 97-2003, Excel 97-2003 and
+ * PowerPoint 97-2003 files and their templates, which never open their
+ * macros or embedded objects either. Notion pages come as blocks.
  */
-export type FileContentFormat = "text" | "markdown" | "csv" | "pdf" | "rtf" | "html" | "docx" | "xlsx" | "pptx" | "notion_blocks";
+export type FileContentFormat = "text" | "markdown" | "csv" | "pdf" | "rtf" | "html" | "docx" | "xlsx" | "pptx" | "doc" | "xls" | "ppt" | "notion_blocks";
 
 /**
  * The file extensions whose text is read, and how. Everything else is indexed
- * by its name only: the old binary Office formats (.doc, .xls, .ppt) and
- * images among them. An RTF or HTML file whose bytes say it
- * is something else is indexed by its name only too.
+ * by its name only, images among them. An RTF or HTML file whose bytes say it
+ * is something else is indexed by its name only too; an old Office file whose
+ * bytes are RTF, HTML or a newer Office file is read as what it is.
  */
 export const FILE_CONTENT_EXTENSIONS: Readonly<Record<string, FileContentFormat>> = {
   txt: "text",
@@ -80,6 +82,13 @@ export const FILE_CONTENT_EXTENSIONS: Readonly<Record<string, FileContentFormat>
   pptm: "pptx",
   potx: "pptx",
   potm: "pptx",
+  doc: "doc",
+  dot: "doc",
+  xls: "xls",
+  xlt: "xls",
+  ppt: "ppt",
+  pot: "ppt",
+  pps: "ppt",
 };
 
 /** The largest file downloaded, in bytes. A larger one is indexed by its name only. */

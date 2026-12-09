@@ -39,3 +39,25 @@ export function sniffFileBytes(bytes: Uint8Array): SniffedKind {
   for (let i = 0; i < head; i++) if (bytes[i] === 0) return "binary";
   return "text";
 }
+
+/**
+ * Whether text bytes (sniffFileBytes said `text`) start as markup does: after
+ * a byte-order mark and white space, a `<` and then a letter, `!` or `?`. An
+ * old Office name on an HTML file (Word's and Excel's "web page" saves) is
+ * read as HTML by this; any other text under such a name isn't read. A loop
+ * over the first 1,024 bytes, never a regular expression.
+ */
+export function startsAsMarkup(bytes: Uint8Array): boolean {
+  let at = 0;
+  let step = 1;
+  let low = 0;
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) at = 3;
+  else if (bytes[0] === 0xff && bytes[1] === 0xfe) [at, step, low] = [2, 2, 0];
+  else if (bytes[0] === 0xfe && bytes[1] === 0xff) [at, step, low] = [2, 2, 1];
+  const end = Math.min(bytes.length, 1024);
+  const unit = (i: number) => (step === 1 ? bytes[i]! : low ? (bytes[i]! << 8) | bytes[i + 1]! : bytes[i]! | (bytes[i + 1]! << 8));
+  while (at + step <= end && (unit(at) === 0x20 || unit(at) === 0x09 || unit(at) === 0x0a || unit(at) === 0x0d)) at += step;
+  if (at + 2 * step > end || unit(at) !== 0x3c) return false;
+  const next = unit(at + step);
+  return next === 0x21 || next === 0x3f || (next >= 0x41 && next <= 0x5a) || (next >= 0x61 && next <= 0x7a);
+}

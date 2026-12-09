@@ -10,3 +10,5 @@ export * from "./zip.js";
 export * from "./rtf.js";
 export * from "./html.js";
 export * from "./sniff.js";
+export * from "./cfb.js";
+export * from "./legacy-office.js";
