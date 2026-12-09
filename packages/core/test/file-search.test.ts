@@ -456,9 +456,9 @@ describe("email attachments in file search", () => {
     expect(marked.details!.truncated).toBe("true");
     const notText = fileDocuments([attachment("a4", { text: 42 })], [], undefined, [], new Set(["imap_email"])).documents[0]!;
     expect(notText.details!.content).toBe("metadata");
-    // An old Word file's text isn't a format file search reads, even if an event carried some.
+    // An old Word file's text is read too, now that file search reads the binary Office formats.
     const doc = fileDocuments([attachment("a5", { name: "Old.doc", extension: "doc", kind: "document" })], [], undefined, [], new Set(["imap_email"])).documents[0]!;
-    expect(doc.details!.content).toBe("metadata");
+    expect(doc.details!.content).toBe("file_text");
     const domain = fileDocuments([attachment("a6", { senderDomain: "## vendor.example.test" })]).documents[0]!;
     expect(domain.text).toContain("from vendor.example.test.");
   });

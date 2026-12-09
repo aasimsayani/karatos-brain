@@ -17,10 +17,11 @@ import { MicrosoftApiError, microsoftClient, MicrosoftTooLargeError, type Micros
 import { notionClient, NotionApiError, notionId, notionPropertyId, type NotionClient, type NotionClientOptions } from "../notion/client.js";
 import { CsvError, parseCsvRecords } from "./csv.js";
 import { htmlText } from "./html.js";
-import { officeText } from "./office.js";
+import { legacyOfficeText } from "./legacy-office.js";
+import { officeText, officeTextAnyKind } from "./office.js";
 import { pdfLines } from "./pdf.js";
 import { rtfText } from "./rtf.js";
-import { sniffFileBytes } from "./sniff.js";
+import { sniffFileBytes, startsAsMarkup } from "./sniff.js";
 
 /**
  * Reading the text inside the business's files for file search, with the
@@ -57,11 +58,32 @@ import { sniffFileBytes } from "./sniff.js";
  * reader the statement imports use, Word, Excel and PowerPoint files (and
  * their macro-enabled and template variants) with the ZIP and XML readers in
  * office.ts, RTF with the tokenizer in rtf.ts and HTML with the reader in
- * html.ts, none of which runs or fetches anything from a file. An RTF or
- * HTML file whose bytes say it is something else (sniff.ts) is indexed by
- * its name only. Nothing else is read: old binary Office files, other
- * spreadsheets, and images keep being indexed by name.
+ * html.ts, and the old binary Word, Excel and PowerPoint files (.doc, .xls,
+ * .ppt and their templates) with the compound file reader in cfb.ts and the
+ * readers in legacy-office.ts, none of which runs or fetches anything from a
+ * file. An RTF or HTML file whose bytes say it is something else (sniff.ts)
+ * is indexed by its name only; an old Office name on an RTF, HTML or newer
+ * Office file is read by that file's reader. Nothing else is read: other
+ * spreadsheets, and images, keep being indexed by name.
  */
+
+const NEWER_KIND = { doc: "docx", xls: "xlsx", ppt: "pptx" } as const;
+
+/**
+ * An old binary Office file's text, by what its bytes say it is: a compound
+ * file to the legacy reader, a newer Office file (a ZIP) to the Office
+ * reader as whichever kind it declares, RTF to the RTF reader, and text that
+ * starts as markup to the HTML reader. Anything else has no text, so it is
+ * indexed by its name only.
+ */
+function legacyText(format: "doc" | "xls" | "ppt", bytes: Uint8Array, maxChars: number): string {
+  const kind = sniffFileBytes(bytes);
+  if (kind === "ole") return legacyOfficeText(format, bytes, maxChars);
+  if (kind === "zip") return officeTextAnyKind(NEWER_KIND[format], bytes, maxChars) ?? "";
+  if (kind === "rtf") return rtfText(bytes, maxChars);
+  if (kind === "text" && startsAsMarkup(bytes)) return htmlText(bytes, maxChars);
+  return "";
+}
 
 /** Notion blocks read from one page, at most, and how deep under it. */
 export const NOTION_CONTENT_MAX_BLOCKS = 1000;
@@ -102,6 +124,7 @@ function cut(text: string, maxChars: number): { text: string; truncated: boolean
  */
 export async function fileContentText(format: Exclude<FileContentFormat, "notion_blocks">, bytes: Uint8Array, maxChars: number): Promise<{ text: string; truncated: boolean }> {
   if (format === "docx" || format === "xlsx" || format === "pptx") return cut(officeText(format, bytes, maxChars), maxChars);
+  if (format === "doc" || format === "xls" || format === "ppt") return cut(legacyText(format, bytes, maxChars), maxChars);
   if (format === "rtf") return sniffFileBytes(bytes) === "rtf" ? cut(rtfText(bytes, maxChars), maxChars) : { text: "", truncated: false };
   if (format === "html") return sniffFileBytes(bytes) === "text" ? cut(htmlText(bytes, maxChars), maxChars) : { text: "", truncated: false };
   if (format === "pdf") {

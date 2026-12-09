@@ -970,7 +970,7 @@ describe("PowerPoint speaker notes", () => {
 describe("fileContentText for Office files", () => {
   it("reads the plain, macro-enabled and template Office files, and leaves the old binary ones to their names", () => {
     expect(FILE_CONTENT_EXTENSIONS).toMatchObject({ docx: "docx", docm: "docx", dotx: "docx", dotm: "docx", xlsx: "xlsx", xlsm: "xlsx", xltx: "xlsx", xltm: "xlsx", pptx: "pptx", pptm: "pptx", potx: "pptx", potm: "pptx" });
-    for (const ext of ["doc", "xls", "ppt", "dot", "xlt", "pot", "xlsb", "ppsx", "bin"]) expect(Object.hasOwn(FILE_CONTENT_EXTENSIONS, ext), ext).toBe(false);
+    for (const ext of ["xlsb", "ppsx", "bin"]) expect(Object.hasOwn(FILE_CONTENT_EXTENSIONS, ext), ext).toBe(false);
   });
 
   it("cuts the text at the character limit and marks it truncated", async () => {
