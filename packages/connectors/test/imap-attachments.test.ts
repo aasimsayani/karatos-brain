@@ -10,6 +10,7 @@ import {
   imapFakeBodyStructure,
   imapFakeServer,
   imapFakeSection,
+  syntheticDoc,
   syntheticDocx,
   syntheticPdf,
   testPipeline,
@@ -299,7 +300,7 @@ describe("IMAP attachments chosen", () => {
       ["9", "attachment.pdf", "pdf", "pdf", "pdf"],
       ["10", "Stock.csv", "csv", "spreadsheet", "csv"],
       ["12", "attachment.txt", "txt", "document", "text"],
-      ["15", "Old.doc", "doc", "document", null],
+      ["15", "Old.doc", "doc", "document", "doc"],
       ["16", "Notes.txt", "txt", "document", "text"],
       ["17", "Unsized.pptx", "pptx", "presentation", "pptx"],
     ]);
@@ -567,7 +568,8 @@ describe("IMAP attachments in a sync", () => {
     const rtf: ImapFakePart = { type: "application", subtype: "rtf", disposition: { type: "attachment", params: [["filename*", "utf-8''Repair%20notes.rtf"]] }, content: "{\\rtf1\\ansi Re-tip four prongs\\par}" };
     const page: ImapFakePart = { type: "text", subtype: "html", disposition: { type: "attachment", params: [["filename", "Price list.html"]] }, encoding: "8bit", content: "<h1>Prices</h1><p>Solitaire &amp; band</p>" };
     const old: ImapFakePart = { type: "application", subtype: "msword", disposition: { type: "attachment", params: [["filename", "Old terms.doc"]] }, content: "binary" };
-    box.folders[0]!.messages.push(message(4, "2026-03-05T10:00:00Z", mixed(body(), csv, rtf, page, old), "ops@vendor.example.test"));
+    const quote: ImapFakePart = { type: "application", subtype: "msword", disposition: { type: "attachment", params: [["filename", "Old quote.doc"]] }, content: syntheticDoc(["Synthetic quote for a halo ring"]) };
+    box.folders[0]!.messages.push(message(4, "2026-03-05T10:00:00Z", mixed(body(), csv, rtf, page, old, quote), "ops@vendor.example.test"));
     const out = await drain(connector(imapFakeServer(box), { attachments: { text: true } }).historicalImport(ctx(null)));
     const byName = new Map(files(out).map((e) => [e.payload.name, e.payload]));
     expect(byName.get("Consignment agreement.pdf")).toMatchObject({ textRead: true, text: "Consignment agreement for Test Vendor" });
@@ -576,9 +578,10 @@ describe("IMAP attachments in a sync", () => {
     expect(byName.get("Stock.csv")).toMatchObject({ text: `sku | name\nR-1 | Halo ring =é\nR-2 | ${"Pave band ".repeat(10).trim()}` });
     expect(byName.get("Repair notes.rtf")!.text).toContain("Re-tip four prongs");
     expect(byName.get("Price list.html")!.text).toContain("Solitaire & band");
-    // An old binary Word file is indexed by its name: its format isn't read.
-    expect(byName.get("Old terms.doc")).toMatchObject({ textRead: false, kind: "document" });
-    expect(byName.get("Old terms.doc")!.text).toBeUndefined();
+    // An old binary Word file is read through the legacy Office reader; one whose bytes aren't a Word file gives no text.
+    expect(byName.get("Old terms.doc")).toMatchObject({ kind: "document", text: "" });
+    expect(byName.get("Old quote.doc")).toMatchObject({ textRead: true, kind: "document" });
+    expect(byName.get("Old quote.doc")!.text).toContain("Synthetic quote for a halo ring");
     expect(deadOf(out)).toEqual([]);
     for (const p of byName.values()) expect(p.truncated).toBeUndefined();
     // Text past the limit is cut and marked.
