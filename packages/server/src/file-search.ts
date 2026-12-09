@@ -162,8 +162,8 @@ export interface FileSearchStatus {
   syncing: boolean;
   /** How many FILE_SEARCH_EXCLUDE rules are set. */
   exclusions: number;
-  /** The connectors whose files' text is read (FILE_CONTENT_FETCH), when they have their settings. */
-  content: FileContentSource[];
+  /** The connectors whose files' text is read (FILE_CONTENT_FETCH), when they have their settings, then those whose events carry it (email attachments). */
+  content: string[];
   lastSync: {
     outcome: "succeeded" | "failed";
     startedAt: string;
@@ -203,6 +203,12 @@ export interface FileSearchOptions {
     store: FileContentStore;
     limits?: Partial<FileContentLimits>;
   };
+  /**
+   * The connectors whose files' text comes in their own events and whose
+   * content FILE_CONTENT_FETCH turns on (fileContentInSync): email
+   * attachments. Their text is indexed only while they are listed here.
+   */
+  eventText?: readonly string[];
   now?: () => Date;
   /** Replaced in tests. */
   readEvents?: (memory: MemoryStore, organizationId: string, types: readonly string[]) => Promise<StoredEvent[]>;
@@ -221,6 +227,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
   const content = options.content;
   const contentSources = content ? content.sources.filter((s) => content.fetchers.some((f) => f.source === s)) : [];
   const contentOn = new Set<string>(contentSources);
+  const eventText = new Set<string>(options.eventText ?? []);
   let running: Promise<FileSearchSyncCounts> | null = null;
   let last: FileSearchStatus["lastSync"] = null;
 
@@ -501,12 +508,12 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
     const startedAt = now().toISOString();
     try {
       const events = await read(options.memory, options.organizationId, contentSources.includes("notion") ? FILE_CONTENT_EVENT_TYPES : FILE_SEARCH_EVENT_TYPES);
-      let corpus = fileDocuments(events, exclusions);
+      let corpus = fileDocuments(events, exclusions, undefined, [], eventText);
       let contentCounts: FileContentSyncCounts | null = null;
       if (content) {
         const read = await readContents(corpus);
         contentCounts = read.counts;
-        if (read.texts.size || read.pages.length) corpus = fileDocuments(events, exclusions, read.texts, read.pages);
+        if (read.texts.size || read.pages.length) corpus = fileDocuments(events, exclusions, read.texts, read.pages, eventText);
       }
       let held = 0;
       const result = await options.index.sync(corpus.documents, {
@@ -555,7 +562,7 @@ export function createFileSearch(options: FileSearchOptions): FileSearch {
       embedder: options.index.embedder.id,
       syncing: running !== null,
       exclusions: exclusions.length,
-      content: [...contentSources],
+      content: [...contentSources, ...eventText],
       lastSync: last ? { ...last, counts: last.counts ? { ...last.counts, bySystem: { ...last.counts.bySystem }, content: last.counts.content ? { ...last.counts.content } : null } : null } : null,
     }),
   };

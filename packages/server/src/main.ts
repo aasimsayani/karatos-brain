@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { DocumentIndex, integrationStatuses, parseManifest } from "@karatos/core";
+import { DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
 import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
@@ -105,6 +105,8 @@ const fileSearch = createFileSearch({
   organizationId: config.ORGANIZATION_ID,
   exclusions: config.FILE_SEARCH_EXCLUDE,
   content: { sources: config.FILE_CONTENT_FETCH, fetchers: fileContent.fetchers, store: new PostgresFileContentStore(pool) },
+  // Email attachments' text, read by the IMAP connector in its own sync (IMAP_ATTACHMENTS), is indexed while content is on for it.
+  eventText: fileContentInSync(process.env.FILE_CONTENT_FETCH ?? ""),
 });
 const syncFiles = () =>
   fileSearch.sync().then(

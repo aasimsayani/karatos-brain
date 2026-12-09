@@ -17,6 +17,12 @@ import { contentLines, FILE_CONTENT_EXTENSIONS, FILE_CONTENT_MAX_CHARS, isFileCo
  *   text are never read by the connector.
  * - Airtable: each table's name, its base's name and its fields' names.
  *   Records' free text is never read by the connector.
+ * - Email attachments (imap_email), when the operator turns
+ *   IMAP_ATTACHMENTS on: each attachment's name, kind, the message's time
+ *   and folder, and the sender's domain where the connector keeps one.
+ *   With content on for imap_email, the connector reads the attachment's
+ *   text in its own sync and carries it in the event; it is indexed only
+ *   while content stays on for imap_email (`eventText`).
  *
  * Where the owner turns content on (FILE_CONTENT_FETCH), the text inside
  * Dropbox and OneDrive text files and PDFs, and Notion pages' blocks (for a
@@ -29,7 +35,7 @@ import { contentLines, FILE_CONTENT_EXTENSIONS, FILE_CONTENT_MAX_CHARS, isFileCo
  */
 
 /** The connectors whose events are indexed. */
-export const FILE_SEARCH_SOURCES = ["google_workspace", "dropbox", "microsoft_onedrive", "notion", "airtable"] as const;
+export const FILE_SEARCH_SOURCES = ["google_workspace", "dropbox", "microsoft_onedrive", "notion", "airtable", "imap_email"] as const;
 export type FileSearchSource = (typeof FILE_SEARCH_SOURCES)[number];
 
 /** The event types read. */
@@ -53,6 +59,7 @@ const SYSTEM_NAMES: Record<FileSearchSource, string> = {
   microsoft_onedrive: "OneDrive or SharePoint",
   notion: "Notion",
   airtable: "Airtable",
+  imap_email: "an email mailbox (IMAP)",
 };
 
 const KIND_LABELS: Record<string, string> = {
@@ -140,6 +147,11 @@ interface FileState {
   sizeBytes?: number;
   /** Its system says it can't be downloaded (a Dropbox file that isn't, a OneDrive package). */
   undownloadable?: boolean;
+  /** An email attachment: its text as its connector read it, when it did. */
+  text?: { text: string; truncated: boolean };
+  /** An email attachment: its message's direction, and the sender's domain where the connector kept one. */
+  direction?: string;
+  senderDomain?: string;
 }
 
 /**
@@ -255,6 +267,8 @@ export function fileDocuments(
   exclusions: readonly FileExclusion[] = [],
   contents?: ReadonlyMap<string, FileText>,
   pages: readonly FileChildPage[] = [],
+  /** Connectors whose events carry their files' text (email attachments) and whose content is on: that text is indexed. Off for every other. */
+  eventText: ReadonlySet<string> = new Set(),
 ): FileCorpus {
   const counts: FileCorpus["counts"] = { events: 0, cleared: 0, removed: 0, excluded: 0, skipped: 0 };
   const files = new Map<string, FileState>();
@@ -293,7 +307,17 @@ export function fileDocuments(
       const revision = str(p.revision);
       const contentVersion = hash ? `hash:${hash}` : revision ? `rev:${revision}` : modifiedAt ? `time:${modifiedAt}` : undefined;
       const sizeBytes = typeof p.sizeBytes === "number" && Number.isSafeInteger(p.sizeBytes) && p.sizeBytes >= 0 ? p.sizeBytes : undefined;
+      // An email attachment: its folder (INBOX or SENT) is its container, and its text, read in the connector's sync, comes in the event.
+      const mail = source === "imap_email";
+      const folderName = mail ? str(p.folder) : undefined;
+      const direction = mail ? str(p.direction) : undefined;
+      const senderDomain = mail ? str(p.senderDomain) : undefined;
+      const text = mail && typeof p.text === "string" ? { text: p.text.slice(0, FILE_CONTENT_MAX_CHARS), truncated: p.truncated === true || p.text.length > FILE_CONTENT_MAX_CHARS } : undefined;
       files.set(key(source, ref), {
+        ...(folderName ? { containerName: folderName } : {}),
+        ...(direction ? { direction } : {}),
+        ...(senderDomain ? { senderDomain } : {}),
+        ...(text ? { text } : {}),
         source,
         ref,
         removed: false,
@@ -399,7 +423,8 @@ export function fileDocuments(
         ...(file.kind === "page" ? { kind: "row" as const } : {}),
       });
     }
-    const content = format ? contents?.get(id) : undefined;
+    const carried: FileText | undefined = format && file.text && eventText.has(file.source) ? { ...file.text, format } : undefined;
+    const content = format ? (carried ?? contents?.get(id)) : undefined;
     // A Notion page has nothing to be found by but its text; a file whose name was withheld, nothing but its text or Sheets cells.
     if (file.kind === "page" ? !content?.text.trim() : !file.name && !ranges?.size && !content?.text.trim()) {
       if (file.kind !== "page") counts.skipped++;
@@ -483,6 +508,7 @@ function fileDocument(
   const folder = folderNames.join(" / ");
   const describe = [
     `${KIND_LABELS[kind] ?? kind} in ${system}${folder ? `, in ${folder}` : ""}.`,
+    ...(file.source === "imap_email" ? [mailLine(file)] : []),
     ...(file.extension ? [`Extension ${file.extension}.`] : []),
     ...(file.columns?.length ? [`${kind === "table" ? "Fields" : "Properties"}: ${file.columns.map(plainLine).filter(Boolean).join(", ")}.`] : []),
   ].join(" ");
@@ -532,6 +558,13 @@ function fileDocument(
   })!;
   const text = lines.join("\n");
   return { id: fileDocumentId(file.source, file.ref), title, version: textVersion(`${text}\n${JSON.stringify(details)}`), source: file.source, text, details };
+}
+
+/** What an email attachment says of its message: that it is one, which way it went, when, and the sender's domain where it was kept. */
+function mailLine(file: FileState): string {
+  const day = file.modifiedAt?.slice(0, 10);
+  const way = file.direction === "sent" ? "sent" : "received";
+  return `Email attachment, ${way}${day ? ` on ${day}` : ""}${file.senderDomain ? ` from ${plainLine(file.senderDomain)}` : ""}.`;
 }
 
 /**

@@ -71,7 +71,7 @@ describe("parseFileSearchExclusions", () => {
   });
 
   it("names a bad entry by its position, never its text", () => {
-    expect(() => parseFileSearchExclusions("dropbox, shopify")).toThrow("entry 2 must start with one of google_workspace, dropbox, microsoft_onedrive, notion, airtable or *");
+    expect(() => parseFileSearchExclusions("dropbox, shopify")).toThrow("entry 2 must start with one of google_workspace, dropbox, microsoft_onedrive, notion, airtable, imap_email or *");
     expect(() => parseFileSearchExclusions("*")).toThrow("entry 1: * needs a folder, such as *:Payroll");
     expect(() => parseFileSearchExclusions("dropbox:")).toThrow("entry 1 needs a folder of 1 to 255 characters with no control characters");
     expect(() => parseFileSearchExclusions("dropbox:  ")).toThrow("entry 1 needs a folder");
@@ -405,5 +405,71 @@ describe("DocumentIndex with business files", () => {
     const many = new DocumentIndex({ store: new InMemoryDocChunkStore(), organizationId: ORG, distinct: "document" });
     await many.sync([...fileDocuments(sheet).documents, ...fileDocuments([driveFile("t", "Stock count", "pdf")]).documents]);
     expect((await many.search("stock", 2)).map((h) => h.documentId).sort()).toEqual([fileDocumentId("google_workspace", "gdrive:file:s"), fileDocumentId("google_workspace", "gdrive:file:t")]);
+  });
+});
+
+describe("email attachments in file search", () => {
+  const attachment = (id: string, over: Record<string, unknown> = {}, receivedAt = T1) =>
+    event("imap_email", "document.file_updated", {
+      system: "IMAP",
+      fileId: `imap_email:attachment:${id}`,
+      name: "Consignment agreement.pdf",
+      kind: "pdf",
+      extension: "pdf",
+      sizeBytes: 702,
+      modifiedAt: "2026-03-01T10:00:00.000Z",
+      folder: "INBOX",
+      direction: "received",
+      senderDomain: "vendor.example.test",
+      messageId: "imap_email:message:abc",
+      textRead: true,
+      text: "Consignment terms for Test Vendor\nNet 30",
+      ...over,
+    }, receivedAt);
+
+  it("indexes an attachment by its name, kind, the message's day and way, folder and sender's domain, and its text only while content is on", () => {
+    const off = fileDocuments([attachment("a1")]);
+    expect(off.documents).toHaveLength(1);
+    const doc = off.documents[0]!;
+    expect(doc.id).toBe(fileDocumentId("imap_email", "imap_email:attachment:a1"));
+    expect(doc.source).toBe("imap_email");
+    expect(doc.text).toBe("# Consignment agreement.pdf\n\nPDF in an email mailbox (IMAP), in INBOX. Email attachment, received on 2026-03-01 from vendor.example.test. Extension pdf.");
+    expect(doc.details).toMatchObject({ system: "imap_email", fileId: "imap_email:attachment:a1", kind: "pdf", content: "metadata", folder: "INBOX", modifiedAt: "2026-03-01T10:00:00.000Z" });
+    expect(doc.details!.link).toBeUndefined();
+    // No fetcher reads it: its text comes in the event.
+    expect(off.candidates).toEqual([]);
+    const on = fileDocuments([attachment("a1")], [], undefined, [], new Set(["imap_email"])).documents[0]!;
+    expect(on.text).toContain("## Contents\n\nConsignment terms for Test Vendor\nNet 30");
+    expect(on.details).toMatchObject({ content: "file_text" });
+    expect(on.details!.truncated).toBeUndefined();
+    // Another connector's event text is never read.
+    const other = event("dropbox", "document.file_updated", { fileId: "dropbox:file:x", name: "Terms.pdf", kind: "pdf", extension: "pdf", text: "never", folder: "INBOX" });
+    expect(fileDocuments([other], [], undefined, [], new Set(["dropbox", "imap_email"])).documents[0]!.text).not.toContain("never");
+    expect(fileDocuments([other]).documents[0]!.details!.folder).toBeUndefined();
+  });
+
+  it("says sent, leaves out a domain it wasn't given, and cuts text past the limit", () => {
+    const sent = fileDocuments([attachment("a2", { direction: "sent", folder: "SENT", senderDomain: undefined, modifiedAt: undefined, text: "x".repeat(FILE_MAX_TEXT_CHARS * 3), truncated: undefined })], [], undefined, [], new Set(["imap_email"])).documents[0]!;
+    expect(sent.text).toContain("PDF in an email mailbox (IMAP), in SENT. Email attachment, sent. Extension pdf.");
+    expect(sent.details!.truncated).toBe("true");
+    const marked = fileDocuments([attachment("a3", { text: "short", truncated: true })], [], undefined, [], new Set(["imap_email"])).documents[0]!;
+    expect(marked.details!.truncated).toBe("true");
+    const notText = fileDocuments([attachment("a4", { text: 42 })], [], undefined, [], new Set(["imap_email"])).documents[0]!;
+    expect(notText.details!.content).toBe("metadata");
+    // An old Word file's text isn't a format file search reads, even if an event carried some.
+    const doc = fileDocuments([attachment("a5", { name: "Old.doc", extension: "doc", kind: "document" })], [], undefined, [], new Set(["imap_email"])).documents[0]!;
+    expect(doc.details!.content).toBe("metadata");
+    const domain = fileDocuments([attachment("a6", { senderDomain: "## vendor.example.test" })]).documents[0]!;
+    expect(domain.text).toContain("from vendor.example.test.");
+  });
+
+  it("leaves attachments out by source or folder, and counts them by system", () => {
+    const events = [attachment("a1"), attachment("a2", { folder: "SENT", name: "Quote.pdf" })];
+    expect(fileDocuments(events, parseFileSearchExclusions("imap_email")).documents).toEqual([]);
+    expect(fileDocuments(events, parseFileSearchExclusions("imap_email:sent")).documents.map((d) => d.title)).toEqual(["Consignment agreement.pdf"]);
+    expect(fileDocuments(events, parseFileSearchExclusions("*:INBOX")).documents.map((d) => d.title)).toEqual(["Quote.pdf"]);
+    // The same file met again keeps one document, as its latest event says.
+    const twice = fileDocuments([attachment("a1"), attachment("a1", { name: "Agreement (signed).pdf" }, T2)]);
+    expect(twice.documents.map((d) => d.title)).toEqual(["Agreement (signed).pdf"]);
   });
 });
