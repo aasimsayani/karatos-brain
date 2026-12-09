@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { FILE_CONTENT_MAX_BYTES, FILE_CONTENT_MAX_CHARS, FILE_CONTENT_SYNC_MAX_BYTES, FILE_CONTENT_SYNC_MAX_FILES, runSync, type SourceBatch } from "@karatos/core";
 import { RETAIL_DEPARTMENTS, combineDepartments } from "@karatos/retail";
@@ -226,6 +227,8 @@ describe("IMAP attachment names", () => {
     expect(imapParameter(p(["filename*", "''a%4"]), "filename")).toBe("a%4");
     expect(imapParameter(p(["filename*1", "sizes.pdf"], ["filename*0*", "utf-8''Ring%20"]), "filename")).toBe("Ring sizes.pdf");
     expect(imapParameter(p(["filename*0", "Ring "], ["filename*1*", "%C3%A9.pdf"], ["filename*3", "never"]), "filename")).toBe("Ring é.pdf");
+    // The first segment's charset holds for the encoded ones after it.
+    expect(imapParameter(p(["filename*0*", "iso-8859-1''Bague%20"], ["filename*1*", "%E9.pdf"]), "filename")).toBe("Bague é.pdf");
     expect(imapParameter(p(["filename", "=?utf-8?B?w6l0w6kucGRm?="]), "filename")).toBe("été.pdf");
     expect(imapParameter(p(["filename", "plain.pdf"], ["name", "other.pdf"]), "filename")).toBe("plain.pdf");
     expect(imapParameter(p(["name", "other.pdf"]), "filename")).toBeNull();
@@ -245,6 +248,8 @@ describe("IMAP attachment names", () => {
     expect(imapCleanName(null)).toBeNull();
     expect(imapCleanName(`${"é".repeat(300)}.pdf`)).toBe("é".repeat(IMAP_ATTACHMENT_NAME_MAX));
     expect(imapCleanName(`${"x".repeat(254)} y.pdf`)).toBe("x".repeat(254));
+    // Leading white space isn't counted against the 255.
+    expect(imapCleanName(` ${"x".repeat(300)}`)).toHaveLength(IMAP_ATTACHMENT_NAME_MAX);
   });
 
   it("takes letters and digits after the last dot as the extension, lower-cased", () => {
@@ -457,6 +462,13 @@ describe("IMAP client parts", () => {
     expect(server.lines.slice(-4)).toEqual([`K4 UID FETCH 1:3 ${IMAP_FETCH_ITEMS}`, `K5 UID FETCH 1:3 ${IMAP_FETCH_ITEMS_WITH_STRUCTURE}`, "K6 UID FETCH 1 (UID BODY.PEEK[2])", "K7 UID FETCH 3 (UID BODY.PEEK[4])"]);
     readOnly(server, before);
     await expect(connection.part(0, "1")).rejects.toThrow(ImapConfigError);
+    await expect(connection.part(4294967296, "1")).rejects.toThrow("an attachment is fetched from one message, by its UID");
+    // BODYSTRUCTURE a server sends unasked is left out.
+    const unasked = imapFakeServer(mailbox(), { script: (c) => (c.command === "UID FETCH" ? '* 1 FETCH (UID 1 FLAGS () BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 1 1))\r\n{tag} OK done\r\n' : undefined) });
+    const u = await clientFor(unasked).open();
+    expect((await u.fetch("1"))[0]).not.toHaveProperty("structure");
+    expect((await u.fetch("1", { structure: true }))[0]).toHaveProperty("structure");
+    await u.close();
     await connection.close();
   });
 
@@ -527,7 +539,9 @@ describe("IMAP attachments in a sync", () => {
       // The same PDF, sent on under another name, is the same file, already in this sync.
     ]);
     expect(found[0]!.payload.fileId).toMatch(/^imap_email:attachment:[0-9a-f]{32}$/);
-    expect(found[0]!.payload.fileId).not.toContain(Buffer.from(PDF).toString("hex").slice(0, 16));
+    // A keyed digest: never the sha256 itself, which could be matched against a known file.
+    const sha = createHash("sha256").update(PDF).digest("hex");
+    expect(found[0]!.payload.fileId).not.toContain(sha.slice(0, 16));
     expect(found[0]!.payload).toMatchObject({ sizeBytes: PDF.length, textRead: false, system: "IMAP" });
     expect(found[0]!.payload.messageId).toBe(eventsOf(out).find((e) => e.type === "communication.message_logged" && e.payload.sentAt === "2026-03-01T10:00:00.000Z")!.payload.messageId);
     for (const e of found) {
@@ -620,6 +634,12 @@ describe("IMAP attachments in a sync", () => {
     expect(server.lines.filter((l) => l.includes("(UID BODY.PEEK["))).toEqual(["K7 UID FETCH 1 (UID BODY.PEEK[3])", "K11 UID FETCH 1 (UID BODY.PEEK[2])"]);
     // Name-only attachments are keyed by their place, so each is its own.
     expect(new Set(found.map((e) => e.payload.fileId)).size).toBe(3);
+    // A part exactly at the limit on the wire is still downloaded.
+    const edge = mailbox();
+    edge.folders[0]!.messages[0]!.parts!.parts![1]!.size = imapEncodedSize(600);
+    const atEdge = imapFakeServer(edge);
+    await drain(connector(atEdge, { attachments: { text: false, limits: { maxBytes: 600 } } }).historicalImport(ctx(null)));
+    expect(atEdge.lines.filter((l) => l.includes("(UID BODY.PEEK[2])"))).toHaveLength(2);
     // One the reader can't keep is indexed by name too.
     const literal = await drain(connector(imapFakeServer(mailbox()), { maxLiteral: 300, attachments: { text: true } }).historicalImport(ctx(null)));
     expect(files(literal).map((e) => e.payload.textRead)).toEqual([false, false, false]);
@@ -679,10 +699,10 @@ describe("IMAP attachments in a sync", () => {
     const box = mailbox();
     const server = imapFakeServer(box);
     const out = await drain(connector(server, { attachments: { text: false, limits: { perSync: 1 } } }).historicalImport(ctx(null)));
-    expect(files(out).map((e) => [e.payload.name, e.payload.sizeBytes ?? null])).toEqual([
-      ["Consignment agreement.pdf", PDF.length],
-      ["Appraisal.docx", null],
-      ["Agreement (signed).pdf", null],
+    expect(files(out).map((e) => [e.payload.name, e.payload.sizeBytes ?? null, e.payload.direction, e.payload.folder])).toEqual([
+      ["Consignment agreement.pdf", PDF.length, "received", "INBOX"],
+      ["Appraisal.docx", null, "received", "INBOX"],
+      ["Agreement (signed).pdf", null, "sent", "SENT"],
     ]);
     expect(server.lines.filter((l) => l.includes("(UID BODY.PEEK["))).toHaveLength(1);
     const bytes = await drain(connector(imapFakeServer(mailbox()), { attachments: { text: false, limits: { bytesPerSync: 2 * PDF.length } } }).historicalImport(ctx(null)));
@@ -705,6 +725,13 @@ describe("IMAP attachments in a sync", () => {
     expect(files(second).map((e) => e.payload.name)).toEqual(["Second.pdf", "Agreement (signed).pdf"]);
     expect(two.lines.filter((l) => l.includes("UID FETCH 4:*"))).toHaveLength(1);
     expect(JSON.parse(second.at(-1)!.cursor).step).toBe("done");
+    // The byte limit stops it the same way: message 4's PDF wouldn't fit in what message 1 left.
+    const bytesLeft = await drain(connector(imapFakeServer(recent), { attachments: { text: false, limits: { bytesPerSync: 2500 } } }).incrementalSync(ctx(null)));
+    expect(files(bytesLeft).map((e) => [e.payload.name, e.payload.sizeBytes === undefined])).toEqual([
+      ["Consignment agreement.pdf", false],
+      ["Appraisal.docx", false],
+    ]);
+    expect(JSON.parse(bytesLeft.at(-1)!.cursor).folders.inbox.lastUid).toBe(3);
     // The first message of a sync always goes ahead, even past the limit, so a sync always moves on.
     const tight = await drain(connector(imapFakeServer(recent), { attachments: { text: false, limits: { bytesPerSync: 10 } } }).incrementalSync(ctx(null)));
     expect(files(tight).map((e) => [e.payload.name, e.payload.sizeBytes === undefined])).toEqual([

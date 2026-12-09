@@ -312,7 +312,7 @@ export function fileDocuments(
       const folderName = mail ? str(p.folder) : undefined;
       const direction = mail ? str(p.direction) : undefined;
       const senderDomain = mail ? str(p.senderDomain) : undefined;
-      const text = mail && typeof p.text === "string" ? { text: p.text.slice(0, FILE_CONTENT_MAX_CHARS), truncated: p.truncated === true || p.text.length > FILE_CONTENT_MAX_CHARS } : undefined;
+      const text = mail && typeof p.text === "string" ? { text: p.text.slice(0, FILE_CONTENT_MAX_CHARS), truncated: p.truncated === true } : undefined;
       files.set(key(source, ref), {
         ...(folderName ? { containerName: folderName } : {}),
         ...(direction ? { direction } : {}),
