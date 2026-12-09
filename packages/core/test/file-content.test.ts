@@ -5,7 +5,9 @@ import {
   fileContentFailureId,
   FILE_CONTENT_LIMITS,
   FILE_CONTENT_MAX_CHARS,
+  FILE_CONTENT_IN_SYNC_SOURCES,
   FILE_CONTENT_METADATA_ONLY,
+  fileContentInSync,
   FILE_CONTENT_SOURCES,
   fileDocuments,
   fileLink,
@@ -51,9 +53,23 @@ describe("parseFileContentSetting", () => {
   it("turns down a metadata-only connector or anything else, by position and never by text", () => {
     expect(() => parseFileContentSetting("dropbox, google_workspace")).toThrow("entry 2 names a connector whose files are indexed by their names only");
     expect(() => parseFileContentSetting("airtable")).toThrow("entry 1 names a connector");
-    expect(() => parseFileContentSetting("dropbox, s3cr3t-value")).toThrow(/^entry 2 must be on, off or one of dropbox, microsoft_onedrive, notion$/);
+    expect(() => parseFileContentSetting("dropbox, s3cr3t-value")).toThrow(/^entry 2 must be on, off or one of dropbox, microsoft_onedrive, notion, imap_email$/);
     expect(() => parseFileContentSetting("on, dropbox")).toThrow("entry 1 must be");
     expect(Object.keys(FILE_CONTENT_METADATA_ONLY).sort()).toEqual(["airtable", "google_workspace"]);
+    expect(() => parseFileContentSetting("airtable")).toThrow("content can be read from dropbox, microsoft_onedrive, notion, imap_email");
+  });
+
+  it("takes imap_email, whose attachments' text the connector reads in its own sync, and gives it apart from the fetched ones", () => {
+    expect(FILE_CONTENT_IN_SYNC_SOURCES).toEqual(["imap_email"]);
+    expect(parseFileContentSetting("imap_email, notion, IMAP_EMAIL")).toEqual(["notion"]);
+    expect(fileContentInSync("imap_email, notion, IMAP_EMAIL")).toEqual(["imap_email"]);
+    expect(fileContentInSync("on")).toEqual(["imap_email"]);
+    expect(fileContentInSync("off")).toEqual([]);
+    expect(fileContentInSync("")).toEqual([]);
+    expect(fileContentInSync("dropbox")).toEqual([]);
+    expect(parseFileContentSetting("on")).not.toContain("imap_email");
+    expect(() => fileContentInSync("imap_email, gmail")).toThrow("entry 2 must be on, off or one of");
+    expect(() => fileContentInSync("google_workspace")).toThrow("entry 1 names a connector");
   });
 });
 

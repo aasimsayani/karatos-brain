@@ -1,8 +1,21 @@
 import type { Connector, SourceBatch, SyncContext, WriteAction } from "@karatos/core";
 import { createHash } from "node:crypto";
+import { fileContentText } from "../files/content.js";
+import {
+  IMAP_ATTACHMENT_LIMITS,
+  imapAttachments,
+  imapBodyParts,
+  imapDecodeTransfer,
+  imapEncodedSize,
+  imapErrorLine,
+  isImapAttachmentExcluded,
+  type ImapAttachment,
+  type ImapAttachmentExclusion,
+  type ImapAttachmentLimits,
+} from "./attachments.js";
 import { imapClient, imapSettings, type ImapClient, type ImapClientOptions, type ImapConnection, type ImapFetched, type ImapFolder } from "./client.js";
-import { imapNormalizer, type ImapEmailEvent, type ImapRole } from "./normalize.js";
-import { imapSequenceSet } from "./protocol.js";
+import { imapNormalizer, type ImapEmailEvent, type ImapMessagePlace, type ImapRole } from "./normalize.js";
+import { IMAP_MAX_LITERAL, ImapLiteralTooLarge, imapSequenceSet } from "./protocol.js";
 
 /**
  * Any other mailbox, over IMAP: one mailbox's INBOX and Sent folder, read
@@ -24,6 +37,21 @@ import { imapSequenceSet } from "./protocol.js";
  * that folder is read again from five years back; messages already stored
  * come back as duplicates. Flags that change on a message already read, and
  * messages deleted later, aren't seen.
+ *
+ * With attachments turned on (IMAP_ATTACHMENTS, off by default), each
+ * message is fetched with its BODYSTRUCTURE too, and its attachments that
+ * file search can index (attachments.ts) are fetched one at a time with
+ * BODY.PEEK[section], so the message is never marked read. Each becomes a
+ * document.file_updated event in the same batch as its message, keyed by
+ * a keyed digest of its bytes' sha256, so the same file sent many times is
+ * one file. With content on for imap_email (FILE_CONTENT_FETCH), its text
+ * is read with file search's readers and carried in that event. A sync
+ * downloads at most `perSync` attachments and `bytesPerSync` bytes: past
+ * that, an incremental sync stops at the message and the next one goes on
+ * from it, and the historical import (which runs once) indexes the rest by
+ * name. An attachment over `maxBytes` is indexed by name; one that can't
+ * be fetched or decoded, or whose text can't be read, is dead-lettered with
+ * its name and why.
  */
 
 /** Declared so they can be gated and audited, as Gmail's are; none runs while writes are off, and the client has no command that could. */
@@ -72,7 +100,24 @@ export interface ImapEmailOptions extends ImapClientOptions {
   now?: () => Date;
   /** Replaced in tests. */
   client?: ImapClient;
+  /**
+   * IMAP_ATTACHMENTS: the messages' attachments as files for file search.
+   * Left out, nothing past the header fields is ever fetched. `text` is
+   * whether content is on for imap_email (FILE_CONTENT_FETCH).
+   */
+  attachments?: { text: boolean; exclude?: readonly ImapAttachmentExclusion[]; limits?: Partial<ImapAttachmentLimits> } | undefined;
 }
+
+/** What a sync may still download: attachments, bytes, and the files already read in it. */
+interface AttachmentBudget {
+  files: number;
+  bytes: number;
+  /** Attachments downloaded so far in this sync. */
+  used: number;
+  /** The files read in this sync, by digest. */
+  seen: Set<string>;
+}
+
 
 const MESSAGE = "IMAP checkpoint is not in the expected shape";
 const STEPS = ["folders", "inbox", "sent", "done"];
@@ -142,7 +187,12 @@ export function imapEmailConnector(options: ImapEmailOptions): Connector {
   if (!Number.isInteger(lookbackHours) || lookbackHours < 1) throw new Error("incrementalLookbackHours must be a positive whole number");
   const batchSize = options.batchSize ?? IMAP_BATCH_SIZE;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 500) throw new Error("batchSize must be a whole number from 1 to 500");
-  const client = options.client ?? imapClient(options);
+  const attachments = options.attachments;
+  const limits: ImapAttachmentLimits = { ...IMAP_ATTACHMENT_LIMITS, ...attachments?.limits };
+  for (const [name, value] of Object.entries(limits)) if (!Number.isInteger(value) || value < 1) throw new Error(`attachment limit ${name} must be a positive whole number`);
+  const encodedMax = imapEncodedSize(limits.maxBytes);
+  // With attachments on, the reader keeps literals as long as the largest attachment read; header fields over 64 KiB are still dead-lettered.
+  const client = options.client ?? imapClient(attachments && options.maxLiteral === undefined ? { ...options, maxLiteral: Math.max(encodedMax, IMAP_MAX_LITERAL) } : options);
   const now = options.now ?? (() => new Date());
   const label = imapAccountLabel(settings.host, settings.port, settings.username);
   const yearsAgo = () => {
@@ -150,6 +200,83 @@ export function imapEmailConnector(options: ImapEmailOptions): Connector {
     start.setUTCFullYear(start.getUTCFullYear() - historyYears);
     return start;
   };
+
+  /**
+   * A message's attachments as events: read within the budget, else by
+   * name (historical), or "stop" when an incremental sync should end before
+   * this message and pick it up next time.
+   */
+  async function attachmentEvents(
+    mailbox: ImapConnection,
+    place: ImapMessagePlace,
+    message: ImapFetched,
+    mode: "historical" | "incremental",
+    budget: AttachmentBudget,
+    receivedAt: string,
+  ): Promise<ImapEmailEvent[] | "stop"> {
+    if (!attachments) return [];
+    const about = normalizer.about(place, message);
+    if (!about || isImapAttachmentExcluded(attachments.exclude ?? [], about.senderDomain, { mailbox: place.mailbox, label: about.folder })) return [];
+    const parts = imapBodyParts(message.structure);
+    if (!parts) return [];
+    const { chosen } = imapAttachments(parts, limits.perMessage);
+    const fits = (a: ImapAttachment) => a.part.size === null || a.part.size <= encodedMax;
+    const wanted = chosen.filter(fits);
+    const bytes = wanted.reduce((n, a) => n + (a.part.size ?? 0), 0);
+    // An incremental sync that has read something stops before a message that won't fit, and the next sync reads it. The first message always goes ahead, so a sync always moves on.
+    if (mode === "incremental" && budget.used > 0 && (wanted.length > budget.files || bytes > budget.bytes)) return "stop";
+    const out: ImapEmailEvent[] = [];
+    const byName = (a: ImapAttachment) =>
+      normalizer.attachment(
+        { digest: normalizer.attachmentDigest("part", `${place.mailbox}:${place.uidValidity}:${message.uid}:${a.part.section}`), name: a.name, kind: a.kind, extension: a.extension, sizeBytes: null },
+        about,
+        receivedAt,
+      );
+    for (const a of chosen) {
+      if (!fits(a) || budget.files < 1 || budget.bytes < (a.part.size ?? 0)) {
+        out.push(byName(a));
+        continue;
+      }
+      budget.files--;
+      budget.used++;
+      const raw = await mailbox.part(message.uid, a.part.section);
+      if (raw === null) {
+        out.push(normalizer.unreadableAttachment(place, message.uid, a.part.section, a.name, "the server didn't return the attachment", receivedAt));
+        continue;
+      }
+      if (raw instanceof ImapLiteralTooLarge) {
+        budget.bytes -= raw.size;
+        out.push(byName(a));
+        continue;
+      }
+      budget.bytes -= raw.length;
+      let decoded: Uint8Array;
+      try {
+        decoded = imapDecodeTransfer(a.part.encoding, raw);
+      } catch (error) {
+        out.push(normalizer.unreadableAttachment(place, message.uid, a.part.section, a.name, imapErrorLine(error), receivedAt), byName(a));
+        continue;
+      }
+      if (decoded.length > limits.maxBytes) {
+        out.push(byName(a));
+        continue;
+      }
+      const digest = normalizer.attachmentDigest("sha256", createHash("sha256").update(decoded).digest("hex"));
+      // The same file met again in this sync is already in it; in a later sync it is a duplicate.
+      if (budget.seen.has(digest)) continue;
+      budget.seen.add(digest);
+      let text: { text: string; truncated: boolean } | undefined;
+      if (attachments.text && a.format) {
+        try {
+          text = await fileContentText(a.format, decoded, limits.maxChars);
+        } catch (error) {
+          out.push(normalizer.unreadableAttachment(place, message.uid, a.part.section, a.name, imapErrorLine(error), receivedAt));
+        }
+      }
+      out.push(normalizer.attachment({ digest, name: a.name, kind: a.kind, extension: a.extension, sizeBytes: decoded.length, ...(text ? { text } : {}) }, about, receivedAt));
+    }
+    return out;
+  }
 
   async function* pages(mode: "historical" | "incremental", context: SyncContext): AsyncIterable<SourceBatch> {
     const saved = parseImapCursor(context.cursor);
@@ -165,6 +292,8 @@ export function imapEmailConnector(options: ImapEmailOptions): Connector {
       c = { pass: "incremental", account: label, step: "folders", since: new Date(now().getTime() - lookbackHours * HOUR_MS).toISOString(), folders };
     }
     const receivedAt = now().toISOString();
+    const budget: AttachmentBudget = { files: limits.perSync, bytes: limits.bytesPerSync, used: 0, seen: new Set() };
+    const fetchOptions = attachments ? { structure: true } : undefined;
     let connection: ImapConnection | null = null;
     const open = async () => (connection ??= await client.open());
     const batch = (events: ImapEmailEvent[]): SourceBatch => ({ events, cursor: JSON.stringify(c) });
@@ -194,7 +323,7 @@ export function imapEmailConnector(options: ImapEmailOptions): Connector {
 
         let groups: { uids: number[]; messages: ImapFetched[] | null }[];
         if (tail) {
-          groups = chunk(await mailbox.fetch({ after: state.lastUid }), batchSize).map((messages) => ({ uids: messages.map((m) => m.uid), messages }));
+          groups = chunk(await mailbox.fetch({ after: state.lastUid }, fetchOptions), batchSize).map((messages) => ({ uids: messages.map((m) => m.uid), messages }));
         } else {
           const since = restarted && mode === "incremental" ? yearsAgo() : new Date(c.since);
           groups = chunk(await mailbox.search(since, state.lastUid), batchSize).map((uids) => ({ uids, messages: null }));
@@ -208,8 +337,19 @@ export function imapEmailConnector(options: ImapEmailOptions): Connector {
         }
         for (let i = 0; i < groups.length; i++) {
           const group = groups[i]!;
-          const messages = group.messages ?? (await mailbox.fetch(imapSequenceSet(group.uids)));
-          const events = messages.flatMap((m) => normalizer.message(place, m, receivedAt));
+          const messages = group.messages ?? (await mailbox.fetch(imapSequenceSet(group.uids), fetchOptions));
+          const events: ImapEmailEvent[] = [];
+          for (const m of messages) {
+            const files = await attachmentEvents(mailbox, place, m, mode, budget, receivedAt);
+            if (files === "stop") {
+              // Everything below this message is read; the next sync starts with it.
+              state = { ...state, lastUid: Math.max(state.lastUid, m.uid - 1) };
+              c = { ...c, step: role, folders: { ...c.folders, [role]: state } };
+              yield batch(events);
+              return;
+            }
+            events.push(...normalizer.message(place, m, receivedAt), ...files);
+          }
           // Every UID searched or fetched is past the last one read.
           state = { ...state, lastUid: Math.max(...group.uids) };
           const last = i === groups.length - 1;

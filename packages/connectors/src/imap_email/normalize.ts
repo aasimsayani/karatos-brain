@@ -17,8 +17,9 @@ import { ImapLiteralTooLarge, imapInternalDate } from "./protocol.js";
  * its thread's references, INTERNALDATE (as Gmail's internalDate),
  * direction (sent for the Sent folder), recipient counts and labels in
  * Gmail's names: the folder (INBOX or SENT), UNREAD for a message without
- * \Seen and STARRED for one with \Flagged. Dropped: bodies and attachments
- * (never fetched), subjects (never asked for), keywords and the \Answered
+ * \Seen and STARRED for one with \Flagged. Dropped: bodies (never fetched),
+ * attachments (fetched only with IMAP_ATTACHMENTS on, as file events of
+ * their own: see attachment()), subjects (never asked for), keywords and the \Answered
  * flag, display names and every raw address. Each address becomes the same
  * correspondent reference Gmail's does, from Gmail's own helper, under
  * CORRESPONDENT_HASH_KEY, with the domain kept only for businesses.
@@ -52,7 +53,7 @@ export interface ImapEmailEvent {
   payload: Record<string, unknown>;
 }
 
-export const IMAP_EMAIL_EVENTS = { message: "communication.message_logged", label: "communication.label_updated" } as const;
+export const IMAP_EMAIL_EVENTS = { message: "communication.message_logged", label: "communication.label_updated", attachment: "document.file_updated" } as const;
 
 /** The folders read, by what they are for, and the label each gives. */
 export type ImapRole = "inbox" | "sent";
@@ -66,7 +67,7 @@ export const IMAP_HEADER_MAX = 64 * 1024;
 const SYSTEM = "IMAP";
 const short = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
 const defined = (fields: Record<string, unknown>) => Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
-export const imapRef = (kind: "message" | "thread" | "label", id: string) => `imap_email:${kind}:${id}`;
+export const imapRef = (kind: "message" | "thread" | "label" | "attachment", id: string) => `imap_email:${kind}:${id}`;
 
 function event(key: string, type: string, occurredAt: string | undefined, receivedAt: string, payload: Record<string, unknown>): ImapEmailEvent {
   // Keys are made of hex, folder labels and ":", so they make ids as they are.
@@ -87,6 +88,32 @@ export interface ImapNormalizeOptions {
   ownAddress?: string | undefined;
 }
 
+/** What an attachment keeps of the message it came with. */
+export interface ImapAttachmentMessage {
+  /** The message's reference, as its message event has it. */
+  messageRef: string;
+  sentAt: string;
+  direction: "sent" | "received";
+  /** INBOX or SENT. */
+  folder: string;
+  /** The sender's domain where the message event keeps it: a business's, never a consumer mail service's. */
+  keptDomain?: string;
+  /** The sender's domain as written, only to match IMAP_ATTACHMENTS_EXCLUDE; never kept. */
+  senderDomain?: string;
+}
+
+/** One attachment as file search indexes it. */
+export interface ImapAttachmentFile {
+  /** A keyed digest of its bytes' sha256, so the same file sent twice is one file; or of its message and part, when it wasn't downloaded. */
+  digest: string;
+  name: string;
+  kind: string;
+  extension: string;
+  sizeBytes: number | null;
+  /** Its text, read with file search's readers, when content is on for imap_email and its format is read. */
+  text?: { text: string; truncated: boolean };
+}
+
 export function imapNormalizer(correspondentKey: string, options: ImapNormalizeOptions = {}) {
   // Gmail's normalizer checks both keys and makes the correspondent and customer references.
   const { correspondent, customerRefs } = gmailNormalizer({ correspondentKey, customerKey: options.customerKey });
@@ -101,6 +128,23 @@ export function imapNormalizer(correspondentKey: string, options: ImapNormalizeO
     return { list: addresses.slice(0, MAX_ADDRESSES).map(correspondent), count: addresses.length, addresses: addresses.slice(0, MAX_ADDRESSES) };
   }
 
+  /** The header fields and time of a message that reads, or what is wrong with it. */
+  function read(message: ImapFetched): { problems: string[] } | { problems: null; sentAt: string; fields: Map<string, string[]> } {
+    const problems: string[] = [];
+    const sentAt = imapInternalDate(message.internalDate);
+    if (!sentAt) problems.push("message has no INTERNALDATE that reads");
+    const header = message.header;
+    if (header === null) problems.push("the server didn't return the message's header fields");
+    else if (header instanceof ImapLiteralTooLarge || header.length > IMAP_HEADER_MAX) problems.push(`the message's header fields are longer than ${IMAP_HEADER_MAX} bytes`);
+    if (problems.length) return { problems };
+    return { problems: null, sentAt: sentAt!, fields: parseHeaderBlock(header as Uint8Array) };
+  }
+
+  const messageKey = (place: ImapMessagePlace, message: ImapFetched, fields: Map<string, string[]>) => {
+    const own = messageIds(fields.get("message-id"))[0];
+    return own ? keyed("message", own) : keyed("uid", `${place.mailbox}:${place.uidValidity}:${message.uid}`);
+  };
+
   return {
     /**
      * The event for one fetched message, none for a draft, or a dead letter.
@@ -111,21 +155,17 @@ export function imapNormalizer(correspondentKey: string, options: ImapNormalizeO
     message(place: ImapMessagePlace, message: ImapFetched, receivedAt: string): ImapEmailEvent[] {
       const flags = new Set(message.flags.map((f) => f.toLowerCase()));
       if (flags.has("\\draft")) return [];
-      const problems: string[] = [];
-      const sentAt = imapInternalDate(message.internalDate);
-      if (!sentAt) problems.push("message has no INTERNALDATE that reads");
-      const header = message.header;
-      if (header === null) problems.push("the server didn't return the message's header fields");
-      else if (header instanceof ImapLiteralTooLarge || header.length > IMAP_HEADER_MAX) problems.push(`the message's header fields are longer than ${IMAP_HEADER_MAX} bytes`);
-      if (problems.length) {
+      const parsed = read(message);
+      if (parsed.problems) {
+        const header = message.header;
         const size = header instanceof ImapLiteralTooLarge ? header.size : header === null ? 0 : header.length;
         const digest = createHash("sha256").update(JSON.stringify([place.role, place.uidValidity, message.uid, message.internalDate, size])).digest("hex").slice(0, 16);
-        return [event(`unreadable_message:${digest}`, IMAP_EMAIL_EVENTS.message, undefined, receivedAt, { system: SYSTEM, problems })];
+        return [event(`unreadable_message:${digest}`, IMAP_EMAIL_EVENTS.message, undefined, receivedAt, { system: SYSTEM, problems: parsed.problems })];
       }
-      const fields = parseHeaderBlock(header as Uint8Array);
+      const { fields, sentAt } = parsed;
       const own = messageIds(fields.get("message-id"))[0];
       const root = messageIds(fields.get("references"))[0] ?? messageIds(fields.get("in-reply-to"))[0] ?? own;
-      const id = own ? keyed("message", own) : keyed("uid", `${place.mailbox}:${place.uidValidity}:${message.uid}`);
+      const id = messageKey(place, message, fields);
       const from = people(fields.get("from"));
       const to = people(fields.get("to"));
       const cc = people(fields.get("cc"));
@@ -147,6 +187,67 @@ export function imapNormalizer(correspondentKey: string, options: ImapNormalizeO
         })),
       ];
     },
+
+    /**
+     * What an attachment of this message keeps of it, or null for a draft
+     * or a message that doesn't read (its own event is dead-lettered, and
+     * its attachments aren't read).
+     */
+    about(place: ImapMessagePlace, message: ImapFetched): ImapAttachmentMessage | null {
+      if (message.flags.some((f) => f.toLowerCase() === "\\draft")) return null;
+      const parsed = read(message);
+      if (parsed.problems) return null;
+      const sender = imapAddresses(parsed.fields.get("from"))[0];
+      const senderDomain = sender === undefined ? undefined : sender.slice(sender.lastIndexOf("@") + 1);
+      const keptDomain = sender === undefined ? undefined : correspondent(sender).domain;
+      return defined({
+        messageRef: imapRef("message", messageKey(place, message, parsed.fields)),
+        sentAt: parsed.sentAt,
+        direction: place.role === "sent" ? "sent" : "received",
+        folder: IMAP_ROLE_LABELS[place.role],
+        keptDomain,
+        senderDomain,
+      }) as unknown as ImapAttachmentMessage;
+    },
+
+    /**
+     * The file event for one attachment, as Dropbox and OneDrive give for a
+     * file: keyed by its digest and its text, never its name, so the same
+     * file sent in two messages, under any name, is one file (as the first
+     * message it was stored with) and a replay is a duplicate. It keeps the name, kind, size, the message's
+     * time, direction and folder, the sender's domain only where the
+     * message event keeps it, and the message's reference: never an
+     * address, a subject or the body.
+     */
+    attachment(file: ImapAttachmentFile, about: ImapAttachmentMessage, receivedAt: string): ImapEmailEvent {
+      const payload = defined({
+        system: SYSTEM,
+        fileId: imapRef("attachment", file.digest),
+        name: file.name,
+        kind: file.kind,
+        extension: file.extension,
+        sizeBytes: file.sizeBytes ?? undefined,
+        modifiedAt: about.sentAt,
+        folder: about.folder,
+        direction: about.direction,
+        senderDomain: about.keptDomain,
+        messageId: about.messageRef,
+        textRead: file.text !== undefined,
+        text: file.text?.text,
+        truncated: file.text?.truncated ? true : undefined,
+      });
+      // The name isn't in the key: the same bytes under another name, in another message, are the same file.
+      return event(`attachment:${file.digest}:${short(file.text?.text ?? null)}`, IMAP_EMAIL_EVENTS.attachment, about.sentAt, receivedAt, payload);
+    },
+
+    /** A dead letter for an attachment that couldn't be read: its name and why, nothing else, keyed by its place. */
+    unreadableAttachment(place: ImapMessagePlace, uid: number, section: string, name: string, problem: string, receivedAt: string): ImapEmailEvent {
+      const digest = createHash("sha256").update(JSON.stringify([place.role, place.uidValidity, uid, section])).digest("hex").slice(0, 16);
+      return event(`unreadable_attachment:${digest}`, IMAP_EMAIL_EVENTS.attachment, undefined, receivedAt, { system: SYSTEM, attachment: name, problems: [problem] });
+    },
+
+    /** A keyed digest: of an attachment's sha256, or of where it is when it wasn't downloaded. Never reversible, and never matched against another instance's. */
+    attachmentDigest: (kind: "sha256" | "part", value: string) => keyed(`attachment_${kind}`, value),
 
     /** One event per folder read, as Gmail gives one per system label. Folders carry no time, so each is stamped when read. */
     labels(roles: readonly ImapRole[], receivedAt: string): ImapEmailEvent[] {

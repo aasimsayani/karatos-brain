@@ -2,7 +2,7 @@
 
 An instance can search the business's own files: the documents, spreadsheets, pages and tables its read-only file connectors already bring in. Ask `GET /v1/docs/search?q=consignment agreement&corpus=files`, or ask `/v1/ask` "Find the document about appraisal pricing", and it answers with the closest files, each with the system it lives in, its id, a link where one can be built, its folder and when it was last changed.
 
-File search runs inside the instance. By default it works only on what the connectors already stored and calls no vendor. With `FILE_CONTENT_FETCH` on, it also reads the text inside the files of Dropbox, OneDrive and SharePoint, and Notion, with read-only requests and the access each connector already holds (see [reading what is inside files](#reading-what-is-inside-files)). It asks for no new scope and writes nothing anywhere. It uses the same passages, embedder and Postgres tables as [documentation search](doc-search.md), as a second corpus: a documentation search never returns a business file, and a file search never returns a page of the docs.
+File search runs inside the instance. By default it works only on what the connectors already stored and calls no vendor. With `FILE_CONTENT_FETCH` on, it also reads the text inside the files of Dropbox, OneDrive and SharePoint, and Notion, with read-only requests and the access each connector already holds (see [reading what is inside files](#reading-what-is-inside-files)). An IMAP mailbox's attachments can be searched too, when the owner turns them on (see [email attachments](#email-attachments)). It asks for no new scope and writes nothing anywhere. It uses the same passages, embedder and Postgres tables as [documentation search](doc-search.md), as a second corpus: a documentation search never returns a business file, and a file search never returns a page of the docs.
 
 ## What it searches
 
@@ -15,6 +15,7 @@ Each file connector already keeps a record of every file it reads. File search i
 | OneDrive and SharePoint (`microsoft_onedrive`) | Each file's name, kind, extension and folders | The same formats as Dropbox | None: the connector doesn't ask Graph for web addresses |
 | Notion (`notion`) | Each database's name and its properties' names | Each database row (a page in a shared database, or a row of an inline database) titled by its title property, its properties then its text blocks, a document of its own; each child page's title and text blocks, a document of its own under its parent page | The database's or page's `notion.so` page |
 | Airtable (`airtable`) | Each table's name, its base's name (shown as its folder) and its fields' names | Nothing more: names only, see below | `https://airtable.com/<base>/<table>` |
+| Email attachments over IMAP (`imap_email`), only with `IMAP_ATTACHMENTS=on` | Each attachment's name, kind and extension, the message's day, direction and folder (`INBOX` or `SENT`, shown as its folder), and the sender's domain where the connector keeps one | The attachment's text, in the same formats as Dropbox, read by the IMAP connector itself (see [email attachments](#email-attachments)) | None: a mailbox has no address for one message |
 
 Documents, spreadsheets, presentations and PDFs are indexed, with Notion databases and Airtable tables. Images, design files (CAD, 3D, layered artwork), folders and files of no known kind are left out: they are binaries or containers, with nothing to read but a name. A file whose name the connector was told to drop (`fileNames: "drop"`) and that has no Sheets text has nothing to be found by, so it is left out too. Boards from work trackers that aren't file connectors (monday.com, Asana, Trello) are not indexed.
 
@@ -22,7 +23,7 @@ Without `FILE_CONTENT_FETCH`, the text of a file is only indexed where its conne
 
 ## Reading what is inside files
 
-`FILE_CONTENT_FETCH` turns on reading the text inside files, for search only. It is `off` by default: it reads text the connectors never read before (a Notion page's body, a contract's terms), so the owner chooses it. `on` turns it on for every connector that can, or name them: `dropbox`, `microsoft_onedrive`, `notion`, comma-separated. Naming `google_workspace`, `airtable` or anything else stops the instance from starting, with the entry's position named, never its text.
+`FILE_CONTENT_FETCH` turns on reading the text inside files, for search only. It is `off` by default: it reads text the connectors never read before (a Notion page's body, a contract's terms), so the owner chooses it. `on` turns it on for every connector that can, or name them: `dropbox`, `microsoft_onedrive`, `notion`, `imap_email`, comma-separated. `imap_email` reads text only where `IMAP_ATTACHMENTS` is on as well. Naming `google_workspace`, `airtable` or anything else stops the instance from starting, with the entry's position named, never its text.
 
 Each connector reads with the access it already holds, and only reads:
 
@@ -31,6 +32,8 @@ Each connector reads with the access it already holds, and only reads:
 | Dropbox | Text (`.txt`), Markdown (`.md`), CSV (`.csv`), PDF (`.pdf`), RTF (`.rtf`) and HTML (`.html`, `.htm`) files; Word (`.docx`, `.docm`, `.dotx`, `.dotm`, and the old `.doc`, `.dot`), Excel (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`, and the old `.xls`, `.xlt`) and PowerPoint (`.pptx`, `.pptm`, `.potx`, `.potm`, and the old `.ppt`, `.pot`, `.pps`) files | `POST https://content.dropboxapi.com/2/files/download` by the file's id (Dropbox's download is a POST, but it only reads), each checked against Dropbox's content hash | `files.content.read`, which the app is already approved with for file imports ([Dropbox](integrations/dropbox.md)) |
 | OneDrive and SharePoint | The same formats | `GET /drives/{drive}/items/{item}/content`, then a GET of the pre-authenticated SharePoint address Graph redirects to, sent without the app's token. A redirect anywhere but an `https` `*.sharepoint.com` address is turned down | The `read` role the app already has on its one site ([OneDrive and SharePoint](integrations/microsoft_onedrive.md)) |
 | Notion | Each database row's title and properties, then the text blocks of the page: paragraphs, headings, list items, to-dos, toggles, quotes, callouts, code, table rows, and the titles of child pages and inline databases. Each child page's title and text blocks, and each inline database row's, as a document of its own | `GET https://api.notion.com/v1/pages/{row}` for a row's properties, `GET https://api.notion.com/v1/pages/{row}/properties/{property}` for one past the 25 items a page lists, and `GET https://api.notion.com/v1/pages/{related}` for a related page's title; `GET https://api.notion.com/v1/blocks/{page}/children`, and the children of blocks that have them, three levels down; `GET https://api.notion.com/v1/databases/{id}` and `POST https://api.notion.com/v1/data_sources/{id}/query` (naming only the title property; a POST in Notion's API, but a read) to list an inline database's rows; `GET https://api.notion.com/v1/blocks/{child}` or `GET https://api.notion.com/v1/pages/{row}` to check a child page or row already read | The Read content capability the connection already has ([Notion](integrations/notion.md)) |
+
+Email attachments are read differently: the IMAP connector fetches each one with the message it came with, and with content on for `imap_email` reads its text with the same readers and carries it in the attachment's event, so file search has nothing to fetch (see [email attachments](#email-attachments)).
 
 The other two stay metadata-only, and no scope is added to change that:
 
@@ -138,6 +141,22 @@ A child page (a `child_page` block in a page) is a document of its own, never gl
 
 **Leaving it.** A file's text is deleted from `file_contents`, and its passages from the index, when the file is removed in its system, an exclusion covers it, or content is turned off for its connector. A Notion child page or inline database row goes the same way when its check says it is in the trash, deleted or no longer shared, when its parent is read again without it, or past the depth limit, and with the page above it: deleting or excluding a page drops the child pages under it, text and passages. Exclusions apply before anything is read: an excluded file's text is never fetched. A file whose events raw data retention cleared keeps its text, as it keeps its passages.
 
+## Email attachments
+
+An IMAP mailbox's attachments are searchable as files when the owner sets `IMAP_ATTACHMENTS=on` for the [IMAP connector](integrations/imap_email.md#attachments). It is off by default. Each attachment is a document of its own, titled by its name, in the folder `INBOX` or `SENT`, described with its kind, the day its message was received or sent and the sender's domain where the connector keeps one (a business's; never a consumer mail service's), and with `FILE_CONTENT_FETCH` on for `imap_email`, its text. Never an address, a subject or the message's body. The same file sent in many messages, under any name, is one document: it is keyed by a keyed digest of its bytes' sha256.
+
+| What | How |
+| --- | --- |
+| Which attachments | Documents, spreadsheets, presentations and PDFs, by extension or MIME type; never images (signature logos and inline pictures among them), forwarded messages, invitations or archives; at most 10 a message |
+| Read with | `UID FETCH <uid> (UID BODY.PEEK[<section>])` over the IMAP connection the connector already holds: `PEEK`, so the message is never marked read. No other access is added |
+| Limits | 10 MB an attachment (a larger one is indexed by name), 200 attachments and 100 MB downloaded a sync (an incremental sync goes on from there next time; the first import indexes the rest by name), 50,000 characters of text |
+| Unreadable | Dead-lettered with its name and why, nothing else, and indexed by name |
+| Leaving some out | `IMAP_ATTACHMENTS_EXCLUDE` (`domain:…`, `folder:…`) stops them being fetched at all; `FILE_SEARCH_EXCLUDE=imap_email` or `imap_email:SENT` keeps them out of search |
+
+Gmail's and Outlook's attachments can't be made searchable with the access those connectors hold: `gmail.metadata` and `Mail.ReadBasic` can't see attachments, and both clients stop on the broader scopes that can ([Gmail](integrations/gmail.md), [Outlook](integrations/microsoft_outlook.md)).
+
+The text is read only while the connector syncs, so turning content on doesn't read attachments already stored, and an attachment's text is kept in its event, not in `file_contents`: it is indexed only while content is on for `imap_email`, and goes when raw data retention clears the event's payload, though the file stays indexed as it was. `GET /v1/support/status` lists `imap_email` among the connectors whose content is read while it is on.
+
 ## Keeping it current
 
 The index syncs when the instance starts and after each sync round in which a file connector ran. Each sync reads every stored file connector event for the organization and works out each file's latest state, in the order the instance received the events:
@@ -157,8 +176,9 @@ The index syncs when the instance starts and after each sync round in which a fi
 | `google_workspace:HR` | Every file of that connector under a folder named `HR`, at any depth, with case ignored |
 | `microsoft_onedrive:onedrive:item:01ABC…` | Every file of that connector under the folder with that reference |
 | `*:Payroll` | Every file of any connector under a folder named `Payroll` |
+| `imap_email:SENT` | Every attachment of sent mail (`imap_email:INBOX` for received mail) |
 
-For Airtable, the folder is the base's name. Notion databases have no folder, so only a whole-source entry reaches them; a Notion page's folder is its database's name, so `notion:Repairs` leaves the pages of the Repairs database out, with their child pages. A child page's folders are its parent page's title after the parent's folders, so `notion:Ring sizing` leaves out the child pages inside the page titled Ring sizing, at any depth (not that page itself). An inline database's rows have its title as their last folder, so `notion:Bench stock` leaves them out, never read. A source must be one of `google_workspace`, `dropbox`, `microsoft_onedrive`, `notion` or `airtable`; a folder is 1 to 255 characters with no control characters. A bad entry stops the instance from starting, with the setting and the entry's position named, never its text. A change takes effect at the next sync: files it now covers are dropped from the index, and files it no longer covers come back.
+For Airtable, the folder is the base's name. Notion databases have no folder, so only a whole-source entry reaches them; a Notion page's folder is its database's name, so `notion:Repairs` leaves the pages of the Repairs database out, with their child pages. A child page's folders are its parent page's title after the parent's folders, so `notion:Ring sizing` leaves out the child pages inside the page titled Ring sizing, at any depth (not that page itself). An inline database's rows have its title as their last folder, so `notion:Bench stock` leaves them out, never read. A source must be one of `google_workspace`, `dropbox`, `microsoft_onedrive`, `notion`, `airtable` or `imap_email`; a folder is 1 to 255 characters with no control characters. A bad entry stops the instance from starting, with the setting and the entry's position named, never its text. A change takes effect at the next sync: files it now covers are dropped from the index, and files it no longer covers come back.
 
 ## Searching
 
@@ -202,6 +222,7 @@ The index holds the business's own data, so it stays in the instance:
 - It is kept per organization, in the instance's Postgres, under the same row-level security as the rest of its data.
 - Searching it needs the instance key; the support key is turned away on every corpus.
 - File text is read only with `FILE_CONTENT_FETCH` on, kept only in the instance's Postgres, and answered only to the instance key's searches: never to the support key, and never in logs or dead letters.
+- Email attachments are indexed only with `IMAP_ATTACHMENTS` on, a choice to agree with the owner first: names and text that the message events never keep become searchable. Their text is in the attachment's events in the instance's Postgres, under the same row-level security and raw data retention as every event.
 - `GET /v1/support/status` reports `fileSearch` as counts only: the embedder, whether a sync is running, how many exclusions are set, which connectors' content is read, and the last sync's times, outcome and counts (events read and cleared, files indexed in all and by connector, saved, unchanged, dropped, held, removed, excluded, skipped, passages, embedded, reused, and for content: files that can be read, read, unchanged, too large, failed, given up, deferred, dropped and bytes, and Notion child pages kept, checked and passed over, inline database rows kept, inline databases recorded as unreadable, Notion lookups made, and reads the lookups ran out in). Never a file's name, id, folder or text. A failed sync reports a fixed sentence; the error itself is only in the instance's log.
 - Nothing is redacted from what is indexed: a file's name is searchable exactly as its connector kept it. To keep files out of search, exclude them.
 

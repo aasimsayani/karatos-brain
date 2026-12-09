@@ -39,6 +39,17 @@ import { sha256Hex } from "./vendor-docs.js";
 export const FILE_CONTENT_SOURCES = ["dropbox", "microsoft_onedrive", "notion"] as const;
 export type FileContentSource = (typeof FILE_CONTENT_SOURCES)[number];
 
+/**
+ * Connectors that read their files' text during their own sync, when
+ * content is on for them, and carry it in their events: email attachments,
+ * which are fetched with the message they came with (IMAP_ATTACHMENTS).
+ * File search has no fetcher for them; their text comes from the events.
+ */
+export const FILE_CONTENT_IN_SYNC_SOURCES = ["imap_email"] as const;
+export type FileContentInSyncSource = (typeof FILE_CONTENT_IN_SYNC_SOURCES)[number];
+const isInSyncSource = (value: string): value is FileContentInSyncSource => (FILE_CONTENT_IN_SYNC_SOURCES as readonly string[]).includes(value);
+const CONTENT_NAMES = [...FILE_CONTENT_SOURCES, ...FILE_CONTENT_IN_SYNC_SOURCES].join(", ");
+
 /** Why the other file connectors are never asked for a file's text. */
 export const FILE_CONTENT_METADATA_ONLY = {
   google_workspace:
@@ -144,22 +155,38 @@ export const isFileContentSource = (value: unknown): value is FileContentSource 
 /**
  * Reads FILE_CONTENT_FETCH: `off` (the default), `on` for every connector
  * that can read content, or comma-separated connectors from
- * FILE_CONTENT_SOURCES. A connector that stays metadata-only, or anything
- * else, is turned down with its position named, never its text.
+ * FILE_CONTENT_SOURCES and FILE_CONTENT_IN_SYNC_SOURCES. Gives the ones
+ * file search fetches for; fileContentInSync gives the others. A connector
+ * that stays metadata-only, or anything else, is turned down with its
+ * position named, never its text.
  */
 export function parseFileContentSetting(raw: string): FileContentSource[] {
+  return readFileContentSetting(raw).fetched;
+}
+
+/** The connectors FILE_CONTENT_FETCH turns on that read their files' text in their own sync (email attachments), checked as parseFileContentSetting checks it. */
+export function fileContentInSync(raw: string): FileContentInSyncSource[] {
+  return readFileContentSetting(raw).inSync;
+}
+
+function readFileContentSetting(raw: string): { fetched: FileContentSource[]; inSync: FileContentInSyncSource[] } {
   const value = raw.trim().toLowerCase();
-  if (value === "" || value === "off") return [];
-  if (value === "on") return [...FILE_CONTENT_SOURCES];
-  const out: FileContentSource[] = [];
+  if (value === "" || value === "off") return { fetched: [], inSync: [] };
+  if (value === "on") return { fetched: [...FILE_CONTENT_SOURCES], inSync: [...FILE_CONTENT_IN_SYNC_SOURCES] };
+  const fetched: FileContentSource[] = [];
+  const inSync: FileContentInSyncSource[] = [];
   value.split(",").forEach((part, i) => {
     const entry = part.trim();
     if (!entry) return;
-    if (Object.hasOwn(FILE_CONTENT_METADATA_ONLY, entry)) throw new RangeError(`entry ${i + 1} names a connector whose files are indexed by their names only; content can be read from ${FILE_CONTENT_SOURCES.join(", ")}`);
-    if (!isFileContentSource(entry)) throw new RangeError(`entry ${i + 1} must be on, off or one of ${FILE_CONTENT_SOURCES.join(", ")}`);
-    if (!out.includes(entry)) out.push(entry);
+    if (Object.hasOwn(FILE_CONTENT_METADATA_ONLY, entry)) throw new RangeError(`entry ${i + 1} names a connector whose files are indexed by their names only; content can be read from ${CONTENT_NAMES}`);
+    if (isInSyncSource(entry)) {
+      if (!inSync.includes(entry)) inSync.push(entry);
+      return;
+    }
+    if (!isFileContentSource(entry)) throw new RangeError(`entry ${i + 1} must be on, off or one of ${CONTENT_NAMES}`);
+    if (!fetched.includes(entry)) fetched.push(entry);
   });
-  return out;
+  return { fetched, inSync };
 }
 
 /** A file whose text could be read: what to ask its connector for, and what says it changed. */
