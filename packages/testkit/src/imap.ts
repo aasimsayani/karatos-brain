@@ -9,11 +9,23 @@ import { fixtureBuilder } from "./fixtures.js";
  *
  * It answers CAPABILITY, LOGIN (quoted or as a literal), LIST, SELECT and
  * EXAMINE, UID SEARCH (SINCE and a UID set) and UID FETCH (UID, FLAGS,
- * INTERNALDATE, RFC822.SIZE and BODY or BODY.PEEK of the HEADER.FIELDS
- * asked for), and LOGOUT. Any other command, from STORE to EXPUNGE, is
+ * INTERNALDATE, RFC822.SIZE, BODYSTRUCTURE, BODY or BODY.PEEK of the
+ * HEADER.FIELDS asked for, and BODY or BODY.PEEK of a part by its section
+ * number), and LOGOUT. Any other command, from STORE to EXPUNGE, is
  * answered BAD and kept in `forbidden`, so a test can show none was sent.
- * As a real server does, a non-PEEK BODY[...] fetch sets \Seen, and
- * `UID FETCH n:*` past the last UID still returns the last message.
+ * As a real server does, a non-PEEK BODY[...] fetch sets \Seen (RFC 3501
+ * section 6.4.5), and `UID FETCH n:*` past the last UID still returns the
+ * last message.
+ *
+ * A message may carry MIME parts (`parts`). BODYSTRUCTURE is written from
+ * them by RFC 3501's grammar (section 7.4.2, body-type-1part, body-type-mpart
+ * and their extension data): type, subtype, parameters, id, description,
+ * encoding and size; a text part's line count; then MD5 (NIL), the
+ * disposition (RFC 2183) with its parameters, language and location (NIL).
+ * Parts are numbered as section 6.4.5 says: a single-part message's body
+ * is 1, a multipart's parts 1, 2, … and theirs 1.1, 1.2, …. A part's body is
+ * sent in its transfer encoding (RFC 2045): base64 in lines of 76,
+ * quoted-printable, or as it is.
  */
 
 export interface ImapFakeMessage {
@@ -21,8 +33,33 @@ export interface ImapFakeMessage {
   /** INTERNALDATE as the server writes it, e.g. `17-Jul-2026 02:44:25 -0700`. */
   internalDate: string;
   flags: string[];
-  /** The message's header block, lines ending CRLF. Bodies are never needed. */
+  /** The message's header block, lines ending CRLF. */
   header: string;
+  /** Its MIME body, for BODYSTRUCTURE and fetching parts. Without it, the message is one empty text/plain part. */
+  parts?: ImapFakePart;
+}
+
+/** One MIME part of a fake message. */
+export interface ImapFakePart {
+  /** Such as application, text or multipart. */
+  type: string;
+  subtype: string;
+  /** Content-Type parameters, such as ["name", "Invoice.pdf"] or ["charset", "utf-8"]. */
+  params?: [string, string][];
+  /** A Content-ID, as inline images in HTML mail have. */
+  id?: string;
+  /** base64 (the default for anything but text), quoted-printable, 7bit (the default for text) or anything else, sent as it is. */
+  encoding?: string;
+  /** Content-Disposition and its parameters, such as { type: "attachment", params: [["filename", "Invoice.pdf"]] }. */
+  disposition?: { type: string; params?: [string, string][] };
+  /** The part's bytes, before transfer encoding. */
+  content?: string | Uint8Array;
+  /** The bytes as the server stores them, in place of encoding `content`: for a part whose encoding is broken. */
+  raw?: string;
+  /** A size for BODYSTRUCTURE in place of the real one: for a part that says it is larger than it is, or null for a server that sends NIL. */
+  size?: number | null;
+  /** A multipart's parts. */
+  parts?: ImapFakePart[];
 }
 
 export interface ImapFakeFolder {
@@ -145,6 +182,72 @@ export const imapMessage = fixtureBuilder<ImapFakeMessage>((n) => ({
 
 const enc = new TextEncoder();
 const quote = (s: string) => `"${s.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+
+/** A string as the server writes it: quoted when it is printable ASCII, else a literal of its UTF-8 bytes (as Latin-1 text, since send writes Latin-1). */
+const astring = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? quote(s) : `{${Buffer.byteLength(s, "utf8")}}\r\n${Buffer.from(s, "utf8").toString("latin1")}`);
+const nstring = (s: string | undefined) => (s === undefined ? "NIL" : astring(s));
+const paramList = (params: [string, string][] | undefined) => (params?.length ? `(${params.map(([k, v]) => `${astring(k)} ${astring(v)}`).join(" ")})` : "NIL");
+
+/** Base64 in lines of 76, as mailers write it. */
+function base64Lines(bytes: Uint8Array): string {
+  const all = Buffer.from(bytes).toString("base64");
+  const lines: string[] = [];
+  for (let i = 0; i < all.length; i += 76) lines.push(all.slice(i, i + 76));
+  return lines.join("\r\n");
+}
+
+/** Quoted-printable: = and bytes outside printable ASCII as =XX, soft breaks before 76 characters. */
+function quotedPrintable(bytes: Uint8Array): string {
+  let out = "";
+  let line = 0;
+  for (const b of bytes) {
+    const piece = (b >= 0x20 && b <= 0x7e && b !== 0x3d) || b === 0x0d || b === 0x0a ? String.fromCharCode(b) : `=${b.toString(16).toUpperCase().padStart(2, "0")}`;
+    if (b === 0x0a) line = 0;
+    else if (line + piece.length > 75) {
+      out += "=\r\n";
+      line = 0;
+    }
+    out += piece;
+    if (b !== 0x0a) line += piece.length;
+  }
+  return out;
+}
+
+const partBytes = (part: ImapFakePart) => (typeof part.content === "string" ? enc.encode(part.content) : (part.content ?? new Uint8Array(0)));
+const partEncoding = (part: ImapFakePart) => (part.encoding ?? (part.type.toLowerCase() === "text" ? "7bit" : "base64")).toLowerCase();
+
+/** A part's body as the server stores it, as Latin-1 text. */
+export function imapFakePartBody(part: ImapFakePart): string {
+  if (part.raw !== undefined) return part.raw;
+  const bytes = partBytes(part);
+  const encoding = partEncoding(part);
+  if (encoding === "base64") return base64Lines(bytes);
+  if (encoding === "quoted-printable") return quotedPrintable(bytes);
+  return Buffer.from(bytes).toString("latin1");
+}
+
+/** A part's BODYSTRUCTURE, by RFC 3501 section 7.4.2, with extension data. */
+export function imapFakeBodyStructure(part: ImapFakePart): string {
+  const disposition = part.disposition ? `(${quote(part.disposition.type.toUpperCase())} ${paramList(part.disposition.params)})` : "NIL";
+  if (part.parts) return `(${part.parts.map(imapFakeBodyStructure).join("")} ${quote(part.subtype.toUpperCase())} ${paramList(part.params)} ${disposition} NIL NIL)`;
+  const body = imapFakePartBody(part);
+  const size = part.size === null ? "NIL" : (part.size ?? body.length);
+  const lines = part.type.toLowerCase() === "text" ? ` ${body.split("\r\n").length}` : "";
+  return `(${quote(part.type.toUpperCase())} ${quote(part.subtype.toUpperCase())} ${paramList(part.params)} ${nstring(part.id)} NIL ${quote(partEncoding(part).toUpperCase())} ${size}${lines} NIL ${disposition} NIL NIL)`;
+}
+
+/** The part a section number names: 1 for a single-part message's body, 2.1 for the first part of a multipart's second. */
+export function imapFakeSection(root: ImapFakePart, section: string): ImapFakePart | undefined {
+  if (!root.parts) return section === "1" ? root : undefined;
+  let at: ImapFakePart | undefined = root;
+  for (const n of section.split(".")) {
+    at = at?.parts?.[Number(n) - 1];
+    if (!at) return undefined;
+  }
+  return at;
+}
+
+const EMPTY_BODY: ImapFakePart = { type: "text", subtype: "plain", params: [["charset", "us-ascii"]], content: "" };
 
 /** Reads a client's arguments: atoms, quoted strings, literals and lists, flattened to strings. */
 function words(args: string): string[] {
@@ -387,6 +490,8 @@ export function imapFakeServer(mailbox: ImapFakeMailbox, options: ImapFakeOption
           const max = Math.max(0, ...selected.messages.map((m) => m.uid));
           const section = /BODY(\.PEEK)?\[HEADER\.FIELDS \(([^)]*)\)\]/i.exec(items);
           const otherBody = /BODY\[(?!HEADER\.FIELDS)/i.test(items) || /RFC822(?![.]SIZE)/i.test(items);
+          const partSection = /BODY(\.PEEK)?\[([0-9.]+)\]/i.exec(items);
+          const structure = /\bBODYSTRUCTURE\b/i.test(items);
           let out = "";
           selected.messages.forEach((m, index) => {
             if (!inSet(set, m.uid, max)) return;
@@ -394,7 +499,14 @@ export function imapFakeServer(mailbox: ImapFakeMailbox, options: ImapFakeOption
             if ((section && !section[1]) || otherBody) {
               if (!m.flags.includes("\\Seen")) m.flags.push("\\Seen");
             }
+            if (partSection) {
+              const part = imapFakeSection(m.parts ?? EMPTY_BODY, partSection[2]!);
+              const body = part ? imapFakePartBody(part) : "";
+              out += `* ${index + 1} FETCH (UID ${m.uid} BODY[${partSection[2]}] {${body.length}}\r\n${body})\r\n`;
+              return;
+            }
             const parts = [`UID ${m.uid}`, `FLAGS (${m.flags.join(" ")})`, `INTERNALDATE "${m.internalDate}"`, `RFC822.SIZE ${enc.encode(m.header).length + 100}`];
+            if (structure) parts.push(`BODYSTRUCTURE ${imapFakeBodyStructure(m.parts ?? EMPTY_BODY)}`);
             let literal = "";
             if (section) {
               const body = Buffer.from(headerFields(m.header, section[2]!.split(" ").filter(Boolean)), "utf8").toString("latin1");

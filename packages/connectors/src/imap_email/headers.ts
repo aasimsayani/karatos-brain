@@ -65,6 +65,8 @@ const CHARSETS = new Map<string, string>([
   ["windows-1252", "windows-1252"],
   ["cp1252", "windows-1252"],
 ]);
+/** What TextDecoder calls a charset a header or an RFC 2231 parameter names, or undefined for one not listed above. */
+export const imapCharsetLabel = (charset: string): string | undefined => CHARSETS.get(charset.toLowerCase());
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2,3})?$/;
 // Printable ASCII but "=" (an encoded word's text never holds "?"), or =XX.
 const Q_TEXT = /^(?:[!-<>-~]|=[0-9A-Fa-f]{2})*$/;

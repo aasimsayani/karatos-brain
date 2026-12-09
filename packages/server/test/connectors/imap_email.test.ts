@@ -41,3 +41,12 @@ describe("the IMAP factory", () => {
     expect(key?.message).toContain("CORRESPONDENT_HASH_KEY");
   });
 });
+
+describe("the IMAP factory with attachments", () => {
+  it("builds with IMAP_ATTACHMENTS on or off, and won't build with a setting that doesn't read", async () => {
+    expect((await buildsFromSettings("imap_email", { ...SETTINGS, IMAP_ATTACHMENTS: "on", IMAP_ATTACHMENTS_EXCLUDE: "domain:vendor.example.test" })).source).toBe("imap_email");
+    expect((await buildsFromSettings("imap_email", { ...SETTINGS, IMAP_ATTACHMENTS: "off" })).source).toBe("imap_email");
+    await expect(buildsFromSettings("imap_email", { ...SETTINGS, IMAP_ATTACHMENTS: "always" })).rejects.toThrow("IMAP_ATTACHMENTS must be on or off");
+    await expect(buildsFromSettings("imap_email", { ...SETTINGS, IMAP_ATTACHMENTS: "on", IMAP_ATTACHMENTS_EXCLUDE: "x" })).rejects.toThrow("IMAP_ATTACHMENTS_EXCLUDE entry 1");
+  });
+});

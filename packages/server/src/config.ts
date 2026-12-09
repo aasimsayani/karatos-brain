@@ -230,7 +230,8 @@ export const InstanceConfigSchema = z
   FILE_SEARCH_EXCLUDE: z.string().default("").transform(readWith(parseFileSearchExclusions)),
   /**
    * Whose files' text file search reads, inside the instance: off (the default), on for every connector that can,
-   * or comma-separated dropbox, microsoft_onedrive and notion. Google Drive and Airtable stay names only. See docs/file-search.md.
+   * or comma-separated dropbox, microsoft_onedrive, notion and imap_email (email attachments, read by the IMAP connector
+   * itself when IMAP_ATTACHMENTS is on). Google Drive and Airtable stay names only. See docs/file-search.md.
    */
   FILE_CONTENT_FETCH: z.string().default("off").transform(readWith(parseFileContentSetting)),
   /** Optional https address the daily brief is posted to. Off when unset. A secret: such addresses carry tokens. */

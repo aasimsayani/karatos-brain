@@ -24,8 +24,12 @@ import {
  * and nothing else: CAPABILITY, LOGIN, LIST, EXAMINE, UID SEARCH, UID FETCH
  * and LOGOUT. A folder is opened with EXAMINE, which the server opens
  * read-only, never SELECT. A message is fetched with exactly
- * IMAP_FETCH_ITEMS, whose BODY.PEEK leaves the \Seen flag alone. There is
- * no way to send STORE, COPY, MOVE, EXPUNGE, APPEND, CREATE or DELETE.
+ * IMAP_FETCH_ITEMS, whose BODY.PEEK leaves the \Seen flag alone; with
+ * attachments turned on, with IMAP_FETCH_ITEMS_WITH_STRUCTURE (the same, and
+ * the message's BODYSTRUCTURE), and one attachment at a time with
+ * imapPartItems, BODY.PEEK of that one part. A fetch without PEEK can't be
+ * written. There is no way to send STORE, COPY, MOVE, EXPUNGE, APPEND,
+ * CREATE or DELETE.
  *
  * The password goes to the server inside the TLS connection and nowhere
  * else: no error message, log line or checkpoint holds it.
@@ -37,6 +41,19 @@ export const IMAP_COMMANDS = ["CAPABILITY", "LOGIN", "LIST", "EXAMINE", "UID SEA
 export type ImapCommand = (typeof IMAP_COMMANDS)[number];
 /** What every UID FETCH asks for: no body, only the header fields the events need, read with PEEK so nothing is marked read. */
 export const IMAP_FETCH_ITEMS = `(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (${IMAP_HEADER_FIELDS.join(" ")})])`;
+/**
+ * The same, and the message's MIME structure (RFC 3501 BODYSTRUCTURE), for
+ * finding its attachments when IMAP_ATTACHMENTS is on. BODYSTRUCTURE is
+ * the parts' types, names and sizes, never their content, and sets no flag.
+ */
+export const IMAP_FETCH_ITEMS_WITH_STRUCTURE = `(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (${IMAP_HEADER_FIELDS.join(" ")})])`;
+/** A body part's section number, as BODYSTRUCTURE gives it: `2`, or `1.3` inside a nested multipart. At most 20 levels. */
+const SECTION = /^[1-9][0-9]{0,3}(?:\.[1-9][0-9]{0,3}){0,19}$/;
+/** What a UID FETCH of one attachment asks for: that part's bytes, with PEEK so the message isn't marked read. */
+export const imapPartItems = (section: string) => {
+  if (!SECTION.test(section)) throw new ImapConfigError("an attachment is fetched by its section number, such as 2 or 1.3");
+  return `(UID BODY.PEEK[${section}])`;
+};
 /** How long the client waits for the server before it gives up on the connection. */
 export const IMAP_TIMEOUT_MS = 60_000;
 
@@ -118,7 +135,8 @@ export type ImapRequest =
   | { command: "LIST" }
   | { command: "EXAMINE"; mailbox: string }
   | { command: "UID SEARCH"; since: Date; afterUid: number }
-  | { command: "UID FETCH"; uids: string }
+  | { command: "UID FETCH"; uids: string; structure?: true }
+  | { command: "UID FETCH"; uids: string; section: string }
   | { command: "LOGOUT" };
 
 /** The keys each request may carry. */
@@ -128,7 +146,7 @@ const ALLOWED = new Map<string, readonly string[]>([
   ["LIST", ["command"]],
   ["EXAMINE", ["command", "mailbox"]],
   ["UID SEARCH", ["command", "since", "afterUid"]],
-  ["UID FETCH", ["command", "uids"]],
+  ["UID FETCH", ["command", "uids", "structure", "section"]],
   ["LOGOUT", ["command"]],
 ]);
 const UID_SET = /^[1-9]\d{0,9}(?::(?:[1-9]\d{0,9}|\*))?(?:,[1-9]\d{0,9}(?::(?:[1-9]\d{0,9}|\*))?)*$/;
@@ -165,9 +183,15 @@ export function imapCommandParts(tag: string, request: ImapRequest): ImapCommand
       if (!(after === 0 || (isUid(after) && after < 0xffffffff))) throw new ImapConfigError("UID SEARCH takes the last UID read, or 0");
       return [`${head}${after ? ` UID ${after + 1}:*` : ""} SINCE ${imapSearchDate(since)}\r\n`];
     }
-    case "UID FETCH":
+    case "UID FETCH": {
       if (typeof r.uids !== "string" || r.uids.length > 8192 || !UID_SET.test(r.uids)) throw new ImapConfigError("UID FETCH takes a set of UIDs");
-      return [`${head} ${r.uids} ${IMAP_FETCH_ITEMS}\r\n`];
+      if (r.structure !== undefined && r.structure !== true) throw new ImapConfigError("UID FETCH's structure is true or left out");
+      if (r.section === undefined) return [`${head} ${r.uids} ${r.structure ? IMAP_FETCH_ITEMS_WITH_STRUCTURE : IMAP_FETCH_ITEMS}\r\n`];
+      if (r.structure !== undefined) throw new ImapConfigError("UID FETCH takes a structure or a section, not both");
+      if (!/^[1-9][0-9]{0,9}$/.test(r.uids)) throw new ImapConfigError("an attachment is fetched from one message, by its UID");
+      if (typeof r.section !== "string") throw new ImapConfigError("an attachment is fetched by its section number, such as 2 or 1.3");
+      return [`${head} ${r.uids} ${imapPartItems(r.section)}\r\n`];
+    }
     default:
       return [`${head}\r\n`];
   }
@@ -195,6 +219,8 @@ export interface ImapFetched {
   size: number | null;
   /** The header fields asked for, or ImapLiteralTooLarge when they were longer than the reader keeps. */
   header: Uint8Array | ImapLiteralTooLarge | null;
+  /** The message's BODYSTRUCTURE as the server wrote it, when it was asked for and came back. */
+  structure?: ImapValue;
 }
 
 export interface ImapConnection {
@@ -204,8 +230,15 @@ export interface ImapConnection {
   examine(mailbox: string): Promise<ImapFolderStatus>;
   /** UIDs of messages since a day, past afterUid, oldest first. */
   search(since: Date, afterUid: number): Promise<number[]>;
-  /** The messages with these UIDs, or every one past `after`, oldest first. */
-  fetch(uids: string | { after: number }): Promise<ImapFetched[]>;
+  /** The messages with these UIDs, or every one past `after`, oldest first; with `structure`, each with its BODYSTRUCTURE. */
+  fetch(uids: string | { after: number }, options?: { structure?: boolean }): Promise<ImapFetched[]>;
+  /**
+   * One body part of one message, as the server stores it (still in its
+   * transfer encoding), read with BODY.PEEK so nothing is marked read;
+   * ImapLiteralTooLarge when it is longer than the reader keeps, and null
+   * when the server sent none or answered NO (the message has gone).
+   */
+  part(uid: number, section: string): Promise<Uint8Array | ImapLiteralTooLarge | null>;
   /** Signs out and closes the connection; never throws. */
   close(): Promise<void>;
 }
@@ -459,12 +492,13 @@ export function imapClient(options: ImapClientOptions): ImapClient {
           return [...found].sort((a, b) => a - b);
         },
 
-        async fetch(uids) {
+        async fetch(uids, options = {}) {
           const after = typeof uids === "string" ? 0 : uids.after;
           if (typeof uids !== "string" && after >= 0xffffffff) return [];
           const set = typeof uids === "string" ? uids : `${after + 1}:*`;
           const bySeq = new Map<number, Map<string, ImapValue>>();
-          for (const r of (await ok(session, { command: "UID FETCH", uids: set })).filter((x) => x.kind === "FETCH" && x.number !== undefined)) {
+          const request: ImapRequest = options.structure ? { command: "UID FETCH", uids: set, structure: true } : { command: "UID FETCH", uids: set };
+          for (const r of (await ok(session, request)).filter((x) => x.kind === "FETCH" && x.number !== undefined)) {
             const [list] = values(session, r);
             if (!isList(list) || list.length % 2) {
               session.destroy();
@@ -488,7 +522,9 @@ export function imapClient(options: ImapClientOptions): ImapClient {
             const size = items.get("RFC822.SIZE");
             const headerKey = [...items.keys()].find((k) => k.startsWith("BODY[HEADER.FIELDS"));
             const header = headerKey === undefined ? null : items.get(headerKey)!;
+            const structure = options.structure ? items.get("BODYSTRUCTURE") : undefined;
             out.set(uid, {
+              ...(structure === undefined ? {} : { structure }),
               uid,
               flags: isList(flags) ? flags.filter((f): f is string => typeof f === "string") : [],
               internalDate: asText(items.get("INTERNALDATE")),
@@ -497,6 +533,30 @@ export function imapClient(options: ImapClientOptions): ImapClient {
             });
           }
           return [...out.values()].sort((a, b) => a.uid - b.uid);
+        },
+
+        async part(uid, section) {
+          if (!isUid(uid)) throw new ImapConfigError("an attachment is fetched from one message, by its UID");
+          const { untagged, done } = await session.run({ command: "UID FETCH", uids: String(uid), section });
+          // The message was expunged since it was listed: nothing to read.
+          if (done.kind === "NO") return null;
+          if (done.kind !== "OK") throw new ImapError(`the IMAP server at ${where} answered UID FETCH with ${done.kind}${codeName(done)}`, false);
+          const want = `BODY[${section}]`;
+          let found: Uint8Array | ImapLiteralTooLarge | null = null;
+          for (const r of untagged.filter((x) => x.kind === "FETCH")) {
+            const [list] = values(session, r);
+            if (!isList(list) || list.length % 2) {
+              session.destroy();
+              throw new ImapError(`the IMAP server at ${where} sent a FETCH response that doesn't read`, false);
+            }
+            const items = new Map<string, ImapValue>();
+            for (let i = 0; i < list.length; i += 2) if (typeof list[i] === "string") items.set((list[i] as string).toUpperCase(), list[i + 1]!);
+            if (items.get("UID") !== String(uid)) continue;
+            const value = items.get(want);
+            if (value instanceof Uint8Array || value instanceof ImapLiteralTooLarge) found = value;
+            else if (typeof value === "string") found = new Uint8Array(Buffer.from(value, "latin1"));
+          }
+          return found;
         },
 
         async close() {
