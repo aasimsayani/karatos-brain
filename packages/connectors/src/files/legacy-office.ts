@@ -16,10 +16,16 @@ import { excelCellFormats, excelDate, formatNumber, type CellFormat } from "./of
  *   bytes in the WordDocument stream, each piece either 8-bit (Windows-1252)
  *   or UTF-16. The main text is read, then the headers and footers,
  *   footnotes, endnotes and comments (the FIB's ccpHdd, ccpFtn, ccpEdn and
- *   ccpAtn), each under its label. Field codes are left out (from 0x13 to
- *   0x14, or to 0x15 when a field has no result), and a field's result is
- *   read; paragraph, cell and row marks, line, page, section and column
- *   breaks end a line. Text boxes aren't read.
+ *   ccpAtn), each under its label, then the text boxes (ccpTxbx, then the
+ *   headers' ccpHdrTxbx), each box once by its PlcftxbxTxt, under "Text
+ *   boxes:". Field codes are left out (from 0x13 to 0x14, or to 0x15 when a
+ *   field has no result), and a field's result is read; paragraph marks,
+ *   line, page, section and column breaks end a line. A table's row is one
+ *   line, its cells joined with " | ": each cell ends with a cell mark (0x07),
+ *   and the row with one more, whose paragraph properties (by the PlcBtePapx)
+ *   mark it as the row's end (TTP); without readable properties, a cell mark
+ *   right after another ends the row. A nested table's cells join the row
+ *   its cell is in.
  * - Excel: the Workbook stream's records. BOUNDSHEET names each sheet, its
  *   place in the stream and whether it is hidden; SST holds the shared
  *   strings, continued over CONTINUE records (where a string's characters
@@ -33,8 +39,10 @@ import { excelCellFormats, excelDate, formatNumber, type CellFormat } from "./of
  * - PowerPoint: the text atoms (TextCharsAtom, TextBytesAtom) of each slide,
  *   in the deck's order: the Current User stream points at the last edit,
  *   whose persist directory, with the earlier edits', says where each slide
- *   is. A deck whose persist directory can't be followed is read in the
- *   stream's order instead. Speaker notes aren't read.
+ *   is. Each slide's speaker notes (the notes page its SlideAtom's
+ *   notesIdRef names, through the same persist directory) follow its text
+ *   under "Notes:", as the .pptx reader writes them. A deck whose persist
+ *   directory can't be followed is read in the stream's order instead.
  *
  * A file encrypted with a password (Word's fEncrypted, Excel's FILEPASS,
  * PowerPoint's encrypted Current User), and one in an older version of its
@@ -135,14 +143,25 @@ const CP1252: string[] = (() => {
 
 // ---------------------------------------------------------------- Word
 
-/** One part of a Word document's text: its label, and the character positions it spans. */
+/** One part of a Word document's text: its label, and the character position ranges it spans (a text box each, for text boxes). */
 interface Story {
   label: string;
-  from: number;
-  to: number;
+  ranges: [from: number, to: number][];
 }
 
-/** Turns a story's characters into lines: fields' codes left out, marks and breaks ending lines. */
+/** What a paragraph's properties say about the mark that ends it, as bits. */
+const IN_TABLE = 1;
+const ROW_END = 2;
+const NESTED_CELL_END = 4;
+const NESTED_ROW_END = 8;
+
+/**
+ * Turns a story's characters into lines: fields' codes left out, marks and
+ * breaks ending lines, a table's rows one a line with their cells joined
+ * with " | ". A mark's paragraph properties (from Paragraphs), when known,
+ * say whether a cell mark ends a row and whether a paragraph mark is inside a
+ * table; unknown, a cell mark right after another ends the row.
+ */
 class WordLines {
   private line: string[] = [];
   /** Open fields, innermost last: true while in the field's code, false in its result. */
@@ -150,10 +169,15 @@ class WordLines {
   /** Fields opened past DOC_MAX_FIELD_DEPTH, read as code until they close. */
   private deep = 0;
   private codes = 0;
+  /** The open row's cells, and the open cell's paragraphs. */
+  private row: string[] = [];
+  private cell: string[] = [];
+  /** Whether the last character was a cell mark, for a row end read without paragraph properties. */
+  private afterCell = false;
   readonly lines: string[] = [];
   chars = 0;
 
-  push(c: number) {
+  push(c: number, props?: number) {
     if (c === 0x13) {
       if (this.fields.length >= DOC_MAX_FIELD_DEPTH || this.deep) this.deep++;
       else {
@@ -177,8 +201,23 @@ class WordLines {
       return;
     }
     if (this.codes || this.deep) return;
-    // Paragraph, cell and row marks; line, page, section and column breaks.
-    if (c === 0x0d || c === 0x07 || c === 0x0b || c === 0x0c || c === 0x0e) return this.end();
+    const afterCell = this.afterCell;
+    this.afterCell = false;
+    if (c === 0x07) {
+      // A cell mark, or the mark that ends a row: the row's paragraph properties say so (TTP), or, without them, it follows the last cell's mark.
+      if (props === undefined ? afterCell : (props & ROW_END) !== 0) return this.endRow();
+      this.endCell();
+      this.afterCell = true;
+      return;
+    }
+    if (c === 0x0d && props !== undefined) {
+      // A nested table's cell and row marks are paragraph marks: its cells join the row it is in.
+      if (props & (NESTED_CELL_END | NESTED_ROW_END)) return this.endCell();
+      if (props & IN_TABLE) return this.endPart();
+    }
+    // Paragraph marks; line, page, section and column breaks. Inside an open cell, a break only parts its text.
+    if (c === 0x0d) return this.end();
+    if (c === 0x0b || c === 0x0c || c === 0x0e) return this.cell.length || this.row.length ? this.endPart() : this.end();
     if (c === 0x09) return this.add("\t");
     if (c === 0x1e) return this.add("-");
     // Other control characters: pictures, drawn objects, footnote and comment marks, optional hyphens.
@@ -189,15 +228,170 @@ class WordLines {
     this.line.push(text);
     this.chars++;
   }
+  /** Ends a paragraph inside a cell: the cell's paragraphs are joined with a space. */
+  private endPart() {
+    const text = this.line.join("").trim();
+    this.line = [];
+    if (text) this.cell.push(text);
+  }
+  private endCell() {
+    this.endPart();
+    const text = this.cell.join(" ");
+    this.cell = [];
+    if (text) this.row.push(text);
+  }
+  private endRow() {
+    this.endCell();
+    const text = this.row.join(" | ");
+    this.row = [];
+    if (text) this.lines.push(text);
+  }
+  /** Ends a line, and a row left open (cells with no row end after them). */
   end() {
+    if (this.cell.length || this.row.length) return this.endRow();
     const text = this.line.join("").trim();
     this.line = [];
     if (text) this.lines.push(text);
   }
 }
 
+/**
+ * Paragraph properties by where a paragraph's mark is in the WordDocument
+ * stream: the table stream's PlcBtePapx names a 512-byte FKP page for each
+ * run of the stream, and the page each paragraph's properties (PAPX), whose
+ * sprms say whether it is in a table, ends a row (sprmPFTtp) or ends a
+ * nested table's cell or row (sprmPFInnerTableCell, sprmPFInnerTtp). Each
+ * run's properties are read once; no more sprms are read than the stream has
+ * bytes. Undefined for a mark whose properties can't be read.
+ */
+class Paragraphs {
+  private readonly cache = new Map<number, number | undefined>();
+  private budget: number;
+  private constructor(
+    private readonly word: Reader,
+    private readonly fcs: number[],
+    private readonly pns: number[],
+  ) {
+    this.budget = word.length;
+  }
+
+  /** The PlcBtePapx at `fc` in the table stream; undefined when it is missing or not in order. */
+  static open(word: Reader, table: Reader, fc: number, lcb: number): Paragraphs | undefined {
+    if ((lcb - 4) % 8 || fc + lcb > table.length) return undefined;
+    const n = (lcb - 4) / 8;
+    const fcs: number[] = [];
+    for (let i = 0; i <= n; i++) {
+      const at = table.u32(fc + i * 4);
+      if (i && at <= fcs[i - 1]!) return undefined;
+      fcs.push(at);
+    }
+    const pns: number[] = [];
+    for (let i = 0; i < n; i++) pns.push(table.u32(fc + (n + 1) * 4 + i * 4) & 0x3fffff);
+    return new Paragraphs(word, fcs, pns);
+  }
+
+  /** The properties of the paragraph whose mark is at `pos`, as bits. */
+  at(pos: number): number | undefined {
+    const { fcs } = this;
+    if (pos < fcs[0]! || pos >= fcs[fcs.length - 1]!) return undefined;
+    let lo = 0;
+    let hi = fcs.length - 2;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (fcs[mid]! <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    const page = this.pns[lo]! * 512;
+    if (page + 512 > this.word.length) return undefined;
+    const bytes = this.word.bytes;
+    const crun = bytes[page + 511]!;
+    if (crun > 0x1d) return undefined;
+    let run = -1;
+    for (let j = 0; j < crun; j++) {
+      if (this.word.u32(page + j * 4) <= pos && pos < this.word.u32(page + j * 4 + 4)) {
+        run = j;
+        break;
+      }
+    }
+    if (run < 0) return undefined;
+    const key = page + run;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const props = this.read(page, bytes[page + (crun + 1) * 4 + run * 13]!);
+    this.cache.set(key, props);
+    return props;
+  }
+
+  /** The sprms of the PAPX at `offset` words into the page: 0 for none. */
+  private read(page: number, offset: number): number | undefined {
+    if (!offset) return 0;
+    const bytes = this.word.bytes;
+    let at = page + offset * 2;
+    const cb = bytes[at]!;
+    const length = cb ? cb * 2 - 1 : bytes[at + 1]! * 2;
+    at += cb ? 1 : 2;
+    const end = at + length;
+    if (end > page + 511) return undefined;
+    // The paragraph's style (istd) comes first.
+    at += 2;
+    let props = 0;
+    while (at + 2 <= end) {
+      if (this.budget-- <= 0) return undefined;
+      const sprm = bytes[at]! | (bytes[at + 1]! << 8);
+      at += 2;
+      const spra = sprm >>> 13;
+      let size: number;
+      if (spra === 0 || spra === 1) size = 1;
+      else if (spra === 2 || spra === 4 || spra === 5) size = 2;
+      else if (spra === 3) size = 4;
+      else if (spra === 7) size = 3;
+      // sprmTDefTable: a 2-byte length, counting itself as 1.
+      else if (sprm === 0xd608) size = at + 2 <= end ? 1 + (bytes[at]! | (bytes[at + 1]! << 8)) : end;
+      // sprmPChgTabs with its length 255 is sized by its contents: the sprms after it aren't read.
+      else if (sprm === 0xc615 && bytes[at] === 255) break;
+      else size = 1 + bytes[at]!;
+      if (at + size > end) break;
+      const value = bytes[at]!;
+      if (sprm === 0x2416 && value) props |= IN_TABLE;
+      else if (sprm === 0x6649 && this.word.u32(at)) props |= IN_TABLE;
+      else if (sprm === 0x2417 && value) props |= IN_TABLE | ROW_END;
+      else if (sprm === 0x244b && value) props |= IN_TABLE | NESTED_CELL_END;
+      else if (sprm === 0x244c && value) props |= IN_TABLE | NESTED_ROW_END;
+      at += size;
+    }
+    return props;
+  }
+}
+
+/**
+ * The text boxes' ranges in a text box story from `from` to `to`, by its
+ * PlcftxbxTxt: each box's text once, a deleted box (fReusable) left out, and
+ * a range past the story's end cut at it. A missing or misshapen
+ * PlcftxbxTxt reads the story as one box.
+ */
+function textBoxRanges(table: Reader, fc: number, lcb: number, from: number, to: number): [number, number][] {
+  if (lcb < 30 || (lcb - 4) % 26 || fc + lcb > table.length) return [[from, to]];
+  const n = (lcb - 4) / 26;
+  const ranges: [number, number][] = [];
+  let done = 0;
+  for (let i = 0; i < n; i++) {
+    if (table.u16(fc + (n + 1) * 4 + i * 22 + 8)) continue;
+    const start = Math.max(table.u32(fc + i * 4), done);
+    const end = Math.min(table.u32(fc + i * 4 + 4), to - from);
+    if (start >= end) continue;
+    ranges.push([from + start, from + end]);
+    done = end;
+  }
+  return ranges;
+}
+
+/** Where the FIB says a table-stream structure is: its offset and length. */
+interface FcLcb {
+  fc: number;
+  lcb: number;
+}
+
 /** Word's FIB: where the text is and how long each part of it is; undefined for an encrypted or older file. */
-function wordFib(word: Reader): { table: string; clx: number; clxLength: number; stories: Story[] } | undefined {
+function wordFib(word: Reader): { table: string; clx: number; clxLength: number; stories: Story[]; papx: FcLcb; boxes: FcLcb & { from: number; to: number }; headerBoxes: FcLcb & { from: number; to: number } } | undefined {
   if (word.u16(0) !== 0xa5ec) throw new LegacyOfficeError("the file isn't a Word document");
   // Word 97 wrote nFib 0xC1, and later versions keep it there; below it is Word 6 or 95.
   if (word.u16(2) < 0xc1) return undefined;
@@ -215,20 +409,28 @@ function wordFib(word: Reader): { table: string; clx: number; clxLength: number;
   const fcLcb = lw + 2 + cslw * 4;
   const cbRgFcLcb = word.u16(fcLcb);
   if (cbRgFcLcb < 34) throw new LegacyOfficeError("the Word document's header is too short");
-  const clx = word.u32(fcLcb + 2 + 33 * 8);
-  const clxLength = word.u32(fcLcb + 2 + 33 * 8 + 4);
-  // The parts follow each other: main text, footnotes, headers, comments, endnotes.
-  const [text, ftn, hdd, atn, edn] = [ccp(3), ccp(4), ccp(5), ccp(7), ccp(8)];
+  const pair = (i: number): FcLcb => (i < cbRgFcLcb ? { fc: word.u32(fcLcb + 2 + i * 8), lcb: word.u32(fcLcb + 2 + i * 8 + 4) } : { fc: 0, lcb: 0 });
+  const { fc: clx, lcb: clxLength } = pair(33);
+  // The parts follow each other: main text, footnotes, headers, comments, endnotes, text boxes, header text boxes.
+  const [text, ftn, hdd, atn, edn, txbx, hdrTxbx] = [ccp(3), ccp(4), ccp(5), ccp(7), ccp(8), ccp(9), ccp(10)];
   const stories: Story[] = [];
   let at = 0;
   for (const [label, n] of [["", text], ["Footnotes:", ftn], ["Headers and footers:", hdd], ["Comments:", atn], ["Endnotes:", edn]] as const) {
-    stories.push({ label, from: at, to: at + n });
+    stories.push({ label, ranges: [[at, at + n]] });
     at += n;
   }
   // Read in the order the .docx reader reads them.
   const order = ["", "Headers and footers:", "Footnotes:", "Endnotes:", "Comments:"];
   stories.sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
-  return { table: flags & 0x0200 ? "1Table" : "0Table", clx, clxLength, stories };
+  return {
+    table: flags & 0x0200 ? "1Table" : "0Table",
+    clx,
+    clxLength,
+    stories,
+    papx: pair(13),
+    boxes: { ...pair(56), from: at, to: at + txbx },
+    headerBoxes: { ...pair(58), from: at + txbx, to: at + txbx + hdrTxbx },
+  };
 }
 
 /** The piece table: each piece's first character position (and the end), and where its bytes are. */
@@ -268,32 +470,42 @@ function docText(cfb: CfbFile, lines: Lines): void {
   if (!fib) return;
   const tableBytes = cfb.stream(fib.table);
   if (!tableBytes) throw new LegacyOfficeError("the Word document's table stream is missing");
-  const { cps, pieces } = wordPieces(new Reader(tableBytes, "Word document's table stream"), fib.clx, fib.clxLength);
+  const table = new Reader(tableBytes, "Word document's table stream");
+  const { cps, pieces } = wordPieces(table, fib.clx, fib.clxLength);
+  const paragraphs = Paragraphs.open(word, table, fib.papx.fc, fib.papx.lcb);
+  // Text boxes after the other parts, each box once, the header text boxes' after the document's.
+  const boxes = [fib.boxes, fib.headerBoxes].flatMap((b) => textBoxRanges(table, b.fc, b.lcb, b.from, b.to));
+  const stories: Story[] = [...fib.stories, { label: "Text boxes:", ranges: boxes }];
   // Pieces may not overlap in a real document, so no document has more characters than its stream has bytes.
   let budget = word.length;
-  for (const story of fib.stories) {
-    if (story.from >= story.to || lines.full || budget <= 0) continue;
+  for (const story of stories) {
+    if (lines.full || budget <= 0) continue;
     const out = new WordLines();
-    reading: for (let i = 0; i < pieces.length; i++) {
-      const from = Math.max(story.from, cps[i]!);
-      const to = Math.min(story.to, cps[i + 1]!);
-      if (from >= to) continue;
-      const { fc, compressed } = pieces[i]!;
-      const width = compressed ? 1 : 2;
-      const start = fc + (from - cps[i]!) * width;
-      if (start + (to - from) * width > word.length) throw new LegacyOfficeError("a text piece is outside the Word document");
-      const bytes = word.bytes;
-      for (let at = start; at < start + (to - from) * width; at += width) {
-        if (budget-- <= 0 || lines.length + out.chars > lines.maxChars) break reading;
-        out.push(compressed ? CP1252[bytes[at]!]!.charCodeAt(0) : bytes[at]! | (bytes[at + 1]! << 8));
+    reading: for (const [storyFrom, storyTo] of story.ranges) {
+      for (let i = 0; i < pieces.length; i++) {
+        const from = Math.max(storyFrom, cps[i]!);
+        const to = Math.min(storyTo, cps[i + 1]!);
+        if (from >= to) continue;
+        const { fc, compressed } = pieces[i]!;
+        const width = compressed ? 1 : 2;
+        const start = fc + (from - cps[i]!) * width;
+        if (start + (to - from) * width > word.length) throw new LegacyOfficeError("a text piece is outside the Word document");
+        const bytes = word.bytes;
+        for (let at = start; at < start + (to - from) * width; at += width) {
+          if (budget-- <= 0 || lines.length + out.chars > lines.maxChars) break reading;
+          const c = compressed ? CP1252[bytes[at]!]!.charCodeAt(0) : bytes[at]! | (bytes[at + 1]! << 8);
+          out.push(c, paragraphs && (c === 0x07 || c === 0x0d) ? paragraphs.at(at) : undefined);
+        }
       }
+      // Each text box ends its own lines.
+      out.end();
     }
     out.end();
     if (!out.lines.length) continue;
     if (story.label) lines.push(story.label);
     const seen = new Set<string>();
     for (const line of out.lines) {
-      // A header or footer repeated in each section is read once.
+      // A header or footer repeated in each section, or a text box's line repeated, is read once.
       if (story.label && seen.has(line)) continue;
       seen.add(line);
       lines.push(line);
@@ -638,10 +850,10 @@ function pptRecord(bytes: Uint8Array, at: number): { instance: number; type: num
 }
 
 /**
- * Each slide's text, in the deck's order, by the persist directory; undefined
- * when it can't be followed. "encrypted" for a deck saved with a password.
+ * Each slide's text and its notes page's, in the deck's order, by the
+ * persist directory; undefined when it can't be followed. "encrypted" for a deck saved with a password.
  */
-function pptSlides(cfb: CfbFile, doc: Uint8Array, budget: { records: number }): string[][] | "encrypted" | undefined {
+function pptSlides(cfb: CfbFile, doc: Uint8Array, budget: { records: number }): { text: string[]; notes: string[] }[] | "encrypted" | undefined {
   const user = cfb.stream("Current User");
   if (!user || user.length < 20) return undefined;
   const u = new Reader(user, "deck");
@@ -696,12 +908,41 @@ function pptSlides(cfb: CfbFile, doc: Uint8Array, budget: { records: number }): 
     else if (slides.length && child.type === TEXT_BYTES) atomLines(doc, child.body, child.end - child.body, false, slides[slides.length - 1]!.text);
     at = child.end;
   }
+  // Each notes page once, however many slides name it.
+  const notesRead = new Set<number>();
   return slides.map((slide) => {
+    const notes: string[] = [];
     const container = pptRecord(doc, persist.get(slide.ref) ?? -1);
-    if (container && container.type === 0x03ee) pptTextIn(doc, container.body, container.end, budget, slide.text);
-    return slide.text;
+    if (container && container.type === 0x03ee) {
+      pptTextIn(doc, container.body, container.end, budget, slide.text);
+      const ref = pptNotesRef(doc, container, budget);
+      const at = ref ? persist.get(ref) : undefined;
+      const page = at === undefined || notesRead.has(at) ? undefined : pptRecord(doc, at);
+      if (page && page.type === 0x03f0) {
+        notesRead.add(at!);
+        pptTextIn(doc, page.body, page.end, budget, notes);
+      }
+    }
+    return { text: slide.text, notes };
   });
 }
+
+/** The persist id of a slide's notes page: its SlideAtom's notesIdRef, 0 for none. */
+function pptNotesRef(doc: Uint8Array, slide: { body: number; end: number }, budget: { records: number }): number {
+  for (let at = slide.body; at + 8 <= slide.end; ) {
+    const child = pptRecord(doc, at);
+    if (!child || child.end > slide.end || budget.records-- <= 0) return 0;
+    if (child.type === 0x03ef) return child.end - child.body >= 20 ? new Reader(doc, "deck").u32(child.body + 16) : 0;
+    at = child.end;
+  }
+  return 0;
+}
+
+/** Each line once, in order. */
+const once = (lines: string[]) => {
+  const seen = new Set<string>();
+  return lines.filter((line) => !seen.has(line) && seen.add(line));
+};
 
 function pptText(cfb: CfbFile, lines: Lines): void {
   const doc = cfb.stream("PowerPoint Document")!;
@@ -720,14 +961,14 @@ function pptText(cfb: CfbFile, lines: Lines): void {
   }
   for (const slide of slides) {
     if (lines.full) return;
-    const seen = new Set<string>();
-    const text = slide.filter((line) => !seen.has(line) && seen.add(line));
-    if (!text.length) continue;
+    const text = once(slide.text);
+    const notes = once(slide.notes);
+    if (!text.length && !notes.length) continue;
     if (lines.out.length) lines.push("");
-    for (const line of text) {
+    // The slide's text, then its speaker notes under "Notes:", as the .pptx reader writes them.
+    for (const line of [...text, ...(notes.length ? ["Notes:", ...notes] : [])]) {
       lines.push(line);
       if (lines.full) return;
     }
   }
 }
-
