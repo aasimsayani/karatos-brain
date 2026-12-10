@@ -12,16 +12,22 @@ import { checkSftpServer, type SftpServerSettings } from "./settings.js";
  * the error names both fingerprints (they are public) but no credential.
  */
 
-/** A regular file in the folder, as the server lists it. */
+/** A regular file in the folder, or a folder inside it, as the server lists it. */
 export interface RemoteFile {
   name: string;
   size: number;
   /** ISO time from the server's modification time, in whole seconds. */
   modifiedAt: string;
+  /** Set on a folder; only read when SFTP_EXPORTS_RECURSIVE is on. */
+  folder?: true;
 }
 
+/**
+ * One read-only session with the export server, SFTP or FTPS: list a
+ * folder, download a file. Nothing else is offered.
+ */
 export interface SftpSession {
-  /** Regular files directly in the folder. Subfolders, links and hidden files are left out. */
+  /** Regular files and folders directly in the folder. Links, hidden names and anything else are left out. */
   list(dir: string): Promise<RemoteFile[]>;
   /** A file's bytes. Throws SftpFileTooLargeError, having read no more than maxBytes + 1, when it is bigger. */
   read(dir: string, name: string, maxBytes: number): Promise<Uint8Array>;
@@ -58,12 +64,20 @@ export const hostKeyFingerprint = (key: Uint8Array) => `SHA256:${createHash("sha
 
 const S_IFMT = 0o170000;
 const S_IFREG = 0o100000;
+const S_IFDIR = 0o040000;
 const CHUNK = 64 * 1024;
 
 /** A name from one folder's listing that is safe to join to that folder. */
 export const plainFileName = (name: string) => name.length > 0 && name.length <= 255 && !name.startsWith(".") && !/[/\\\x00-\x1f\x7f]/.test(name);
 
-const join = (dir: string, name: string) => (dir.endsWith("/") ? `${dir}${name}` : `${dir}/${name}`);
+/** A file's path below SFTP_EXPORTS_DIR, as the checkpoint keys it: plain names joined by single slashes, at most four deep. */
+export const plainRelativePath = (path: string) => {
+  const parts = path.split("/");
+  return parts.length <= 4 && parts.every(plainFileName);
+};
+
+export const joinPath = (dir: string, name: string) => (dir.endsWith("/") ? `${dir}${name}` : `${dir}/${name}`);
+const join = joinPath;
 
 /** ssh2's error message and code, which it never fills with a credential. */
 const described = (error: unknown) => {
@@ -137,9 +151,16 @@ export async function ssh2Session(settings: SftpServerSettings, options: Ssh2Ses
   async function list(dir: string): Promise<RemoteFile[]> {
     // With a path, ssh2 opens the folder, reads it to the end and closes it.
     const entries = await call<{ filename: string; attrs: { mode: number; size: number; mtime: number } }[]>((done) => sftp.readdir(dir, done));
-    return entries
-      .filter(({ filename, attrs }) => plainFileName(filename) && (attrs.mode & S_IFMT) === S_IFREG)
-      .map(({ filename, attrs }) => ({ name: filename, size: attrs.size, modifiedAt: new Date(attrs.mtime * 1000).toISOString() }));
+    // The attributes are the entry's own (lstat), so a link is a link and is never followed.
+    const out: RemoteFile[] = [];
+    for (const { filename, attrs } of entries) {
+      if (!plainFileName(filename)) continue;
+      const type = attrs.mode & S_IFMT;
+      const modifiedAt = new Date(attrs.mtime * 1000).toISOString();
+      if (type === S_IFREG) out.push({ name: filename, size: attrs.size, modifiedAt });
+      else if (type === S_IFDIR) out.push({ name: filename, size: 0, modifiedAt, folder: true });
+    }
+    return out;
   }
 
   async function read(dir: string, name: string, maxBytes: number): Promise<Uint8Array> {
