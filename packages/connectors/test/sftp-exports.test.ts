@@ -191,7 +191,7 @@ describe("the SFTP session", () => {
     expect(hostKeyFingerprint(new Uint8Array([1, 2, 3]))).toBe("SHA256:A5BYxvLAy0ksUzsKTRTvd8wPeKvMztUofYShogEc+4E");
   });
 
-  it("lists regular files only and downloads one, signed in with a key", async () => {
+  it("lists regular files and folders only and downloads one, signed in with a key", async () => {
     const s = await stub({
       "items.csv": { data: ITEMS, mtime: T1 },
       ".hidden.csv": { data: "x", mtime: T1 },
@@ -199,7 +199,10 @@ describe("the SFTP session", () => {
       "link.csv": { data: "", mtime: T1, kind: "link" },
     });
     const session = await ssh2Session(settingsFor(s));
-    expect(await session.list("/exports")).toEqual([{ name: "items.csv", size: Buffer.byteLength(ITEMS), modifiedAt: "2026-01-08T09:00:00.000Z" }]);
+    expect(await session.list("/exports")).toEqual([
+      { name: "items.csv", size: Buffer.byteLength(ITEMS), modifiedAt: "2026-01-08T09:00:00.000Z" },
+      { name: "archive", size: 0, modifiedAt: "2026-01-08T09:00:00.000Z", folder: true },
+    ]);
     expect(new TextDecoder().decode(await session.read("/exports/", "items.csv", 1_000_000))).toBe(ITEMS);
     await expect(session.read("/exports", "../etc/passwd", 10)).rejects.toThrow("not a plain file name");
     await expect(session.read("/exports", "missing.csv", 10)).rejects.toBeInstanceOf(SftpError);
@@ -521,11 +524,17 @@ describe("the SFTP exports connector", () => {
     expect(closed).toBe(1);
   });
 
-  it("declares deleting, renaming and moving as writes, and the gate turns them down", async () => {
+  it("declares deleting, renaming, moving, uploading and making folders as writes, and the gate turns them down", async () => {
     const s = await stub({ "items.csv": { data: ITEMS, mtime: T1 } });
     const c = connector(s);
     expect(c.writes).toBe(SFTP_EXPORTS_WRITES);
-    expect(SFTP_EXPORTS_WRITES.map((w) => `${w.integration}:${w.name}`)).toEqual(["sftp_exports:delete_file", "sftp_exports:rename_file", "sftp_exports:move_file"]);
+    expect(SFTP_EXPORTS_WRITES.map((w) => `${w.integration}:${w.name}`)).toEqual([
+      "sftp_exports:delete_file",
+      "sftp_exports:rename_file",
+      "sftp_exports:move_file",
+      "sftp_exports:upload_file",
+      "sftp_exports:make_folder",
+    ]);
     const audit = new InMemoryWriteAuditLog();
     const gate = new WriteGate({ organizationId: TEST_ORG, policy: READ_ONLY, audit });
     let performed = false;
@@ -533,7 +542,7 @@ describe("the SFTP exports connector", () => {
       await expect(gate.run(action, "sftp-test", async () => void (performed = true))).rejects.toBeInstanceOf(WritesDisabledError);
     }
     expect(performed).toBe(false);
-    expect(audit.entries.map((e) => e.action)).toEqual(["delete_file", "rename_file", "move_file"]);
+    expect(audit.entries.map((e) => e.action)).toEqual(["delete_file", "rename_file", "move_file", "upload_file", "make_folder"]);
     // Each attempt is audited with the gate's turned-down outcome, never as performed.
     expect(new Set(audit.entries.map((e) => e.outcome)).size).toBe(1);
     expect(audit.entries[0]!.outcome).not.toBe("performed");
@@ -549,6 +558,7 @@ describe("the SFTP exports connector", () => {
     const good: SftpExportsCursor[] = [
       { target: h, seen: {}, current: null },
       { target: h, seen: { "a.csv": { size: 0, modifiedAt: t, sha256: null } }, current: { name: "b.csv", size: 3, modifiedAt: t, sha256: h, next: 0 } },
+      { target: h, seen: { "store-1/a.csv": { size: 0, modifiedAt: t, sha256: null }, "a/b/c/d.csv": { size: 0, modifiedAt: t, sha256: null } }, current: { name: "x/b.csv", size: 3, modifiedAt: t, sha256: h, next: 0 }, skipped: h },
     ];
     for (const c of good) expect(parseSftpExportsCursor(JSON.stringify(c))).toEqual(c);
     expect(parseSftpExportsCursor(null)).toBeNull();
@@ -564,6 +574,12 @@ describe("the SFTP exports connector", () => {
       JSON.stringify({ target: h, seen: [], current: null }),
       JSON.stringify({ target: h, seen: {}, current: "x" }),
       JSON.stringify({ target: h, seen: { ".hidden": { size: 0, modifiedAt: t, sha256: null } }, current: null }),
+      JSON.stringify({ target: h, seen: { "a/../b.csv": { size: 0, modifiedAt: t, sha256: null } }, current: null }),
+      JSON.stringify({ target: h, seen: { "a//b.csv": { size: 0, modifiedAt: t, sha256: null } }, current: null }),
+      JSON.stringify({ target: h, seen: { "/a.csv": { size: 0, modifiedAt: t, sha256: null } }, current: null }),
+      JSON.stringify({ target: h, seen: { "a/b/c/d/e.csv": { size: 0, modifiedAt: t, sha256: null } }, current: null }),
+      JSON.stringify({ target: h, seen: {}, current: null, skipped: "x" }),
+      JSON.stringify({ target: h, seen: {}, current: null, skipped: 5 }),
       seen(null),
       seen({ size: -1, modifiedAt: t, sha256: null }),
       seen({ size: 1.5, modifiedAt: t, sha256: null }),
@@ -571,7 +587,8 @@ describe("the SFTP exports connector", () => {
       seen({ size: 1, modifiedAt: 5, sha256: null }),
       seen({ size: 1, modifiedAt: t, sha256: "abc" }),
       seen({ size: 1, modifiedAt: t, sha256: 7 }),
-      current({ ...okCurrent, name: "a/b" }),
+      current({ ...okCurrent, name: "a/.b" }),
+      current({ ...okCurrent, name: "a/b/c/d/e" }),
       current({ ...okCurrent, name: 5 }),
       current({ ...okCurrent, sha256: null }),
       current({ ...okCurrent, next: -1 }),
@@ -579,6 +596,94 @@ describe("the SFTP exports connector", () => {
       current({ ...okCurrent, size: -1 }),
     ];
     for (const raw of bad) expect(() => parseSftpExportsCursor(raw), raw).toThrow("SFTP exports checkpoint is not in the expected shape");
+  });
+});
+
+describe("reading folders inside the folder", () => {
+  const files = (): Record<string, StubFile> => ({
+    "items.csv": { data: ITEMS, mtime: T1 },
+    "store-1/sales.csv": { data: SALES, mtime: T2 },
+    "store-2/sales.csv": { data: SALES.replace("Visa", "Amex"), mtime: T2 },
+    "store-2/notes.txt": { data: "x", mtime: T2 },
+    "a/b/c/sales.csv": { data: SALES.replace("R-100", "R-300"), mtime: T3 },
+    "a/b/c/d/sales.csv": { data: SALES.replace("R-100", "R-400"), mtime: T3 },
+    "linked": { data: "", mtime: T1, kind: "link" },
+    "linked.csv": { data: "", mtime: T1, kind: "link" },
+  });
+
+  it("reads only the folder itself unless asked", async () => {
+    const s = await stub(files());
+    await collect(connector(s).historicalImport({ organizationId: TEST_ORG, cursor: null }));
+    expect(opened(s)).toEqual(["items.csv"]);
+    expect(s.requests.filter((r) => r.startsWith("OPENDIR "))).toEqual(["OPENDIR /exports"]);
+  });
+
+  it("reads subfolders three levels down, keyed by path, matching the pattern against names, never following links", async () => {
+    const s = await stub(files());
+    const p = testPipeline([], SCHEMAS);
+    const report = await sync(connector(s, { recursive: true }), p);
+    expect(report).toMatchObject({ deadLettered: 0 });
+    expect(opened(s)).toEqual(["items.csv", "store-1/sales.csv", "store-2/sales.csv", "a/b/c/sales.csv"]);
+    expect(Object.keys(parseSftpExportsCursor(report.cursor)!.seen).sort()).toEqual(["a/b/c/sales.csv", "items.csv", "store-1/sales.csv", "store-2/sales.csv"]);
+    expect(s.requests.filter((r) => r.startsWith("OPENDIR ")).sort()).toEqual(["OPENDIR /exports", "OPENDIR /exports/a", "OPENDIR /exports/a/b", "OPENDIR /exports/a/b/c", "OPENDIR /exports/store-1", "OPENDIR /exports/store-2"]);
+    // The pattern sees names, not paths.
+    const named = await stub(files());
+    await collect(connector(named, { recursive: true, pattern: "sales*.csv" }).historicalImport({ organizationId: TEST_ORG, cursor: null }));
+    expect(opened(named)).toEqual(["store-1/sales.csv", "store-2/sales.csv", "a/b/c/sales.csv"]);
+    // Same name in two folders: both read, and both skipped next time.
+    expect(await sync(connector(s, { recursive: true }), p)).toMatchObject({ batches: 0 });
+    expect(opened(s)).toHaveLength(4);
+    expect(s.writes).toEqual([]);
+  });
+
+  it("names a subfolder's file by its path in a dead letter, and resumes it by path", async () => {
+    const s = await stub({ "store-1/notes.csv": { data: "a,b\n1,2", mtime: T1 }, "store-1/sales.csv": { data: SALES, mtime: T2 } });
+    const p = testPipeline([], SCHEMAS);
+    await sync(connector(s, { recursive: true }), p);
+    expect((p.memory.deadLetters[0]!.raw as { payload: { file: string } }).payload.file).toBe("store-1/notes.csv");
+    const batches = await collect(connector(s, { recursive: true, batchSize: 1 }).historicalImport({ organizationId: TEST_ORG, cursor: null }));
+    const mid = parseSftpExportsCursor(batches[1]!.cursor)!;
+    expect(mid.current).toMatchObject({ name: "store-1/sales.csv", next: 1 });
+    const rest = await collect(connector(s, { recursive: true, batchSize: 1 }).historicalImport({ organizationId: TEST_ORG, cursor: batches[1]!.cursor }));
+    expect(rest.map((b) => b.events)).toEqual(batches.slice(2).map((b) => b.events));
+  });
+
+  it("lists at most the folder cap, reports the rest once, and keeps what it knew of them", async () => {
+    const all: Record<string, StubFile> = { "a/sales.csv": { data: SALES, mtime: T1 }, "b/sales.csv": { data: SALES.replace("R-100", "R-200"), mtime: T1 }, "c/sales.csv": { data: SALES.replace("R-100", "R-300"), mtime: T1 } };
+    const s = await stub(all);
+    const p = testPipeline([], SCHEMAS);
+    const full = await sync(connector(s, { recursive: true }), p);
+    expect(Object.keys(parseSftpExportsCursor(full.cursor)!.seen)).toHaveLength(3);
+    const capped = await sync(connector(s, { recursive: true, maxFolders: 3 }), p);
+    expect(capped).toMatchObject({ deadLettered: 1 });
+    const dead = p.memory.deadLetters[0]!.raw as { type: string; payload: unknown };
+    expect(dead.type).toBe("sftp_exports.folders_not_read");
+    expect(dead.payload).toEqual({ folders: 1, first: ["c"], reason: "more than 3 folders under SFTP_EXPORTS_DIR: these weren't listed. Point SFTP_EXPORTS_DIR at a narrower folder" });
+    const cursor = parseSftpExportsCursor(capped.cursor)!;
+    expect(Object.keys(cursor.seen).sort()).toEqual(["a/sales.csv", "b/sales.csv", "c/sales.csv"]);
+    expect(cursor.skipped).toMatch(/^[0-9a-f]{64}$/);
+    // Reported once, not every sync.
+    expect(await sync(connector(s, { recursive: true, maxFolders: 3 }), p)).toMatchObject({ deadLettered: 0, batches: 0 });
+    // A different set left out is reported again.
+    const two = await sync(connector(s, { recursive: true, maxFolders: 2 }), p);
+    expect(two).toMatchObject({ deadLettered: 1 });
+    expect((p.memory.deadLetters[1]!.raw as { payload: { folders: number; first: string[] } }).payload).toMatchObject({ folders: 2, first: ["b", "c"] });
+    // Under the cap again: nothing to report and nothing to read.
+    expect(await sync(connector(s, { recursive: true }), p)).toMatchObject({ deadLettered: 0, batches: 0 });
+    // The next checkpoint written carries no skipped folders.
+    all["a/sales.csv"] = { data: SALES, mtime: T2 };
+    const changed = await sync(connector(s, { recursive: true }), p);
+    expect(parseSftpExportsCursor(changed.cursor)!.skipped).toBeUndefined();
+    expect(() => connector(s, { maxFolders: 0 })).toThrow("maxFolders");
+  });
+
+  it("keeps a mid-file checkpoint when it reports folders left out", async () => {
+    const s = await stub({ "sales.csv": { data: SALES, mtime: T1 }, "a/items.csv": { data: ITEMS, mtime: T1 } });
+    const batches = await collect(connector(s, { batchSize: 1 }).historicalImport({ organizationId: TEST_ORG, cursor: null }));
+    const mid = batches[0]!.cursor;
+    const resumed = await collect(connector(s, { batchSize: 1, recursive: true, maxFolders: 1 }).historicalImport({ organizationId: TEST_ORG, cursor: mid }));
+    expect(parseSftpExportsCursor(resumed[0]!.cursor)!.current).toMatchObject({ name: "sales.csv", next: 1 });
+    expect(resumed[1]!.events).toEqual(batches[1]!.events);
   });
 });
 

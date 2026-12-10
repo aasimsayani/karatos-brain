@@ -21,8 +21,28 @@ export interface StubFile {
   kind?: "file" | "dir" | "link";
 }
 
+/**
+ * What is directly in one folder: files keyed by path below the served
+ * folder ("sub/a.csv"), with the folders a deeper path implies. "" is the
+ * served folder itself. Null when the path isn't a folder.
+ */
+export function childrenOf(files: Record<string, StubFile>, folder: string): [string, StubFile][] | null {
+  const out = new Map<string, StubFile>();
+  let exists = folder === "";
+  for (const [path, file] of Object.entries(files)) {
+    if (path === folder && file.kind === "dir") exists = true;
+    const rest = folder === "" ? path : path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : null;
+    if (rest === null) continue;
+    exists = true;
+    const slash = rest.indexOf("/");
+    if (slash < 0) out.set(rest, file);
+    else if (!out.has(rest.slice(0, slash))) out.set(rest.slice(0, slash), { data: "", mtime: file.mtime, kind: "dir" });
+  }
+  return exists ? [...out.entries()] : null;
+}
+
 export interface StubOptions {
-  /** Files by name, directly in `dir`. Change between syncs to simulate new exports. */
+  /** Files by path below `dir` (sub/a.csv for one in a subfolder). Change between syncs to simulate new exports. */
   files: Record<string, StubFile>;
   dir?: string;
   username?: string;
@@ -111,9 +131,11 @@ export async function startSftpStub(options: StubOptions, hostKey = keyPair().pr
   }
 
   function serve(sftp: SFTPWrapper, client: Connection) {
-    const handles = new Map<string, { dir: true; listed: boolean } | { dir: false; data: Buffer }>();
+    type Handle = { dir: true; listed: boolean; path: string } | { dir: false; data: Buffer };
+    const handles = new Map<string, Handle>();
     let n = 0;
-    const handle = (value: { dir: true; listed: boolean } | { dir: false; data: Buffer }) => {
+    const below = (path: string) => (path === dir ? "" : path.startsWith(`${dir}/`) ? path.slice(dir.length + 1) : null);
+    const handle = (value: Handle) => {
       const h = Buffer.from(`h${n++}`);
       handles.set(h.toString(), value);
       return h;
@@ -126,21 +148,22 @@ export async function startSftpStub(options: StubOptions, hostKey = keyPair().pr
     sftp.on("REALPATH", (reqid, path) => sftp.name(reqid, [{ filename: path, longname: path, attrs: {} as never }]));
     sftp.on("OPENDIR", (reqid, path) => {
       stub.requests.push(`OPENDIR ${path}`);
-      if (path !== dir) return sftp.status(reqid, STATUS_CODE.NO_SUCH_FILE);
-      sftp.handle(reqid, handle({ dir: true, listed: false }));
+      const rel = below(path);
+      if (rel === null || !childrenOf(options.files, rel)) return sftp.status(reqid, STATUS_CODE.NO_SUCH_FILE);
+      sftp.handle(reqid, handle({ dir: true, listed: false, path: rel }));
     });
     sftp.on("READDIR", (reqid, h) => {
       const d = handles.get(h.toString());
       if (!d || !d.dir) return sftp.status(reqid, STATUS_CODE.FAILURE);
       if (d.listed) return sftp.status(reqid, STATUS_CODE.EOF);
       d.listed = true;
-      const entries = Object.entries(options.files).map(([filename, f]) => ({ filename, longname: filename, attrs: attrs(f) }));
+      const entries = (childrenOf(options.files, d.path) ?? []).map(([filename, f]) => ({ filename, longname: filename, attrs: attrs(f) }));
       sftp.name(reqid, [{ filename: ".", longname: ".", attrs: attrs({ data: "", mtime: 0, kind: "dir" }) }, ...entries]);
     });
     sftp.on("OPEN", (reqid, filename, flags) => {
       if (flags !== OPEN_MODE.READ) return deny(`OPEN ${utils.sftp.flagsToString(flags)} ${filename}`)(reqid);
       stub.requests.push(`OPEN r ${filename}`);
-      const name = filename.startsWith(`${dir}/`) ? filename.slice(dir.length + 1) : null;
+      const name = below(filename);
       const f = name !== null && Object.hasOwn(options.files, name) ? options.files[name] : undefined;
       if (!f || f.kind) return sftp.status(reqid, STATUS_CODE.NO_SUCH_FILE);
       sftp.handle(reqid, handle({ dir: false, data: Buffer.from(f.data) }));
