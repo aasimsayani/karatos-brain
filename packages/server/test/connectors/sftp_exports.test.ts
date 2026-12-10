@@ -64,6 +64,7 @@ describe("the SFTP exports factory", () => {
       [{ SFTP_EXPORTS_PROTOCOL: "secret-scp" }, "SFTP_EXPORTS_PROTOCOL must be sftp, ftps or ftps_implicit"],
       [{ SFTP_EXPORTS_RECURSIVE: "secret-maybe" }, "SFTP_EXPORTS_RECURSIVE must be true or false"],
       [{ SFTP_EXPORTS_PROTOCOL: "ftps", SFTP_EXPORTS_PASSWORD: "pw", SFTP_EXPORTS_TLS_CERT_SHA256: "secret-fingerprint" }, "SFTP_EXPORTS_TLS_CERT_SHA256"],
+      [{ SFTP_EXPORTS_PROTOCOL: "ftps", SFTP_EXPORTS_PASSWORD: "pw", SFTP_EXPORTS_TLS_CA: "secret-not-a-certificate" }, "SFTP_EXPORTS_TLS_CA must be the server's certificate"],
       [{ SFTP_EXPORTS_PROTOCOL: "ftps", SFTP_EXPORTS_PASSWORD: "pw", SFTP_EXPORTS_PORT: "99999" }, "SFTP_EXPORTS_PORT must be a whole number from 1 to 65535"],
       [{ SFTP_EXPORTS_PROTOCOL: "ftps", SFTP_EXPORTS_PASSWORD: "pw", SFTP_EXPORTS_PORT: "2x" }, "SFTP_EXPORTS_PORT must be a whole number from 1 to 65535"],
       [{ SFTP_EXPORTS_PROTOCOL: "ftps", SFTP_EXPORTS_PASSWORD: "secret\nDELE x" }, "SFTP_EXPORTS_PASSWORD must be one line"],
@@ -92,7 +93,7 @@ describe("the SFTP exports factory", () => {
     await buildsFromSettings("sftp_exports", { ...base(), SFTP_EXPORTS_PROTOCOL: "sftp", SFTP_EXPORTS_RECURSIVE: "false" });
   });
 
-  it("syncs POS exports from an FTPS server end to end, from subfolders, with the certificate pinned", async () => {
+  it("syncs POS exports from an FTPS server end to end, from subfolders, trusting its own certificate", async () => {
     const t = Date.parse("2026-01-08T09:00:00Z") / 1000;
     for (const implicit of [false, true]) {
       const stub = await startFtpsStub({
@@ -106,7 +107,8 @@ describe("the SFTP exports factory", () => {
         SFTP_EXPORTS_PORT: String(stub.port),
         SFTP_EXPORTS_USERNAME: "exports",
         SFTP_EXPORTS_PASSWORD: "pw-for-tests-only",
-        SFTP_EXPORTS_TLS_CERT_SHA256: stub.certificate.sha256,
+        SFTP_EXPORTS_TLS_CA: implicit ? Buffer.from(stub.certificate.cert).toString("base64") : stub.certificate.cert,
+        ...(implicit ? {} : { SFTP_EXPORTS_TLS_CERT_SHA256: stub.certificate.sha256 }),
         SFTP_EXPORTS_DIR: "/exports",
         SFTP_EXPORTS_RECURSIVE: "true",
       });

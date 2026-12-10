@@ -58,12 +58,14 @@ function serverFor(env: Env): { connect: () => Promise<SftpSession>; server: str
   const username = setting(env, "SFTP_EXPORTS_USERNAME")!;
   if (protocol !== "sftp") {
     const certSha256 = setting(env, "SFTP_EXPORTS_TLS_CERT_SHA256");
+    const ca = setting(env, "SFTP_EXPORTS_TLS_CA");
     const ftps = {
       host,
       ...(port !== undefined ? { port: Number(port) } : {}),
       username,
       password: env.SFTP_EXPORTS_PASSWORD ?? "",
       implicit: protocol === "ftps_implicit",
+      ...(ca !== undefined ? { ca } : {}),
       ...(certSha256 !== undefined ? { certSha256 } : {}),
     };
     // Checked now, so a wrong setting is reported when the sync is set up rather than at the first connection.

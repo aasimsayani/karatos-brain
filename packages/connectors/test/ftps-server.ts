@@ -45,17 +45,18 @@ const name = (cn: string) => seq(der(0x31, seq(oid("2.5.4.3"), der(0x0c, Buffer.
 
 /**
  * A fresh self-signed ECDSA P-256 certificate for localhost and
- * 127.0.0.1, valid from yesterday to tomorrow, built with node:crypto and
+ * 127.0.0.1 (or the names given), valid from yesterday to tomorrow, built with node:crypto and
  * the encoders above, so no certificate library is needed.
  */
-export function testCertificate(cn = "localhost"): TestCertificate {
+// Each its own subject by default, so certificates in one bundle are told apart by name, as real ones are.
+export function testCertificate(cn = `test-${randomBytes(4).toString("hex")}.example.test`, names: { dns: string[]; loopbackIp: boolean } = { dns: ["localhost"], loopbackIp: true }): TestCertificate {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const ecdsaSha256 = seq(oid("1.2.840.10045.4.3.2"));
   const serial = randomBytes(8);
   // Positive and with no leading zero byte, as DER wants.
   serial[0] = (serial[0]! & 0x3f) | 0x40;
   const day = 86_400_000;
-  const san = seq(der(0x82, Buffer.from("localhost")), der(0x87, Buffer.from([127, 0, 0, 1])));
+  const san = seq(...names.dns.map((n) => der(0x82, Buffer.from(n))), ...(names.loopbackIp ? [der(0x87, Buffer.from([127, 0, 0, 1]))] : []));
   const extensions = der(
     0xa3,
     seq(

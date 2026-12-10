@@ -1,3 +1,5 @@
+import { X509Certificate } from "node:crypto";
+
 /**
  * The settings an SFTP export pickup is made from, checked before anything
  * connects. Errors name the setting and never repeat a value: a password or
@@ -127,9 +129,16 @@ export interface FtpsServerSettings {
   /** TLS from the first byte (port 990) rather than AUTH TLS on a plain connection. */
   implicit?: boolean;
   /**
+   * SFTP_EXPORTS_TLS_CA: the PEM of the server's self-signed certificate or
+   * of the private CA that issued it, trusted in place of the system's CAs.
+   * Unset, the certificate must chain to a CA the system trusts. Either way
+   * it must name the host, and Node verifies both.
+   */
+  ca?: string;
+  /**
    * SFTP_EXPORTS_TLS_CERT_SHA256: the server certificate's SHA-256
-   * fingerprint, for a self-signed certificate. Unset, the certificate must
-   * chain to a CA the system trusts and name the host.
+   * fingerprint, an extra check after the verified handshake on every
+   * connection, so a certificate replaced under the same CA is noticed.
    */
   certSha256?: string;
 }
@@ -140,8 +149,45 @@ export interface CheckedFtpsServer {
   username: string;
   password: string;
   implicit: boolean;
+  /** The trusted certificates as PEM, when set. */
+  ca?: string;
   /** 64 upper-case hex digits, when pinned. */
   certSha256?: string;
+}
+
+const BEGIN_CERT = "-----BEGIN CERTIFICATE-----";
+const END_CERT = "-----END CERTIFICATE-----";
+
+/**
+ * SFTP_EXPORTS_TLS_CA as PEM: one or more certificates, as is or base64 of
+ * that text on one line. Each certificate is parsed, so a truncated paste
+ * stops the setup. Read with indexOf, not a regular expression.
+ */
+export function tlsCaCertificates(value: string): string {
+  const fail = () => new SftpConfigError("SFTP_EXPORTS_TLS_CA must be the server's certificate, or its CA's, as PEM from -----BEGIN CERTIFICATE----- to -----END CERTIFICATE-----, or that text base64-encoded on one line");
+  let pem = value.trim();
+  if (pem.length > 65536) throw fail();
+  if (!pem.startsWith(BEGIN_CERT)) {
+    pem = Buffer.from(pem, "base64").toString("utf8").trim();
+    if (!pem.startsWith(BEGIN_CERT)) throw fail();
+  }
+  const certificates: string[] = [];
+  let at = 0;
+  while (at < pem.length) {
+    const begin = pem.indexOf(BEGIN_CERT, at);
+    if (begin < 0 || pem.slice(at, begin).trim() !== "") throw fail();
+    const end = pem.indexOf(END_CERT, begin);
+    if (end < 0) throw fail();
+    const one = pem.slice(begin, end + END_CERT.length);
+    try {
+      new X509Certificate(one);
+    } catch {
+      throw fail();
+    }
+    certificates.push(one);
+    at = end + END_CERT.length;
+  }
+  return `${certificates.join("\n")}\n`;
 }
 
 const HEX = "0123456789ABCDEF";
@@ -184,8 +230,9 @@ export function checkFtpsServer(settings: FtpsServerSettings): CheckedFtpsServer
   if (!USERNAME.test(username)) throw new SftpConfigError("SFTP_EXPORTS_USERNAME must be 1 to 64 letters, digits, dots, dashes, underscores or @");
   if (!settings.password?.length) throw new SftpConfigError("set SFTP_EXPORTS_PASSWORD: FTPS signs in with a password");
   if (settings.password.length > 512 || hasLineBreak(settings.password)) throw new SftpConfigError("SFTP_EXPORTS_PASSWORD must be one line of at most 512 characters");
+  const ca = settings.ca?.trim() ? tlsCaCertificates(settings.ca) : undefined;
   const certSha256 = settings.certSha256?.trim() ? certificateFingerprint(settings.certSha256) : undefined;
-  return { host, port, username, password: settings.password, implicit, ...(certSha256 !== undefined ? { certSha256 } : {}) };
+  return { host, port, username, password: settings.password, implicit, ...(ca !== undefined ? { ca } : {}), ...(certSha256 !== undefined ? { certSha256 } : {}) };
 }
 
 /** How deep SFTP_EXPORTS_RECURSIVE goes: folders up to this many levels below SFTP_EXPORTS_DIR are listed. */

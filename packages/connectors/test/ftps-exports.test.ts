@@ -26,6 +26,7 @@ import {
   parseSftpExportsCursor,
   pasvPort,
   recursiveSetting,
+  tlsCaCertificates,
   sftpExportsConnector,
   type ExportReader,
   type FtpsServerSettings,
@@ -70,6 +71,7 @@ const settingsFor = (s: FtpsStub, over: Partial<FtpsServerSettings> = {}): FtpsS
   username: "exports",
   password: PASSWORD,
   implicit: s.options.implicit === true,
+  ca: s.certificate.cert,
   certSha256: s.certificate.sha256,
   ...over,
 });
@@ -147,6 +149,31 @@ describe("FTPS settings", () => {
       expect(error!.message).not.toContain("secret");
     }
     expect(checkFtpsServer({ ...base, password: "s".repeat(512) }).password).toHaveLength(512);
+  });
+
+  it("reads the trusted certificates as PEM or base64, checking each one", () => {
+    const one = testCertificate();
+    const two = testCertificate();
+    expect(tlsCaCertificates(`\n${one.cert}\n`)).toBe(one.cert);
+    expect(tlsCaCertificates(Buffer.from(one.cert).toString("base64"))).toBe(one.cert);
+    expect(tlsCaCertificates(`${one.cert}\n\n${two.cert}`)).toBe(`${one.cert.trim()}\n${two.cert}`);
+    expect(checkFtpsServer({ host: "ftp.example.test", username: "u", password: "p", ca: one.cert })).toMatchObject({ ca: one.cert });
+    expect(checkFtpsServer({ host: "ftp.example.test", username: "u", password: "p", ca: " " })).not.toHaveProperty("ca");
+    const body = one.cert.split("\n").slice(1, -2).join("\n");
+    for (const bad of [
+      "secret",
+      body,
+      one.cert.replace("-----END CERTIFICATE-----", ""),
+      one.cert.replace(body, body.slice(0, -24)),
+      `${one.cert}secret${two.cert}`,
+      `${one.cert}-----BEGIN CERTIFICATE-----\nAAAA`,
+      Buffer.from("secret text that is not a certificate").toString("base64"),
+      `${one.cert}${two.cert.repeat(200)}`,
+      [["-----BEGIN", "KEY-----"].join(" PRIVATE "), "secret", ["-----END", "KEY-----"].join(" PRIVATE ")].join("\n"),
+    ]) {
+      expect(() => tlsCaCertificates(bad), bad.slice(0, 40)).toThrow("SFTP_EXPORTS_TLS_CA must be the server's certificate, or its CA's, as PEM");
+      expect(() => checkFtpsServer({ host: "ftp.example.test", username: "u", password: "p", ca: bad })).toThrow(SftpConfigError);
+    }
   });
 
   it("reads the recursive switch", () => {
@@ -322,23 +349,44 @@ describe("the FTPS session", () => {
     expect(s.commands[0]).toBe("USER exports");
   });
 
-  it("trusts a certificate that chains to a trusted CA and names the host, without a pin", async () => {
+  it("trusts the server's own certificate given as PEM, alone, as base64 or in a bundle, with or without a pin", async () => {
     const s = await stub({ "items.csv": { data: ITEMS, mtime: T1 } });
     const { certSha256: _, ...unpinned } = settingsFor(s);
-    const session = await ftpsSession(unpinned, { ...OPTIONS, ca: s.certificate.cert });
-    expect(await session.list("/exports")).toHaveLength(1);
-    session.close();
-    // A host the certificate doesn't name is turned down.
-    const other = testCertificate("ftp.example.test");
-    const error = await fail(ftpsSession(unpinned, { ...OPTIONS, ca: other.cert }));
-    expect(error).toBeInstanceOf(FtpsError);
+    const other = testCertificate();
+    for (const ca of [s.certificate.cert, Buffer.from(s.certificate.cert).toString("base64"), `${other.cert}${s.certificate.cert}`]) {
+      const session = await ftpsSession({ ...unpinned, ca }, OPTIONS);
+      expect(await session.list("/exports")).toHaveLength(1);
+      session.close();
+    }
   });
 
-  it("turns down a self-signed certificate that isn't pinned, before sending any credential", async () => {
+  it("turns down a certificate from another CA, before sending any credential", async () => {
     for (const implicit of [false, true]) {
       const s = await stub({}, { implicit });
-      const { certSha256: _, ...unpinned } = settingsFor(s);
-      const error = await fail(ftpsSession(unpinned, OPTIONS));
+      const other = testCertificate();
+      const error = await fail(open(s, { ca: other.cert, certSha256: s.certificate.sha256 }));
+      expect(error).toBeInstanceOf(FtpsError);
+      expect(error).not.toBeInstanceOf(FtpsCertificateError);
+      expect(verbs(s)).toEqual(implicit ? [] : ["AUTH"]);
+    }
+  });
+
+  it("turns down a certificate that doesn't name the host, even when it is the trusted one and pinned", async () => {
+    for (const implicit of [false, true]) {
+      const certificate = testCertificate("ftp.example.test", { dns: ["ftp.example.test"], loopbackIp: false });
+      const s = await stub({}, { implicit, certificate });
+      const error = await fail(open(s));
+      expect(error).toBeInstanceOf(FtpsError);
+      expect(error!.message).toContain("ERR_TLS_CERT_ALTNAME_INVALID");
+      expect(verbs(s)).toEqual(implicit ? [] : ["AUTH"]);
+    }
+  });
+
+  it("turns down a self-signed certificate when no CA is given, pin or not, before sending any credential", async () => {
+    for (const implicit of [false, true]) {
+      const s = await stub({}, { implicit });
+      const { ca: _, ...systemCas } = settingsFor(s);
+      const error = await fail(ftpsSession(systemCas, OPTIONS));
       expect(error).toBeInstanceOf(FtpsError);
       expect(error!.message).toMatch(/^FTPS: .*self-signed/);
       expect(verbs(s)).not.toContain("USER");
@@ -346,7 +394,7 @@ describe("the FTPS session", () => {
     }
   });
 
-  it("turns down a certificate that isn't the pinned one, before sending any credential", async () => {
+  it("turns down a trusted certificate that isn't the pinned one, before sending any credential", async () => {
     for (const implicit of [false, true]) {
       const s = await stub({}, { implicit });
       const other = testCertificate();
@@ -360,8 +408,9 @@ describe("the FTPS session", () => {
   });
 
   it("names the certificate when a server answers a failed data handshake with 425", async () => {
-    const s = await stub({ "items.csv": { data: ITEMS, mtime: T1 } }, { dataCertificate: testCertificate(), waitForData: true });
-    const session = await open(s);
+    const dataCertificate = testCertificate();
+    const s = await stub({ "items.csv": { data: ITEMS, mtime: T1 } }, { dataCertificate, waitForData: true });
+    const session = await open(s, { ca: `${s.certificate.cert}${dataCertificate.cert}` });
     await expect(session.list("/exports")).rejects.toBeInstanceOf(FtpsCertificateError);
     session.close();
   });
@@ -375,19 +424,24 @@ describe("the FTPS session", () => {
   });
 
   it("checks the data connection's certificate too", async () => {
-    const s = await stub({ "items.csv": { data: ITEMS, mtime: T1 } }, { dataCertificate: testCertificate() });
-    const session = await open(s);
+    const dataCertificate = testCertificate();
+    const s = await stub({ "items.csv": { data: ITEMS, mtime: T1 } }, { dataCertificate });
+    // Both trusted, so it is the pin that turns the data connection down.
+    const session = await open(s, { ca: `${s.certificate.cert}${dataCertificate.cert}` });
     const error = await fail(session.list("/exports"));
     expect(error).toBeInstanceOf(FtpsCertificateError);
     expect((error as FtpsCertificateError).presented).toBe(s.options.dataCertificate!.sha256.split(":").join(""));
     // The session is left; nothing more is asked.
     await expect(session.read("/exports", "items.csv", 100)).rejects.toBeInstanceOf(SftpError);
     expect(verbs(s)).not.toContain("RETR");
-    // And without a pin, the data connection must chain to a trusted CA as well.
+    // And without a pin, the data connection must chain to the trusted CA as well.
     const s2 = await stub({ "items.csv": { data: ITEMS, mtime: T1 } }, { dataCertificate: testCertificate() });
     const { certSha256: _, ...unpinned } = settingsFor(s2);
-    const session2 = await ftpsSession(unpinned, { ...OPTIONS, ca: s2.certificate.cert });
-    await expect(session2.list("/exports")).rejects.toBeInstanceOf(FtpsError);
+    const session2 = await ftpsSession(unpinned, OPTIONS);
+    const untrusted = await fail(session2.list("/exports"));
+    expect(untrusted).toBeInstanceOf(FtpsError);
+    expect(untrusted).not.toBeInstanceOf(FtpsCertificateError);
+    expect(untrusted!.message).toContain("self-signed");
   });
 
   it("turns down plain FTP: a server that won't start TLS gets nothing", async () => {

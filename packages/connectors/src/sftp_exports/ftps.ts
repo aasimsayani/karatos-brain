@@ -12,10 +12,12 @@ import { SftpError, SftpFileTooLargeError, joinPath, plainFileName, type RemoteF
  * - TLS first. Explicit TLS sends AUTH TLS before anything else and stops
  *   if the server won't; implicit TLS (port 990) starts the handshake on
  *   connect. The user name and password only ever cross inside TLS.
- * - TLS 1.2 or later, and the certificate is checked before any
- *   credential is sent: against the system's CAs and the host name, or,
- *   for a self-signed certificate, against a pinned SHA-256 fingerprint.
- *   Every data connection is checked the same way.
+ * - TLS 1.2 or later, and Node verifies the certificate before any
+ *   credential is sent: its chain, against the system's CAs or the
+ *   certificate or CA in SFTP_EXPORTS_TLS_CA (for a self-signed server),
+ *   and that it names the host. Verification is never turned off. An
+ *   optional SHA-256 pin is checked on top. Every data connection is
+ *   checked the same way.
  * - PBSZ 0 and PROT P are required. A server that won't protect the data
  *   channel is left, since the files would cross in clear text.
  * - Passive mode only: EPSV, then PASV, always to the control connection's
@@ -334,8 +336,6 @@ const bareFingerprint = (value: string | undefined) => {
 export interface FtpsSessionOptions {
   /** How long to wait for the connection, each reply and each read. 20 seconds unless set. */
   timeoutMs?: number;
-  /** Tests only: trust these CAs in place of the system's. */
-  ca?: string;
   /** For LIST dates without a year. */
   now?: () => Date;
 }
@@ -361,8 +361,9 @@ export async function ftpsSession(settings: FtpsServerSettings, options: FtpsSes
     ...(socket ? { socket } : { host: server.host, port: server.port }),
     ...(isIP(server.host) ? {} : { servername: server.host }),
     minVersion: "TLSv1.2",
-    // Pinned: the fingerprint is the check, made on every connection before it is used.
-    ...(server.certSha256 !== undefined ? { rejectUnauthorized: false } : { rejectUnauthorized: true, ...(options.ca !== undefined ? { ca: options.ca } : {}) }),
+    // Always verified by Node: the chain (to the system's CAs, or only to SFTP_EXPORTS_TLS_CA when set) and the host name.
+    rejectUnauthorized: true,
+    ...(server.ca !== undefined ? { ca: server.ca } : {}),
   });
 
   /** Resolves once the handshake is done and the certificate is the pinned one (or chains to a trusted CA). */
@@ -381,15 +382,17 @@ export async function ftpsSession(settings: FtpsServerSettings, options: FtpsSes
       socket.once("secureConnect", () => {
         clearTimeout(timer);
         socket.off("error", fail);
+        if (!socket.authorized) {
+          socket.destroy();
+          return reject(new FtpsError("FTPS: the server's certificate isn't trusted"));
+        }
+        // The pin is checked on top of the verified chain, never instead of it.
         if (server.certSha256 !== undefined) {
           const presented = bareFingerprint(socket.getPeerCertificate().fingerprint256);
           if (presented !== server.certSha256) {
             socket.destroy();
             return reject(new FtpsCertificateError(presented));
           }
-        } else if (!socket.authorized) {
-          socket.destroy();
-          return reject(new FtpsError("FTPS: the server's certificate isn't trusted"));
         }
         resolve(socket);
       });
