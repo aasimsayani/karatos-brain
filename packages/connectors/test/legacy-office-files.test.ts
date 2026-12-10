@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FILE_CONTENT_EXTENSIONS } from "@karatos/core";
 import {
   CFB_END,
+  DOC_MARKS,
   syntheticCfb,
   syntheticDoc,
   syntheticDocStreams,
@@ -21,6 +22,8 @@ import {
   OFFICE_CONTENT_TYPES,
   SYNTHETIC_LEGACY_HIDDEN_TEXT,
   type CfbLayout,
+  type DocLayout,
+  type DocOptions,
 } from "@karatos/connector-testkit";
 import { CFB_LIMITS, CfbError, DOC_MAX_FIELD_DEPTH, fileContentText, generalNumber, legacyOfficeText, LegacyOfficeError, openCfb, rkNumber, startsAsMarkup } from "../src/index.js";
 
@@ -260,9 +263,348 @@ describe(".doc", () => {
     expect(await text("doc", syntheticDoc(["a\u0014b\u0015c"]))).toBe("abc");
   });
 
-  it("ends a line at cell and row marks and at breaks, and drops other control characters", async () => {
+  it("ends a line at breaks, joins a table row's cells, and drops other control characters", async () => {
     const doc = ["Carat\u0007Price\u0007\u0007", "Line\u000bbreak\u000cpage\u000ecolumn", "Non\u001ebreaking soft\u001fhyphen \u0001\u0008\u0002picture"];
-    expect(await text("doc", syntheticDoc(doc))).toBe(["Carat", "Price", "Line", "break", "page", "column", "Non-breaking softhyphen picture"].join("\n"));
+    for (const noParagraphProps of [false, true]) {
+      expect(await text("doc", syntheticDoc(doc, { noParagraphProps })), String(noParagraphProps)).toBe(["Carat | Price", "Line", "break", "page", "column", "Non-breaking softhyphen picture"].join("\n"));
+    }
+  });
+
+  const R = DOC_MARKS.rowEnd;
+  /** Two rows, the first with an empty cell between its two, the second ending where the next begins. */
+  const rows = [`Carat\u0007\u0007Price\u0007${R}1.02\u0007$4,200\u0007${R}`];
+  const BY_PROPS = "Carat | Price\n1.02 | $4,200";
+  /** Without paragraph properties: a cell mark right after another ends the row, so the empty cell does. */
+  const BY_MARKS = "Carat\nPrice\n1.02 | $4,200";
+  /** Properties read, but no row end in them: the cells run on to the paragraph's end. */
+  const NO_ROW_ENDS = "Carat | Price | 1.02 | $4,200";
+
+  it("reads a table's row as one line, its cells joined with ' | ', by the row end its paragraph properties mark", async () => {
+    for (const encoding of ["unicode", "compressed", "mixed"] as const) {
+      for (const reversePieces of [false, true]) {
+        expect(await text("doc", syntheticDoc(rows, { encoding, pieceLength: 7, reversePieces, prc: true })), `${encoding} ${reversePieces}`).toBe(BY_PROPS);
+      }
+    }
+    expect(await text("doc", syntheticDoc(["Before", ...rows, "After"]))).toBe(`Before\n${BY_PROPS}\nAfter`);
+    // Many rows, over many FKP pages.
+    const many = Array.from({ length: 60 }, (_, i) => `Ring ${i}\u0007Size ${i}\u0007${R}`);
+    expect(await text("doc", syntheticDoc(many))).toBe(Array.from({ length: 60 }, (_, i) => `Ring ${i} | Size ${i}`).join("\n"));
+  });
+
+  it("joins a cell's paragraphs and line breaks with a space, and a nested table's cells into the row it is in", async () => {
+    const P = DOC_MARKS.cellParagraph;
+    expect(await text("doc", syntheticDoc([`Round${P}brilliant\u0007GIA\u0007${R}`]))).toBe("Round brilliant | GIA");
+    expect(await text("doc", syntheticDoc([`Stone\u0007Line\u000bbreak\u0007${R}`]))).toBe("Stone | Line break");
+    const nested = `Outer\u0007in 1${DOC_MARKS.nestedCellEnd}in 2${DOC_MARKS.nestedCellEnd}${DOC_MARKS.nestedRowEnd}in 3${DOC_MARKS.nestedCellEnd}${DOC_MARKS.nestedRowEnd}after\u0007${R}`;
+    expect(await text("doc", syntheticDoc([nested]))).toBe("Outer | in 1 | in 2 | in 3 | after");
+    // A nested row end right after a cell's text ends that cell too.
+    expect(await text("doc", syntheticDoc([`Outer\u0007in 1${DOC_MARKS.nestedRowEnd}in 2${DOC_MARKS.nestedRowEnd}after\u0007${R}`]))).toBe("Outer | in 1 | in 2 | after");
+    // A cell's paragraphs with no cell mark after them end at the next paragraph outside the table.
+    expect(await text("doc", syntheticDoc([`Round${P}brilliant`, "next"]))).toBe("Round brilliant\nnext");
+    // A paragraph inside a cell marked by its nesting level (sprmPItap) alone.
+    expect(await text("doc", syntheticDoc([`Round${P}brilliant\u0007GIA\u0007${R}`], { markSprms: { [P]: [[0x6649, 1, 0, 0, 0]] } }))).toBe("Round brilliant | GIA");
+    // Nesting keeps no state for each level, so marks for 50,000 levels read in time.
+    const deep = `a${(DOC_MARKS.nestedCellEnd + DOC_MARKS.nestedRowEnd).repeat(25_000)}b\u0007${R}`;
+    const [out, ms] = timed(() => legacyOfficeText("doc", syntheticDoc([deep]), 100_000));
+    expect(out).toBe("a | b");
+    expect(ms).toBeLessThan(3000);
+  });
+
+  it("reads table marks without rows: cells with no row end run to the paragraph's end, row ends with no cells are nothing", async () => {
+    expect(await text("doc", syntheticDoc(["a\u0007b\u0007c\u0007", "next"]))).toBe("a | b | c\nnext");
+    expect(await text("doc", syntheticDoc([`${R}${R}${R}text`, R]))).toBe("text");
+    expect(await text("doc", syntheticDoc(["a\u0007b\u0007c"], { noParagraphProps: true }))).toBe("a | b | c");
+    // A cell open at a story's end ends with it, not in the next.
+    expect(await text("doc", syntheticDoc(["Body"], { footnotes: ["cell\u0007open"], endnotes: ["End"] }))).toBe("Body\nFootnotes:\ncell | open\nEndnotes:\nEnd");
+  });
+
+  /** A .doc of `paragraphs` whose streams were bent, through their layout, before packing. */
+  const bentDocAt = (paragraphs: string[], bend: (s: { word: Uint8Array; table: Uint8Array; wordView: DataView; tableView: DataView; layout: DocLayout }) => void, options: DocOptions = {}) => {
+    const streams = syntheticDocStreams(paragraphs, options);
+    bend({ word: streams.word, table: streams.table, wordView: new DataView(streams.word.buffer), tableView: new DataView(streams.table.buffer), layout: streams.layout });
+    return syntheticCfb([{ path: "WordDocument", data: streams.word }, { path: streams.tableName, data: streams.table }]);
+  };
+
+  it("finds row ends by the cell marks alone when the paragraph properties can't be read", async () => {
+    expect(await text("doc", syntheticDoc(rows))).toBe(BY_PROPS);
+    expect(await text("doc", syntheticDoc(rows, { noParagraphProps: true }))).toBe(BY_MARKS);
+    const papxLength = (l: DocLayout) => l.fcLcb + 13 * 8 + 4;
+    const bends: [string, Parameters<typeof bentDocAt>[1]][] = [
+      ["PlcBtePapx not whole entries", ({ wordView, layout }) => wordView.setUint32(papxLength(layout), 16, true)],
+      ["PlcBtePapx too short", ({ wordView, layout }) => wordView.setUint32(papxLength(layout), 4, true)],
+      ["PlcBtePapx past the table stream", ({ wordView, layout }) => wordView.setUint32(papxLength(layout), 0x7ffffff4, true)],
+      ["PlcBtePapx out of order", ({ tableView, layout }) => tableView.setUint32(layout.plcfBtePapx + 4, 0, true)],
+      ["PlcBtePapx after the text", ({ tableView, layout }) => tableView.setUint32(layout.plcfBtePapx, 0x10000, true)],
+      ["FKP page past the stream", ({ tableView, layout }) => tableView.setUint32(layout.plcfBtePapx + 8, 0x3fffff, true)],
+      ["no runs in the page", ({ word, layout }) => (word[layout.fkpPages[0]! + 511] = 0)],
+      ["too many runs in the page", ({ word, layout }) => (word[layout.fkpPages[0]! + 511] = 0x1e)],
+      ["runs that miss the marks", ({ wordView, layout }) => wordView.setUint32(layout.fkpPages[0]!, 0x7fffff00, true)],
+      [
+        "properties at the page's end",
+        ({ word, layout }) => {
+          const page = layout.fkpPages[0]!;
+          const crun = word[page + 511]!;
+          for (let j = 0; j < crun; j++) word[page + (crun + 1) * 4 + j * 13] = 255;
+        },
+      ],
+      [
+        "properties running past the page",
+        ({ word, layout }) => {
+          const page = layout.fkpPages[0]!;
+          const crun = word[page + 511]!;
+          for (let j = 0; j < crun; j++) {
+            word[page + (crun + 1) * 4 + j * 13] = 200;
+            word[page + 400] = 255;
+          }
+        },
+      ],
+      [
+        "properties with a 0 length byte running past the page",
+        ({ word, layout }) => {
+          const page = layout.fkpPages[0]!;
+          const crun = word[page + 511]!;
+          for (let j = 0; j < crun; j++) {
+            word[page + (crun + 1) * 4 + j * 13] = 200;
+            word.set([0, 255], page + 400);
+          }
+        },
+      ],
+    ];
+    for (const [name, bend] of bends) expect(await text("doc", bentDocAt(rows, bend)), name).toBe(BY_MARKS);
+  });
+
+  it("sizes every kind of sprm to reach the marks, and stops at one running past its properties", async () => {
+    const page = (word: Uint8Array, layout: DocLayout) => layout.fkpPages[0]!;
+    /** Each of the page's sprmTDefTable operands, by a loop over the test's own bytes. */
+    const tDefTables = (word: Uint8Array, at: number) => {
+      const out: number[] = [];
+      for (let i = at; i < at + 511; i++) if (word[i] === 0x08 && word[i + 1] === 0xd6) out.push(i + 2);
+      return out;
+    };
+    expect(tDefTables(syntheticDocStreams(rows).word, syntheticDocStreams(rows).layout.fkpPages[0]!).length).toBeGreaterThan(0);
+    // sprmTDefTable's length past the properties' end: the marks after it aren't read.
+    expect(await text("doc", bentDocAt(rows, ({ word, wordView, layout }) => tDefTables(word, page(word, layout)).forEach((at) => wordView.setUint16(at, 0xff00, true))))).toBe(NO_ROW_ENDS);
+    // sprmTDefTable's 2-byte length read whole: a high byte makes it run past the properties.
+    expect(await text("doc", bentDocAt(rows, ({ word, layout }) => tDefTables(word, page(word, layout)).forEach((at) => (word[at + 1] = 1))))).toBe(NO_ROW_ENDS);
+    // sprmPChgTabs with its length 255 isn't sized: nothing after it is read.
+    expect(
+      await text(
+        "doc",
+        bentDocAt(rows, ({ word, layout }) => {
+          for (let i = page(word, layout); i < page(word, layout) + 511; i++) if (word[i] === 0x15 && word[i + 1] === 0xc6) word[i + 2] = 255;
+        }),
+      ),
+    ).toBe(NO_ROW_ENDS);
+    // A variable sprm's length past the end, likewise.
+    expect(
+      await text(
+        "doc",
+        bentDocAt(rows, ({ word, layout }) => {
+          for (let i = page(word, layout); i < page(word, layout) + 511; i++) if (word[i] === 0x15 && word[i + 1] === 0xc6) word[i + 2] = 254;
+        }),
+      ),
+    ).toBe(NO_ROW_ENDS);
+  });
+
+  it("reads no more sprms than the stream has bytes, then finds row ends by the cell marks, in time", () => {
+    // 14 runs a page, each a cell of "x" and its mark, all pointing at properties of 87 sprms ending in sprmPFTtp.
+    const m = 14 * 400;
+    const streams = syntheticDocStreams(["x\u0007".repeat(m)], { noParagraphProps: true });
+    const pages = m / 14;
+    const start = Math.ceil(streams.word.length / 512) * 512;
+    const word = new Uint8Array(start + pages * 512);
+    word.set(streams.word);
+    const wordView = new DataView(word.buffer);
+    for (let p = 0; p < pages; p++) {
+      const at = start + p * 512;
+      for (let j = 0; j <= 14; j++) wordView.setUint32(at + j * 4, 1024 + (p * 14 + j) * 4, true);
+      for (let j = 0; j < 14; j++) word[at + 15 * 4 + j * 13] = 122;
+      word[at + 244] = 133;
+      wordView.setUint16(at + 245, 0, true);
+      for (let k = 0; k < 86; k++) word.set([0x03, 0x24, 1], at + 247 + k * 3);
+      word.set([0x17, 0x24, 1], at + 247 + 86 * 3);
+      word[at + 511] = 14;
+    }
+    const table = new Uint8Array(streams.table.length + (pages + 1) * 4 + pages * 4);
+    table.set(streams.table);
+    const tableView = new DataView(table.buffer);
+    const plc = streams.table.length;
+    for (let p = 0; p <= pages; p++) tableView.setUint32(plc + p * 4, 1024 + p * 14 * 4, true);
+    for (let p = 0; p < pages; p++) tableView.setUint32(plc + (pages + 1) * 4 + p * 4, (start + p * 512) / 512, true);
+    wordView.setUint32(streams.layout.fcLcb + 13 * 8, plc, true);
+    wordView.setUint32(streams.layout.fcLcb + 13 * 8 + 4, table.length - plc, true);
+    const [out, ms] = timed(() => legacyOfficeText("doc", syntheticCfb([{ path: "WordDocument", data: word }, { path: "1Table", data: table }]), 1_000_000));
+    // Each row end read from the properties is a line; once the sprms run out, the marks alone can't tell a row's end from a cell's.
+    expect(out.startsWith("x\nx\nx\n")).toBe(true);
+    expect(out).toContain("x | x | x");
+    expect(out.split("\n").length).toBeLessThan(m * 0.6);
+    expect(out.split("\n").length).toBeGreaterThan(m * 0.3);
+    expect(ms).toBeLessThan(3000);
+  });
+
+  it("reads a row end only when its sprm is set, and turns down PlcBtePapx entries out of order or running to the table's end", async () => {
+    expect(await text("doc", syntheticDoc(rows, { markSprms: { [R]: [[0x2416, 1], [0x2417, 0]] } }))).toBe(NO_ROW_ENDS);
+    // Rows with an empty cell each, over several FKP pages: properties read give one line a row; the marks alone, two.
+    const many = Array.from({ length: 30 }, (_, i) => `Ring ${i}\u0007\u0007Size ${i}\u0007${R}`);
+    const byProps = Array.from({ length: 30 }, (_, i) => `Ring ${i} | Size ${i}`).join("\n");
+    const byMarks = Array.from({ length: 30 }, (_, i) => `Ring ${i}\nSize ${i}`).join("\n");
+    expect(await text("doc", syntheticDoc(many))).toBe(byProps);
+    // Two pages starting at the same place.
+    expect(await text("doc", bentDocAt(many, ({ tableView, layout }) => tableView.setUint32(layout.plcfBtePapx + 4, tableView.getUint32(layout.plcfBtePapx, true), true)))).toBe(byMarks);
+    // A page number's top ten bits aren't its own.
+    expect(
+      await text(
+        "doc",
+        bentDocAt(many, ({ tableView, layout }) => {
+          const pages = layout.fkpPages.length;
+          for (let i = 0; i < pages; i++) {
+            const at = layout.plcfBtePapx + (pages + 1) * 4 + i * 4;
+            tableView.setUint32(at, (tableView.getUint32(at, true) | 0xffc00000) >>> 0, true);
+          }
+        }),
+      ),
+    ).toBe(byProps);
+    // A PlcBtePapx whose length runs past the table stream, over entries in order to its end, isn't read at all.
+    const streams = syntheticDocStreams(rows);
+    const table = new Uint8Array(streams.table.length + 256);
+    table.set(streams.table);
+    const view = new DataView(table.buffer);
+    for (let i = 0; i < 64; i++) view.setUint32(streams.table.length + i * 4, 1024 + i * 512, true);
+    const word = new DataView(streams.word.buffer);
+    word.setUint32(streams.layout.fcLcb + 13 * 8, streams.table.length, true);
+    word.setUint32(streams.layout.fcLcb + 13 * 8 + 4, 0x7ffffff4, true);
+    expect(legacyOfficeText("doc", syntheticCfb([{ path: "WordDocument", data: streams.word }, { path: "1Table", data: table }]), 10_000)).toBe(BY_MARKS);
+  });
+
+  /**
+   * A .doc of `text` whose characters are all one run of one FKP page, with
+   * these properties (`grpprl` after the style), and `after` written right
+   * after them in the page.
+   */
+  const onePapxDoc = (body: string, grpprl: number[], after?: number) => {
+    const streams = syntheticDocStreams([body], { noParagraphProps: true });
+    const start = Math.ceil(streams.word.length / 512) * 512;
+    const word = new Uint8Array(start + 512);
+    word.set(streams.word);
+    const wordView = new DataView(word.buffer);
+    const textEnd = 1024 + (body.length + 1) * 2;
+    wordView.setUint32(start, 1024, true);
+    wordView.setUint32(start + 4, textEnd, true);
+    word[start + 8] = 100;
+    const papx = [0, 0, ...grpprl];
+    const odd = papx.length % 2 ? papx : [...papx, 0];
+    word[start + 200] = (odd.length + 1) / 2;
+    word.set(odd, start + 201);
+    if (after !== undefined) word[start + 201 + odd.length] = after;
+    word[start + 511] = 1;
+    const table = new Uint8Array(streams.table.length + 12);
+    table.set(streams.table);
+    const tableView = new DataView(table.buffer);
+    tableView.setUint32(streams.table.length, 1024, true);
+    tableView.setUint32(streams.table.length + 4, textEnd, true);
+    tableView.setUint32(streams.table.length + 8, start / 512, true);
+    wordView.setUint32(streams.layout.fcLcb + 13 * 8, streams.table.length, true);
+    wordView.setUint32(streams.layout.fcLcb + 13 * 8 + 4, 12, true);
+    return syntheticCfb([{ path: "WordDocument", data: word }, { path: "1Table", data: table }]);
+  };
+
+  it("reads a run's properties once, however many marks it holds", () => {
+    // 3,000 marks in one run, whose 87 sprms read for each would pass the stream's size many times over.
+    const filler = Array.from({ length: 86 }, () => [0x03, 0x24, 1]).flat();
+    const out = legacyOfficeText("doc", onePapxDoc("x\u0007".repeat(3000), [...filler, 0x17, 0x24, 1]), 1_000_000);
+    expect(out).toBe(Array.from({ length: 3000 }, () => "x").join("\n"));
+  });
+
+  it("stops reading sprms at sprmPChgTabs of length 255 and at a sprm whose operand runs past its properties", () => {
+    const ttp = [0x17, 0x24, 1];
+    expect(legacyOfficeText("doc", onePapxDoc("a\u0007b\u0007", ttp), 10_000)).toBe("a\nb");
+    // sprmPChgTabs with 255, then 255 bytes and sprmPFTtp, which a reader sizing it by its length byte would reach.
+    expect(legacyOfficeText("doc", onePapxDoc("a\u0007b\u0007", [0x15, 0xc6, 255, ...new Array(255).fill(0), ...ttp]), 10_000)).toBe("a | b");
+    // sprmPFTtp with its operand past the properties' end, where the page holds a 1.
+    expect(legacyOfficeText("doc", onePapxDoc("a\u0007b\u0007", [0x03, 0x24, 1, 0x17, 0x24], 1), 10_000)).toBe("a | b");
+  });
+
+  it("reads text boxes after the other parts under 'Text boxes:', the headers' after the document's, each box once", async () => {
+    const doc = syntheticDoc(["Body"], { comments: ["Check"], textBoxes: [["Gift card offer", "Ask in store"], ["Engraving: For Ana"], ["Gift card offer"]], headerTextBoxes: [["Header box"]] });
+    expect(await text("doc", doc)).toBe(["Body", "Comments:", "Check", "Text boxes:", "Gift card offer", "Ask in store", "Engraving: For Ana", "Header box"].join("\n"));
+    expect(await text("doc", syntheticDoc(["Body"], { headerTextBoxes: [["Only in a header"]] }))).toBe("Body\nText boxes:\nOnly in a header");
+    // A table in a text box.
+    expect(await text("doc", syntheticDoc(["Body"], { textBoxes: [[`Metal\u0007Gold\u0007${R}`]] }))).toBe("Body\nText boxes:\nMetal | Gold");
+    // A row open at a box's end ends with it.
+    expect(await text("doc", syntheticDoc([], { textBoxes: [["a\u0007b"], ["c"]] }))).toBe("Text boxes:\na | b\nc");
+  });
+
+  it("leaves a deleted text box out, and reads a text box story with no boxes marked in it as one box", async () => {
+    const boxes = [["Deleted draft"], ["Kept box"]];
+    expect(await text("doc", syntheticDoc(["Body"], { textBoxes: boxes, deletedTextBoxes: [0] }))).toBe("Body\nText boxes:\nKept box");
+    expect(await text("doc", syntheticDoc(["Body"], { textBoxes: boxes, deletedTextBoxes: [0], noTextBoxPlc: true }))).toBe("Body\nText boxes:\nDeleted draft\nKept box");
+    const plcLength = (l: DocLayout) => l.fcLcb + 56 * 8 + 4;
+    for (const [name, lcb] of [["not whole entries", 29], ["too short", 4], ["past the table stream", 0x7ffffff0]] as const) {
+      expect(await text("doc", bentDocAt(["Body"], ({ wordView, layout }) => wordView.setUint32(plcLength(layout), lcb, true), { textBoxes: boxes, deletedTextBoxes: [0] })), name).toBe("Body\nText boxes:\nDeleted draft\nKept box");
+    }
+  });
+
+  it("reads the text box tables only where the FIB's fcLcb array reaches, and turns down one past the table stream", async () => {
+    const boxes = [["Deleted draft"], ["Kept box"]];
+    // cbRgFcLcb of 40: PlcftxbxTxt (the 57th) isn't in it, so the story is one box.
+    expect(await text("doc", bentDocAt(["Body"], ({ wordView, layout }) => wordView.setUint16(layout.fcLcb - 2, 40, true), { textBoxes: boxes, deletedTextBoxes: [0] }))).toBe("Body\nText boxes:\nDeleted draft\nKept box");
+    // A length of whole entries running far past the table stream.
+    expect(await text("doc", bentDocAt(["Body"], ({ wordView, layout }) => wordView.setUint32(layout.fcLcb + 56 * 8 + 4, 4 + 26 * 100_000_000, true), { textBoxes: boxes, deletedTextBoxes: [0] }))).toBe("Body\nText boxes:\nDeleted draft\nKept box");
+    // A length of half an entry more than its own.
+    expect(
+      await text(
+        "doc",
+        bentDocAt(["Body"], ({ wordView, layout }) => wordView.setUint32(layout.fcLcb + 56 * 8 + 4, wordView.getUint32(layout.fcLcb + 56 * 8 + 4, true) + 13, true), { textBoxes: boxes, deletedTextBoxes: [0] }),
+      ),
+    ).toBe("Body\nText boxes:\nDeleted draft\nKept box");
+  });
+
+  it("reads a range reaching back over the one before it from where that one ended, and ends each box's lines", async () => {
+    const boxes = [["First box"], ["Second box"]];
+    // The last box (Word's closing one) starting back inside the first: "First box\r" is 10 characters.
+    expect(await text("doc", bentDocAt(["Body"], ({ tableView, layout }) => tableView.setUint32(layout.plcftxbxTxt + 8, 5, true), { textBoxes: boxes }))).toBe("Body\nText boxes:\nFirst box\nSecond box");
+    // A box ending in the middle of a paragraph: its text ends a line there.
+    expect(await text("doc", bentDocAt(["Body"], ({ tableView, layout }) => tableView.setUint32(layout.plcftxbxTxt + 4, 5, true), { textBoxes: boxes }))).toBe("Body\nText boxes:\nFirst\nbox\nSecond box");
+    // A box running past its story isn't read into the headers' text boxes, a deleted one there included.
+    expect(
+      await text(
+        "doc",
+        bentDocAt(
+          ["Body"],
+          ({ tableView, layout }) => {
+            tableView.setUint32(layout.plcftxbxTxt + 8, 0x7fffffff, true);
+            tableView.setUint32(layout.plcftxbxTxt + 12, 0x7fffffff, true);
+            tableView.setUint16(layout.plcfHdrtxbxTxt + 3 * 4 + 8, 1, true);
+          },
+          { textBoxes: boxes, headerTextBoxes: [["Deleted header box"]] },
+        ),
+      ),
+    ).toBe("Body\nText boxes:\nFirst box\nSecond box");
+  });
+
+  it("cuts text box ranges at the story's end and reads overlapping or backward ones once", async () => {
+    const boxes = [["First box"], ["Second box"]];
+    // The last box's end far past the story.
+    expect(await text("doc", bentDocAt(["Body"], ({ tableView, layout }) => tableView.setUint32(layout.plcftxbxTxt + 12, 0x7fffffff, true), { textBoxes: boxes, endnotes: [] }))).toBe("Body\nText boxes:\nFirst box\nSecond box");
+    // Every box's range past the story: nothing.
+    expect(
+      await text(
+        "doc",
+        bentDocAt(
+          ["Body"],
+          ({ tableView, layout }) => {
+            for (let i = 0; i < 4; i++) tableView.setUint32(layout.plcftxbxTxt + i * 4, 0x10000 + i, true);
+          },
+          { textBoxes: boxes },
+        ),
+      ),
+    ).toBe("Body");
+    // The second box starting back at the first's start: the first box's text once, then the rest.
+    expect(await text("doc", bentDocAt(["Body"], ({ tableView, layout }) => tableView.setUint32(layout.plcftxbxTxt + 4, 0, true), { textBoxes: boxes }))).toBe("Body\nText boxes:\nFirst box\nSecond box");
+    // A box ending before it starts.
+    expect(await text("doc", bentDocAt(["Body"], ({ tableView, layout }) => tableView.setUint32(layout.plcftxbxTxt + 4, 0, true), { textBoxes: [["Only"], ["Two"]], headerTextBoxes: [] }))).toBe("Body\nText boxes:\nOnly\nTwo");
+    // ccpTxbx past the pieces: only what they hold is read.
+    expect(await text("doc", bentDocAt(["Body"], ({ wordView }) => wordView.setUint32(64 + 36, 0x3fffffff, true), { textBoxes: boxes }))).toBe("Body\nText boxes:\nFirst box\nSecond box");
   });
 
   it("reads headers and footers, footnotes, endnotes and comments, each under its label, a repeated header once", async () => {
@@ -594,6 +936,62 @@ describe(".ppt", () => {
     expect(await text("ppt", syntheticCfb([{ path: "PowerPoint Document", data: lost }, { path: "Current User", data: currentUser }]))).toBe("Looped");
   });
 
+  it("reads each slide's speaker notes right after it, under 'Notes:', as the .pptx reader does", async () => {
+    const slides = [["Spring trunk show", "Sapphire halo rings"], ["Bridal event"], ["Thank you"]];
+    const notes = [["Mention the 10% discount", "Mention the 10% discount", "Ask about sizes"], undefined, ["Thank the bench team"]];
+    const expected = "Spring trunk show\nSapphire halo rings\nNotes:\nMention the 10% discount\nAsk about sizes\n\nBridal event\n\nThank you\nNotes:\nThank the bench team";
+    for (const options of [{}, { reverse: true }, { inSlideList: true, bytes: true }, { master: "Master title" }]) {
+      expect(await text("ppt", syntheticPpt(slides, { ...options, notes })), JSON.stringify(options)).toBe(expected);
+    }
+    // A slide with no text of its own but notes.
+    expect(await text("ppt", syntheticPpt([["One"], []], { notes: [undefined, ["Only notes here"]] }))).toBe("One\n\nNotes:\nOnly notes here");
+    // The .pptx reader writes the same deck the same way.
+    expect((await fileContentText("pptx", syntheticPptx([["Spring trunk show"]], { notes: [["Mention the 10% discount"]] }), 10_000)).text).toBe("Spring trunk show\nNotes:\nMention the 10% discount");
+  });
+
+  it("reads no notes for a notes reference that names nothing, or something that isn't a notes page", async () => {
+    const slides = [["First"], ["Second"]];
+    // 999 isn't in the persist directory, 1 is the document, 3 the first slide, 2 the master; 0 is none.
+    for (const ref of [999, 1, 2, 3, 0, 0xffffffff]) {
+      expect(await text("ppt", syntheticPpt(slides, { master: "Master", notes: [["Real notes"]], notesRefs: [ref, ref] })), String(ref)).toBe("First\n\nSecond");
+    }
+    // A notes page the persist directory puts outside the stream.
+    const { document, currentUser } = syntheticPptStreams(slides, { notes: [["Lost notes"], ["Kept notes"]] });
+    const view = new DataView(document.buffer);
+    const edit = new DataView(currentUser.buffer).getUint32(16, true);
+    const dir = view.getUint32(edit + 8 + 12, true);
+    for (let at = dir + 8; at < dir + 8 + view.getUint32(dir + 4, true); at += 8) if ((view.getUint32(at, true) & 0xfffff) === 5) view.setUint32(at + 4, 0x7ffffff0, true);
+    expect(await text("ppt", syntheticCfb([{ path: "PowerPoint Document", data: document }, { path: "Current User", data: currentUser }]))).toBe("First\n\nSecond\nNotes:\nKept notes");
+    // A persist directory that holds an id 0, at a notes page: notesIdRef 0 is still none.
+    const zero = syntheticPptStreams(slides, { notes: [["Zero notes"]], notesRefs: [0] });
+    const zv = new DataView(zero.document.buffer);
+    const zEdit = new DataView(zero.currentUser.buffer).getUint32(16, true);
+    const zDir = zv.getUint32(zEdit + 8 + 12, true);
+    for (let at = zDir + 8; at < zDir + 8 + zv.getUint32(zDir + 4, true); at += 8) if ((zv.getUint32(at, true) & 0xfffff) === 5) zv.setUint32(at, 1 << 20, true);
+    expect(await text("ppt", syntheticCfb([{ path: "PowerPoint Document", data: zero.document }, { path: "Current User", data: zero.currentUser }]))).toBe("First\n\nSecond");
+  });
+
+  it("reads a notes page once, however many slides name it, and a SlideAtom too short to name one as none", async () => {
+    const [out, ms] = await (async () => {
+      const start = performance.now();
+      const slides = Array.from({ length: 2000 }, (_, i) => [`Slide ${i}`]);
+      const t = await text("ppt", syntheticPpt(slides, { notes: [["Shared notes"]], notesRefs: slides.map(() => 2003) }), 1_000_000);
+      return [t, performance.now() - start] as const;
+    })();
+    expect(out.split("Shared notes").length).toBe(2);
+    expect(out.startsWith("Slide 0\nNotes:\nShared notes\n\nSlide 1\n\nSlide 2")).toBe(true);
+    expect(ms).toBeLessThan(3000);
+    // The SlideAtom cut to 16 bytes, before its notesIdRef.
+    const { document, currentUser } = syntheticPptStreams([["Short atom"]], { notes: [["Never read"]] });
+    const view = new DataView(document.buffer);
+    for (let at = 0; at + 8 <= document.length; at++) if (view.getUint16(at + 2, true) === 0x03ef && view.getUint32(at + 4, true) === 24) view.setUint32(at + 4, 16, true);
+    expect(await text("ppt", syntheticCfb([{ path: "PowerPoint Document", data: document }, { path: "Current User", data: currentUser }]))).toBe("Short atom");
+  });
+
+  it("still reads notes in the stream's order when there is no persist directory to follow", async () => {
+    expect(await text("ppt", syntheticPpt([["One"], ["Two"]], { noCurrentUser: true, notes: [["Note one"], ["Note two"]] }))).toBe("One\nTwo\nNote one\nNote two");
+  });
+
   it("indexes an encrypted deck by its name only", async () => {
     expect(await read("ppt", syntheticPpt([["Secret"]], { encrypted: true }))).toEqual({ text: "", truncated: false });
   });
@@ -629,6 +1027,10 @@ describe(".ppt", () => {
   it("stops near the character limit", async () => {
     const slides = Array.from({ length: 500 }, (_, i) => [`Slide ${i} title`, "Body text about pearls"]);
     const out = await read("ppt", syntheticPpt(slides), 1000);
+    const noted = await read("ppt", syntheticPpt([["Title"]], { notes: [Array.from({ length: 500 }, (_, i) => `Note ${i} about pearls`)] }), 1000);
+    expect(noted.truncated).toBe(true);
+    expect(noted.text.length).toBeLessThanOrEqual(1000);
+    expect(noted.text.startsWith("Title\nNotes:\nNote 0 about pearls")).toBe(true);
     expect(out.truncated).toBe(true);
     expect(out.text.length).toBeLessThanOrEqual(1000);
     expect(out.text.startsWith("Slide 0 title\nBody text about pearls\n\nSlide 1 title")).toBe(true);

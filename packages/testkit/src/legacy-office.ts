@@ -304,6 +304,19 @@ export interface DocOptions {
   headers?: string[];
   comments?: string[];
   endnotes?: string[];
+  /** Text boxes, each its paragraphs, in the text box story; and the headers' text boxes. */
+  textBoxes?: string[][];
+  headerTextBoxes?: string[][];
+  /** Indexes of `textBoxes` marked deleted (fReusable): their text stays in the story but isn't the document's. */
+  deletedTextBoxes?: number[];
+  /** Leaves the PlcftxbxTxt out, so the text box story has no boxes marked in it. */
+  noTextBoxPlc?: boolean;
+  /** Other sprms for a mark's paragraph properties, in place of its own (still after the sizing ones). */
+  markSprms?: Partial<Record<string, number[][]>>;
+  /** A mark's whole grpprl after its style, as bytes, in place of its own: no sprms are added. */
+  markGrpprl?: Partial<Record<string, number[]>>;
+  /** Leaves the paragraph properties (PlcBtePapx and its FKP pages) out. */
+  noParagraphProps?: boolean;
   /** Sets fEncrypted (and writes nothing readable). */
   encrypted?: boolean;
   /** The FIB's nFib; 0x00C1 (Word 97) by default. */
@@ -317,15 +330,95 @@ export interface DocOptions {
   cfb?: CfbOptions;
 }
 
+/**
+ * Marks for a synthetic .doc's text whose paragraph properties say what they
+ * are, each written as the character Word writes (0x07 or 0x0D) with a PAPX
+ * that marks it: a table row's end (sprmPFTtp), a nested table's cell and row
+ * ends (sprmPFInnerTableCell, sprmPFInnerTtp, at sprmPItap 2), and a
+ * paragraph inside a cell (sprmPFInTable). A plain 0x07 is a cell mark.
+ */
+export const DOC_MARKS = { rowEnd: "\ue007", nestedCellEnd: "\ue00d", nestedRowEnd: "\ue00e", cellParagraph: "\ue00a" } as const;
+const MARK_PROPS: Record<string, { char: number; sprms: number[][] }> = {
+  [DOC_MARKS.rowEnd]: { char: 0x07, sprms: [[0x2416, 1], [0x2417, 1]] },
+  [DOC_MARKS.nestedCellEnd]: { char: 0x0d, sprms: [[0x6649, 2, 0, 0, 0], [0x244b, 1]] },
+  [DOC_MARKS.nestedRowEnd]: { char: 0x0d, sprms: [[0x6649, 2, 0, 0, 0], [0x244c, 1]] },
+  [DOC_MARKS.cellParagraph]: { char: 0x0d, sprms: [[0x2416, 1]] },
+};
+
+/** Where a synthetic .doc's structures are, for tests that bend them. */
+export interface DocLayout {
+  /** In the table stream: the PlcBtePapx and the PlcftxbxTxt (0 when not written). */
+  plcfBtePapx: number;
+  plcftxbxTxt: number;
+  plcfHdrtxbxTxt: number;
+  /** In the WordDocument stream: each FKP page's offset. */
+  fkpPages: number[];
+  /** In the WordDocument stream: where the FIB's FibRgFcLcb97 starts (its first fc). */
+  fcLcb: number;
+}
+
+/** A PAPX's sprms: other properties of each size (sprmTDefTable, a variable one) first, so a reader has to size them to reach the marks. */
+function papxGrpprl(sprms: number[][]): number[] {
+  const w = new Writer().u16(0);
+  w.u16(0x2403).u8(1); // spra 1: 1 byte
+  w.u16(0x840e).u16(720); // spra 4: 2 bytes
+  w.u16(0x6412).u32(0x12345678); // spra 3: 4 bytes
+  w.u16(0xe601).u8(1, 2, 3); // spra 7: 3 bytes
+  w.u16(0xc615).u8(3, 0x07, 0x2417 & 0xff, 1); // spra 6, its length first: bytes that look like sprmPFTtp, never read as one
+  w.u16(0xd608).u16(9).u8(0x17, 0x24, 1, 0x4c, 0x24, 1, 0, 0); // sprmTDefTable: a 2-byte length counting itself as 1
+  for (const [sprm, ...operand] of sprms) w.u16(sprm!).u8(...operand);
+  return [...w.done()];
+}
+
+/** FKP pages (512 bytes each) for runs of the stream, each with its properties' sprms or none. */
+function fkpPages(runs: { from: number; to: number; grpprl?: number[] }[]): { pages: Uint8Array[]; firsts: number[]; last: number } {
+  const pages: Uint8Array[] = [];
+  const firsts: number[] = [];
+  for (let i = 0; i < runs.length; i += 12) {
+    const chunk = runs.slice(i, i + 12);
+    const page = new Uint8Array(512);
+    const view = new DataView(page.buffer);
+    chunk.forEach((run, j) => view.setUint32(j * 4, run.from, true));
+    view.setUint32(chunk.length * 4, chunk[chunk.length - 1]!.to, true);
+    let free = 511;
+    const placed = new Map<string, number>();
+    chunk.forEach((run, j) => {
+      if (!run.grpprl) return;
+      const key = JSON.stringify(run.grpprl);
+      let offset = placed.get(key);
+      if (offset === undefined) {
+        const grpprl = run.grpprl;
+        // cb counts words, the papx's grpprl padded to an odd length after cb.
+        const body = grpprl.length % 2 ? grpprl : [...grpprl, 0];
+        const total = 1 + body.length;
+        free = (free - total) & ~1;
+        page[free] = (body.length + 1) / 2;
+        page.set(body, free + 1);
+        offset = free / 2;
+        placed.set(key, offset);
+      }
+      page[(chunk.length + 1) * 4 + j * 13] = offset;
+    });
+    page[511] = chunk.length;
+    pages.push(page);
+    firsts.push(chunk[0]!.from);
+  }
+  return { pages, firsts, last: runs[runs.length - 1]!.to };
+}
+
 /** A Word 97-2003 document's WordDocument and table streams, with `text` (paragraphs ending in \r) and its other parts after it. */
-export function syntheticDocStreams(paragraphs: string[], options: DocOptions = {}): { word: Uint8Array; table: Uint8Array; tableName: string } {
+export function syntheticDocStreams(paragraphs: string[], options: DocOptions = {}): { word: Uint8Array; table: Uint8Array; tableName: string; layout: DocLayout } {
   const story = (items: string[] | undefined) => (items?.length ? items.map((t) => `${t}\r`).join("") : "");
   const main = story(paragraphs);
   const ftn = story(options.footnotes);
   const hdd = story(options.headers);
   const atn = story(options.comments);
   const edn = story(options.endnotes);
-  const text = main + ftn + hdd + atn + edn;
+  // Each text box's paragraphs, then the box after the last that Word writes, holding a paragraph mark.
+  const boxStory = (boxes: string[][] | undefined) => (boxes?.length ? [...boxes.map((b) => story(b)), "\r"] : []);
+  const txbx = boxStory(options.textBoxes);
+  const hdrTxbx = boxStory(options.headerTextBoxes);
+  const text = main + ftn + hdd + atn + edn + txbx.join("") + hdrTxbx.join("");
   const encoding = options.encoding ?? "unicode";
   const size = options.pieceLength ?? Math.max(text.length, 1);
   const pieces: { cp: number; text: string; compressed: boolean }[] = [];
@@ -349,25 +442,52 @@ export function syntheticDocStreams(paragraphs: string[], options: DocOptions = 
   word.setU32(rgLw + 20, hdd.length);
   word.setU32(rgLw + 28, atn.length);
   word.setU32(rgLw + 32, edn.length);
+  word.setU32(rgLw + 36, txbx.join("").length);
+  word.setU32(rgLw + 40, hdrTxbx.join("").length);
   word.u16(93);
   const blob = word.length;
   for (let i = 0; i < 93 * 2; i++) word.u32(0);
   word.u16(0);
   word.pad(fibLength);
-  // The pieces' bytes, in the stream's order.
+  // The pieces' bytes, in the stream's order; each marked character's place noted for its paragraph properties.
   const fcs = new Map<number, number>();
+  const marks: { at: number; width: number; grpprl: number[] }[] = [];
   const order = options.reversePieces ? [...pieces.keys()].reverse() : [...pieces.keys()];
   for (const i of order) {
     const piece = pieces[i]!;
-    if (piece.compressed) {
-      fcs.set(i, (word.length * 2) | 0x40000000);
-      for (const c of piece.text) word.u8(CP1252_BYTES.get(c) ?? 0x3f);
-    } else {
-      fcs.set(i, word.length);
-      word.utf16(piece.text);
+    if (piece.compressed) fcs.set(i, (word.length * 2) | 0x40000000);
+    else fcs.set(i, word.length);
+    for (const c of piece.text) {
+      const mark = MARK_PROPS[c];
+      const raw = options.markGrpprl?.[c];
+      if (mark) marks.push({ at: word.length, width: piece.compressed ? 1 : 2, grpprl: raw ? [0, 0, ...raw] : papxGrpprl(options.markSprms?.[c] ?? mark.sprms) });
+      const code = mark ? mark.char : undefined;
+      if (piece.compressed) word.u8(code ?? CP1252_BYTES.get(c) ?? 0x3f);
+      else if (code !== undefined) word.u16(code);
+      else word.utf16(c);
     }
   }
+  const textEnd = word.length;
   word.pad(4096);
+  // The paragraph properties: a run for each marked character, and runs without properties between them.
+  const runs: { from: number; to: number; grpprl?: number[] }[] = [];
+  let cur = fibLength;
+  for (const mark of marks.sort((a, b) => a.at - b.at)) {
+    if (mark.at > cur) runs.push({ from: cur, to: mark.at });
+    runs.push({ from: mark.at, to: mark.at + mark.width, grpprl: mark.grpprl });
+    cur = mark.at + mark.width;
+  }
+  if (cur < Math.max(textEnd, fibLength + 1)) runs.push({ from: cur, to: Math.max(textEnd, fibLength + 1) });
+  const fkp = fkpPages(runs);
+  const layout: DocLayout = { plcfBtePapx: 0, plcftxbxTxt: 0, plcfHdrtxbxTxt: 0, fkpPages: [], fcLcb: blob };
+  if (!options.noParagraphProps) {
+    // FKP pages sit on 512-byte boundaries: a page's number is its offset over 512.
+    word.pad(Math.ceil(word.length / 512) * 512);
+    for (const page of fkp.pages) {
+      layout.fkpPages.push(word.length);
+      word.bytes(page);
+    }
+  }
   word.setU32(rgLw, word.length);
   const table = new Writer();
   table.pad(16);
@@ -377,11 +497,41 @@ export function syntheticDocStreams(paragraphs: string[], options: DocOptions = 
   for (const piece of pieces) table.u32(piece.cp);
   table.u32(text.length);
   pieces.forEach((_, i) => table.u16(0).u32(fcs.get(i)!).u16(0));
+  const clxLength = table.length - clx;
+  const plcs: [index: number, at: number, length: number][] = [];
+  if (!options.noParagraphProps) {
+    const at = table.length;
+    for (const first of fkp.firsts) table.u32(first);
+    table.u32(fkp.last);
+    for (const page of layout.fkpPages) table.u32(page / 512);
+    layout.plcfBtePapx = at;
+    plcs.push([13, at, table.length - at]);
+  }
+  const boxPlc = (boxes: string[], index: number, deleted: readonly number[]) => {
+    if (!boxes.length || options.noTextBoxPlc) return 0;
+    const at = table.length;
+    let cp = 0;
+    for (const box of boxes) {
+      table.u32(cp);
+      cp += box.length;
+    }
+    table.u32(cp);
+    // FTXBXS: cTxbx or iNextReuse, cTxbxEdit or cReusable, fReusable, reserved, lid, txidUndo.
+    boxes.forEach((_, i) => table.u32(1, 0).u16(deleted.includes(i) ? 1 : 0).u32(0, 0, 0));
+    plcs.push([index, at, table.length - at]);
+    return at;
+  };
+  layout.plcftxbxTxt = boxPlc(txbx, 56, options.deletedTextBoxes ?? []);
+  layout.plcfHdrtxbxTxt = boxPlc(hdrTxbx, 58, []);
   const words = word.done();
   const view = new DataView(words.buffer);
   view.setUint32(blob + 33 * 8, clx, true);
-  view.setUint32(blob + 33 * 8 + 4, table.length - clx, true);
-  return { word: words, table: table.done(), tableName: `${options.table ?? 1}Table` };
+  view.setUint32(blob + 33 * 8 + 4, clxLength, true);
+  for (const [index, at, length] of plcs) {
+    view.setUint32(blob + index * 8, at, true);
+    view.setUint32(blob + index * 8 + 4, length, true);
+  }
+  return { word: words, table: table.done(), tableName: `${options.table ?? 1}Table`, layout };
 }
 
 /** A Word 97-2003 document (.doc) with these paragraphs, built from synthetic text. */
@@ -602,6 +752,10 @@ export interface PptOptions {
   master?: string;
   /** The persist id each slide's entry in the slide list names, in place of its own (3 on): the master is 2. */
   slideRefs?: number[];
+  /** Each slide's speaker notes (its paragraphs), on a notes page its SlideAtom names; undefined or empty for none. */
+  notes?: (string[] | undefined)[];
+  /** The persist id each slide's SlideAtom names as its notes page (notesIdRef), in place of its own. */
+  notesRefs?: number[];
   /** Writes the Current User stream's token for an encrypted deck. */
   encrypted?: boolean;
   /** Leaves the Current User stream out, so there is no persist directory to follow. */
@@ -630,18 +784,24 @@ export function syntheticPptStreams(slides: string[][], options: PptOptions = {}
     at += bytes.length;
     return offset;
   };
-  const slideContainer = (lines: string[]) => {
-    const text = lines.join("\r");
-    const drawing = options.inSlideList || !lines.length ? [] : [container(0x040c, [container(0xf002, [container(0xf003, [container(0xf004, [container(0xf00d, textAtoms(text, options.bytes ?? false))])])])])];
-    return container(0x03ee, [atom(0x03ef, new Uint8Array(24)), ...drawing]);
-  };
-  // Persist ids: 1 the document, 2 the master, 3 on the slides.
+  const drawing = (lines: string[]) => [container(0x040c, [container(0xf002, [container(0xf003, [container(0xf004, [container(0xf00d, textAtoms(lines.join("\r"), options.bytes ?? false))])])])])];
+  // SlideAtom: geom, rgPlaceholderTypes, masterIdRef, notesIdRef, slideFlags, unused.
+  const slideAtom = (notesRef: number) => atom(0x03ef, new Writer().u32(0).pad(12).u32(0, notesRef).u16(0, 0).done());
+  const slideContainer = (lines: string[], notesRef = 0) => container(0x03ee, [slideAtom(notesRef), ...(options.inSlideList || !lines.length ? [] : drawing(lines))]);
+  // Persist ids: 1 the document, 2 the master, 3 on the slides, then the notes pages.
+  const notesId = (i: number) => 3 + slides.length + i;
+  const notesRef = (i: number) => options.notesRefs?.[i] ?? (options.notes?.[i]?.length ? notesId(i) : 0);
   const offsets = new Map<number, number>();
   write(atom(0x0ff0 + 1, new Uint8Array(4)));
   if (options.master) offsets.set(2, write(container(0x03f8, [container(0x040c, [container(0xf002, [container(0xf00d, textAtoms(options.master, false))])])])));
   const masters = options.master ? [container(0x0ff0, [atom(0x03f3, new Writer().u32(2, 0, 0, 0x80000000, 0).done())], 1)] : [];
   const order = options.reverse ? [...slides.keys()].reverse() : [...slides.keys()];
-  for (const i of order) offsets.set(3 + i, write(slideContainer(slides[i]!)));
+  for (const i of order) offsets.set(3 + i, write(slideContainer(slides[i]!, notesRef(i))));
+  // Notes pages: a NotesAtom (slideIdRef, flags), then the drawing holding the notes.
+  for (const i of order) {
+    const notes = options.notes?.[i];
+    if (notes?.length) offsets.set(notesId(i), write(container(0x03f0, [atom(0x03f1, new Writer().u32(256 + i).u16(0, 0).done()), ...drawing(notes)])));
+  }
   const list = container(
     0x0ff0,
     slides.flatMap((lines, i) => [atom(0x03f3, new Writer().u32(options.slideRefs?.[i] ?? 3 + i, 0, options.inSlideList ? 1 : 0, 256 + i, 0).done()), ...(options.inSlideList ? textAtoms(lines.join("\r"), options.bytes ?? false) : [])]),
@@ -656,7 +816,7 @@ export function syntheticPptStreams(slides: string[][], options: PptOptions = {}
     for (const [id, offset] of entries) w.u32(id | (1 << 20), offset);
     return atom(0x1772, w.done());
   };
-  const userEdit = (last: number, dir: number) => atom(0x0ff5, new Writer().u32(0).u16(0).u8(0, 3).u32(last, dir, 1, 3 + slides.length, 1).done());
+  const userEdit = (last: number, dir: number) => atom(0x0ff5, new Writer().u32(0).u16(0).u8(0, 3).u32(last, dir, 1, Math.max(...offsets.keys()), 1).done());
   let lastEdit = 0;
   if (options.draft !== undefined) {
     // An earlier edit: every slide at a draft. The last edit's directory replaces it.
