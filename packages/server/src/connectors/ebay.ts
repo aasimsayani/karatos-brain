@@ -10,5 +10,7 @@ export default {
       clientSecret: setting(env, "EBAY_CLIENT_SECRET")!,
       refreshToken: setting(env, "EBAY_REFRESH_TOKEN")!,
       environment: setting(env, "EBAY_ENVIRONMENT"),
+      // A refresh token without the listings scope still reads orders; the log says the listings were skipped and why.
+      notice: (message) => console.warn(message),
     }),
 } satisfies ConnectorFactory;

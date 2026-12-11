@@ -1,16 +1,38 @@
 import type { Connector, SourceBatch, SyncContext, WriteAction } from "@karatos/core";
-import { EBAY_HISTORY_YEARS, EBAY_MAX_RANGE_DAYS, ebayClient, ebayTimeMs, type EbayClient, type EbayClientOptions, type EbayOrderField } from "./client.js";
-import { ebayPage, ebayPageEvents, type EbayContext } from "./normalize.js";
+import {
+  EBAY_HISTORY_YEARS,
+  EBAY_INVENTORY_PAGE_SIZE,
+  EBAY_INVENTORY_READ_SCOPE,
+  EBAY_MAX_PAGE,
+  EBAY_MAX_RANGE_DAYS,
+  EBAY_OFFER_PAGE_SIZE,
+  EbayApiError,
+  ebayClient,
+  ebaySku,
+  ebayTimeMs,
+  type EbayClient,
+  type EbayClientOptions,
+  type EbayOrderField,
+} from "./client.js";
+import { ebayInventoryPage, ebayListingEvents, ebayOffersPage, ebayPage, ebayPageEvents, type EbayBrainEvent, type EbayContext, type EbayRecord } from "./normalize.js";
 
 /**
- * Reads one seller's eBay orders, a month-long window at a time. The
- * historical import reads every order created in the two years getOrders
- * reaches; incremental syncs read the orders changed since the previous pass
- * ended, less EBAY_OVERLAP_MS so nothing saved mid-pass is missed.
+ * Reads one seller's eBay orders, a month-long window at a time, then the
+ * seller's listings. The historical import reads every order created in the
+ * two years getOrders reaches; incremental syncs read the orders changed
+ * since the previous pass ended, less EBAY_OVERLAP_MS so nothing saved
+ * mid-pass is missed.
  *
  * getOrders pages by offset. An order changed while a window is read can
  * leave it and shift the rest back, so each next page starts
  * EBAY_OFFSET_OVERLAP orders early; orders read twice are duplicates.
+ *
+ * Listings come after the orders in every pass, as Etsy's and Amazon's
+ * stock does: each inventory item, a page at a time, with the offers of
+ * each of its SKUs. eBay gives no time an item changed, so every pass reads
+ * them all, and an unchanged one is a duplicate. A refresh token the seller
+ * didn't agree to sell.inventory.readonly with can't read them: the pass
+ * skips them, says so through `notice`, and its orders are kept.
  */
 
 /**
@@ -45,6 +67,12 @@ export interface EbayCursor {
   windowStart: string;
   /** Orders already read in the window. */
   offset: number;
+  /** What the pass is reading: its orders (the default, so a checkpoint from before listings reads them), then its listings. */
+  step?: "orders" | "listings";
+  /** The page of inventory items to read next, while reading listings. */
+  page?: number;
+  /** Set once a pass skipped its listings because the token can't read them. */
+  listingsSkipped?: true;
 }
 
 export interface EbayConnectorOptions extends EbayClientOptions {
@@ -52,7 +80,15 @@ export interface EbayConnectorOptions extends EbayClientOptions {
   now?: () => Date;
   /** Injected client, for tests; built from the other options otherwise. */
   client?: EbayClient;
+  /** Told when a pass skips the listings, with why and what to do. Must not throw. */
+  notice?: (message: string) => void;
 }
+
+/** What the notice says when a token can't read listings. */
+export const EBAY_LISTINGS_SKIPPED = `eBay listings skipped: the eBay account didn't agree to ${EBAY_INVENTORY_READ_SCOPE}, so only orders were read. Connect the eBay account again, agreeing to it as well, to read listings`;
+
+/** A token that can't read listings: eBay turned down the scope at the refresh, or the read itself. */
+const cannotReadListings = (error: unknown) => error instanceof EbayApiError && (error.code === "invalid_scope" || error.status === 403);
 
 const DAY_MS = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -70,7 +106,10 @@ export function parseEbayCursor(raw: string | null): EbayCursor | null {
     ebayTimeMs(c.windowStart) < ebayTimeMs(c.from) ||
     ebayTimeMs(c.windowStart) > ebayTimeMs(c.until) ||
     !Number.isSafeInteger(c.offset) ||
-    c.offset < 0
+    c.offset < 0 ||
+    (c.step !== undefined && c.step !== "orders" && c.step !== "listings") ||
+    (c.page !== undefined && (!Number.isSafeInteger(c.page) || c.page < 0 || c.page > EBAY_MAX_PAGE)) ||
+    (c.listingsSkipped !== undefined && c.listingsSkipped !== true)
   ) {
     throw new Error("eBay checkpoint is not in the expected shape");
   }
@@ -80,6 +119,7 @@ export function parseEbayCursor(raw: string | null): EbayCursor | null {
 export function ebayConnector(options: EbayConnectorOptions): Connector {
   const client = options.client ?? ebayClient(options);
   const now = options.now ?? (() => new Date());
+  const notice = options.notice ?? (() => {});
   // getOrders reaches back two years at most, so a longer history can't be read.
   const historyYears = Math.min(options.historyYears ?? EBAY_HISTORY_YEARS, EBAY_HISTORY_YEARS);
   /** The oldest time getOrders takes, with a day to spare. */
@@ -111,6 +151,12 @@ export function ebayConnector(options: EbayConnectorOptions): Connector {
     }
 
     while (!cursor.done) {
+      if (cursor.step === "listings") {
+        const { events, next } = await listingsPage(cursor);
+        cursor = next;
+        yield { events, cursor: JSON.stringify(cursor) };
+        continue;
+      }
       const windowEnd = iso(Math.min(ebayTimeMs(cursor.windowStart) + EBAY_MAX_RANGE_DAYS * DAY_MS, ebayTimeMs(cursor.until)));
       const page = ebayPage(await client.orders({ field: cursor.field, from: cursor.windowStart, until: windowEnd, offset: cursor.offset }));
       const ctx: EbayContext = { receivedAt: now().toISOString() };
@@ -122,9 +168,46 @@ export function ebayConnector(options: EbayConnectorOptions): Connector {
       } else if (windowEnd < cursor.until) {
         cursor = { ...cursor, windowStart: windowEnd, offset: 0 };
       } else {
-        cursor = { ...cursor, done: true, windowStart: cursor.from, offset: 0 };
+        // The orders are read; the listings come next.
+        cursor = { ...cursor, windowStart: cursor.from, offset: 0, step: "listings", page: 0 };
       }
       yield { events, cursor: JSON.stringify(cursor) };
+    }
+  }
+
+  /** Every offer of a SKU, page by page. */
+  async function offersOf(sku: string): Promise<EbayRecord[]> {
+    const offers: EbayRecord[] = [];
+    for (let page = 0; page <= EBAY_MAX_PAGE; page++) {
+      const read = ebayOffersPage(await client.offers(sku, page));
+      offers.push(...read.records);
+      if (!read.records.length || (page + 1) * EBAY_OFFER_PAGE_SIZE >= read.total) break;
+    }
+    return offers;
+  }
+
+  /** One page of inventory items with their offers, and where the pass goes next. A token that can't read them ends the pass without them. */
+  async function listingsPage(cursor: EbayCursor): Promise<{ events: EbayBrainEvent[]; next: EbayCursor }> {
+    const page = cursor.page ?? 0;
+    const finished = (skipped: boolean): EbayCursor => {
+      const { step: _step, page: _page, listingsSkipped: _skipped, ...rest } = cursor;
+      return { ...rest, done: true, ...(skipped ? { listingsSkipped: true as const } : {}) };
+    };
+    try {
+      const read = ebayInventoryPage(await client.inventoryItems(page));
+      const ctx: EbayContext = { receivedAt: now().toISOString() };
+      const events: EbayBrainEvent[] = [];
+      for (const item of read.records) {
+        const sku = ebaySku(item.sku);
+        // An item with no SKU eBay would take can't be asked about, and gives nothing.
+        if (sku) events.push(...ebayListingEvents(item, await offersOf(sku), ctx));
+      }
+      const more = read.records.length > 0 && (page + 1) * EBAY_INVENTORY_PAGE_SIZE < read.total && page < EBAY_MAX_PAGE;
+      return { events, next: more ? { ...cursor, page: page + 1 } : finished(false) };
+    } catch (error) {
+      if (!cannotReadListings(error)) throw error;
+      notice(EBAY_LISTINGS_SKIPPED);
+      return { events: [], next: finished(true) };
     }
   }
 

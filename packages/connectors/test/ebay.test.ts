@@ -1,8 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { runSync, writePolicy, InMemoryWriteAuditLog, WriteGate, type SourceBatch } from "@karatos/core";
+import { RETAIL_DEPARTMENTS, combineDepartments } from "@karatos/retail";
 import { EBAY_MOCK_SCOPES, TEST_ORG, assertSynthetic, assertWritesRefused, checkConnectorSync, ebayDocMock, ebayOrder, testPipeline, type EbayMock, type EbayMockData, type EbayMockOrder } from "@karatos/connector-testkit";
+import { ebayInventoryItem, ebayOffer } from "@karatos/connector-testkit";
 import {
   EBAY_FULFILLMENT_READ_SCOPE,
+  EBAY_INVENTORY_PAGE_SIZE,
+  EBAY_INVENTORY_READ_SCOPE,
+  EBAY_LISTINGS_SKIPPED,
+  EBAY_MAX_PAGE,
+  EBAY_OFFER_PAGE_SIZE,
+  EBAY_READ_SCOPES,
+  EBAY_STOCK_LOCATION,
+  ebayInventoryPage,
+  ebayInventoryParams,
+  ebayListingEvents,
+  ebayListingLive,
+  ebayOffersPage,
+  ebayOffersParams,
+  ebaySku,
+  type EbayClient,
   EBAY_INCREMENTAL_LOOKBACK_DAYS,
   EBAY_MAX_RANGE_DAYS,
   EBAY_OFFSET_OVERLAP,
@@ -37,6 +54,10 @@ const NOW = () => new Date("2026-10-20T12:00:00.000Z");
 const RECEIVED = "2026-10-20T12:00:00.000Z";
 const CTX = { receivedAt: RECEIVED };
 const ORDERS_URL = "https://api.ebay.com/sell/fulfillment/v1/order";
+const ITEMS_URL = "https://api.ebay.com/sell/inventory/v1/inventory_item";
+const OFFERS_URL = "https://api.ebay.com/sell/inventory/v1/offer";
+/** An injected client's listings: none. */
+const NO_LISTINGS = { environment: "production" as const, inventoryItems: async () => ({ total: 0 }), offers: async () => ({ total: 0 }) };
 const TOKEN_URL = "https://api.ebay.com/identity/v1/oauth2/token";
 const DAY_MS = 86_400_000;
 const noSleep = async () => {};
@@ -47,6 +68,15 @@ function seller(overrides: Partial<EbayMockData> = {}): EbayMockData {
   // Six orders from 2026-10-01, and one in the first month of the two years.
   const orders = [...ebayOrder.many(6), ebayOrder.one({ creationDate: "2024-11-01T09:00:00.000Z", lastModifiedDate: "2024-11-02T09:00:00.000Z" })];
   return { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken: REFRESH, orders, ...overrides };
+}
+
+/** A seller with orders and both read scopes, listing three rings: two live, one a draft with no listing, and a fourth item with no offer at all. */
+function listed(overrides: Partial<EbayMockData> = {}): EbayMockData {
+  ebayInventoryItem.reset();
+  ebayOffer.reset();
+  const inventoryItems = ebayInventoryItem.many(4);
+  const offers = [...ebayOffer.many(2), ebayOffer.one({ status: "UNPUBLISHED", listing: undefined, availableQuantity: 0 })];
+  return seller({ grantedScopes: [EBAY_MOCK_SCOPES.read, EBAY_MOCK_SCOPES.inventoryRead], inventoryItems, offers, ...overrides });
 }
 
 const base = (fetch?: typeof globalThis.fetch): EbayClientOptions => ({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, refreshToken: REFRESH, sleep: noSleep, ...(fetch ? { fetch } : {}) });
@@ -387,8 +417,9 @@ describe("eBay client", () => {
 describe("eBay connector", () => {
   it("passes every runSync scenario: full import, replay, resume and retry", async () => {
     const result = await checkConnectorSync({ makeConnector: () => connector(ebayDocMock(seller())), expected: { ingested: 14 } });
-    expect(result.full.batches).toBe(24);
-    expect(parseEbayCursor(result.full.cursor)).toMatchObject({ pass: "historical", done: true, field: "creationdate", from: "2024-10-21T12:00:00.000Z", until: "2026-10-20T12:00:00.000Z" });
+    // 24 windows of orders, then the listings, which a token with the orders scope alone skips.
+    expect(result.full.batches).toBe(25);
+    expect(parseEbayCursor(result.full.cursor)).toEqual({ pass: "historical", done: true, field: "creationdate", from: "2024-10-21T12:00:00.000Z", until: "2026-10-20T12:00:00.000Z", windowStart: "2024-10-21T12:00:00.000Z", offset: 0, listingsSkipped: true });
   });
 
   it("reads the two years getOrders reaches by creation time, in 31-day windows up to now, with no gap", async () => {
@@ -425,18 +456,19 @@ describe("eBay connector", () => {
     expect(offsets(mock).filter((o) => o !== 0)).toEqual([180]);
     expect(EBAY_OFFSET_OVERLAP).toBe(20);
     expect(batches.flatMap((b) => b.events)).toHaveLength(2 * (230 + EBAY_OFFSET_OVERLAP));
-    expect(batches).toHaveLength(25);
+    expect(batches).toHaveLength(26);
   });
 
   it("always moves on, even when eBay answers fewer orders than the overlap", async () => {
     let calls = 0;
-    const client = { environment: "production" as const, orders: async (q: EbayOrderQuery) => (calls++, { total: 3, orders: q.offset < 3 ? [{ orderId: `01-${q.offset}-1` }] : [] }) };
+    const client = { ...NO_LISTINGS, orders: async (q: EbayOrderQuery) => (calls++, { total: 3, orders: q.offset < 3 ? [{ orderId: `01-${q.offset}-1` }] : [] }) };
     const batches = await drain(connector(ebayDocMock(seller()), { client, now: () => new Date("2024-11-01T12:00:00.000Z"), historyYears: 2 }).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
-    expect(batches.map((b) => parseEbayCursor(b.cursor)!.offset)).toEqual([1, 2, 0]);
+    expect(batches.map((b) => parseEbayCursor(b.cursor)!.offset)).toEqual([1, 2, 0, 0]);
+    expect(batches.map((b) => parseEbayCursor(b.cursor)!.step)).toEqual([undefined, undefined, "listings", undefined]);
     expect(calls).toBe(3);
     // A page that comes back empty while eBay still counts more ends the window.
-    const empty = { environment: "production" as const, orders: async () => ({ total: 5 }) };
-    expect(await drain(connector(ebayDocMock(seller()), { client: empty }).incrementalSync({ organizationId: TEST_ORG, cursor: null }))).toHaveLength(1);
+    const empty = { ...NO_LISTINGS, orders: async () => ({ total: 5 }) };
+    expect(await drain(connector(ebayDocMock(seller()), { client: empty }).incrementalSync({ organizationId: TEST_ORG, cursor: null }))).toHaveLength(2);
   });
 
   it("reads orders changed since the last pass, less fifteen minutes, storing a changed order as a new version", async () => {
@@ -493,7 +525,8 @@ describe("eBay connector", () => {
     const rest = await drain(connector(mock, { now: () => new Date("2026-10-04T12:00:00.000Z") }).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(mid) }));
     expect(offsets(mock)).toEqual([180]);
     expect(filters(mock)).toEqual([`lastmodifieddate:[${mid.windowStart}..${mid.until}]`]);
-    expect(rest).toHaveLength(1);
+    // The window's last page, then the listings.
+    expect(rest).toHaveLength(2);
     mock.reads.length = 0;
     const done: EbayCursor = { pass: "historical", done: true, field: "creationdate", from: "2024-10-21T12:00:00.000Z", until: "2026-10-20T12:00:00.000Z", windowStart: "2024-10-21T12:00:00.000Z", offset: 0 };
     expect(await drain(connector(mock).historicalImport({ organizationId: TEST_ORG, cursor: JSON.stringify(done) }))).toEqual([]);
@@ -509,7 +542,7 @@ describe("eBay connector", () => {
 
   it("dead-letters an order with an unreadable time and stores the rest", async () => {
     const good = order();
-    const client = { environment: "production" as const, orders: async () => ({ total: 2, orders: [{ orderId: "01-1-1", lastModifiedDate: "nope" }, good] }) };
+    const client = { ...NO_LISTINGS, orders: async () => ({ total: 2, orders: [{ orderId: "01-1-1", lastModifiedDate: "nope" }, good] }) };
     const { memory, pipeline } = testPipeline();
     const report = await runSync({ connector: connector(ebayDocMock(seller()), { client }), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
     expect([report.ingested, report.deadLettered]).toEqual([2, 1]);
@@ -567,14 +600,16 @@ describe("eBay connector", () => {
     expect(audit.entries.map((a) => a.outcome)).toEqual(["performed", "refused", "refused"]);
   });
 
-  it("never asks eBay for anything but orders, with a read-only token, and never sends a shipment", async () => {
-    const mock = ebayDocMock({ ...seller({ grantedScopes: [EBAY_MOCK_SCOPES.read, EBAY_MOCK_SCOPES.write] }), orders: dense(230) });
+  it("never asks eBay for anything but orders and listings, each with a read-only token, and never sends a change", async () => {
+    const mock = ebayDocMock({ ...listed({ grantedScopes: Object.values(EBAY_MOCK_SCOPES) }), orders: dense(230) });
     await drain(connector(mock).historicalImport({ organizationId: TEST_ORG, cursor: null }));
     await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
     for (const q of mock.reads) expect([...q.keys()]).toEqual(["filter", "limit", "offset"]);
-    expect(mock.refreshes.every((f) => f.get("scope") === EBAY_FULFILLMENT_READ_SCOPE)).toBe(true);
+    for (const r of mock.inventoryReads) expect([...r.query.keys()]).toEqual(r.path.endsWith("/offer") ? ["sku", "limit", "offset"] : ["limit", "offset"]);
+    expect(new Set(mock.refreshes.map((f) => f.get("scope")))).toEqual(new Set([EBAY_FULFILLMENT_READ_SCOPE, EBAY_INVENTORY_READ_SCOPE]));
+    expect(mock.refreshes.every((f) => !f.get("scope")!.includes(" "))).toBe(true);
     expect(mock.writes).toBe(0);
-    expect(new Set(mock.fetch.calls.map((c) => `${c.method} ${c.url.split("?")[0]}`))).toEqual(new Set([`POST ${TOKEN_URL}`, `GET ${ORDERS_URL}`]));
+    expect(new Set(mock.fetch.calls.map((c) => `${c.method} ${c.url.split("?")[0]}`))).toEqual(new Set([`POST ${TOKEN_URL}`, `GET ${ORDERS_URL}`, `GET ${ITEMS_URL}`, `GET ${OFFERS_URL}`]));
   });
 });
 
@@ -593,5 +628,540 @@ describe("the eBay mock", () => {
     expect(ship.status).toBe(403);
     expect(mock.writes).toBe(1);
     expect(ebayTimeMs("2026-10-01T00:00:00Z")).toBeNaN();
+  });
+});
+
+const SCHEMAS = combineDepartments(RETAIL_DEPARTMENTS).payloadSchemas;
+/** Item 1 and its live offer, as getInventoryItems and getOffers give them. */
+function ring(item: Record<string, unknown> = {}, offer: Record<string, unknown> = {}) {
+  ebayInventoryItem.reset();
+  ebayOffer.reset();
+  return { item: { ...ebayInventoryItem.one(), ...item }, offer: { ...ebayOffer.one(), ...offer } };
+}
+const listingsOf = (events: { type: string; payload: Record<string, unknown> }[]) => events.find((e) => e.type === "product.updated")!.payload;
+/** A client whose orders are none, and whose listings come from `items` and `offers`. */
+function listingsClient(items: () => Promise<Record<string, unknown>>, offers: EbayClient["offers"] = async () => ({ total: 0 })): EbayClient {
+  return { environment: "production", orders: async () => ({ total: 0 }), inventoryItems: items, offers };
+}
+
+describe("eBay listings normalizer", () => {
+  it("reads a SKU as eBay keeps it, up to 50 printable characters", () => {
+    expect(["TEST-RING-1", " A b/1 ", "x".repeat(50)].map(ebaySku)).toEqual(["TEST-RING-1", "A b/1", "x".repeat(50)]);
+    expect(["", "  ", "x".repeat(51), "tab\there", "ringé", 5, null, undefined].map(ebaySku)).toEqual(Array(8).fill(undefined));
+  });
+
+  it("reads a page of inventory items or offers, and throws on an answer that isn't one", () => {
+    expect(ebayInventoryPage({ total: 0, size: 0 })).toEqual({ records: [], total: 0 });
+    expect(ebayInventoryPage({ total: 3, inventoryItems: [{ sku: "A" }, "junk"] })).toEqual({ records: [{ sku: "A" }, {}], total: 3 });
+    expect(ebayOffersPage({ total: 1, offers: [{ offerId: "1" }] })).toEqual({ records: [{ offerId: "1" }], total: 1 });
+    for (const bad of [null, [], {}, { inventoryItems: [{ sku: "A" }] }, { inventoryItems: {}, total: 1 }, { inventoryItems: [], total: -1 }, { inventoryItems: [], total: 1.5 }, { inventoryItems: [], total: "1" }]) {
+      expect(() => ebayInventoryPage(bad), JSON.stringify(bad)).toThrow(EbayShapeError);
+    }
+    expect(() => ebayOffersPage({ offers: null, total: 1 })).toThrow("eBay answered getOffers without a offers list and total");
+    expect(() => ebayInventoryPage({ inventoryItems: 5 })).toThrow("eBay answered getInventoryItems without a inventoryItems list and total");
+  });
+
+  it("turns an inventory item and its offers into product.updated, in Etsy's and Shopify's shape, and its quantity into inventory.counted", () => {
+    const { item, offer } = ring();
+    const events = ebayListingEvents(item, [offer], CTX);
+    const payload = {
+      productId: "ebay:inventory_item:TEST-RING-1",
+      title: "Test estate ring 1",
+      status: "ACTIVE",
+      vendor: null,
+      productType: null,
+      tags: [],
+      condition: "USED_EXCELLENT",
+      currency: "USD",
+      variants: [{ variantId: "ebay:sku:TEST-RING-1", sku: "TEST-RING-1", priceCents: 25100, inventoryQuantity: 1 }],
+      listings: [
+        {
+          offerId: "ebay:offer:5000000001",
+          listingId: "ebay:listing:200000000001",
+          marketplace: "EBAY_US",
+          format: "FIXED_PRICE",
+          offerStatus: "PUBLISHED",
+          listingStatus: "ACTIVE",
+          priceCents: 25100,
+          currency: "USD",
+          quantityAvailable: 1,
+          soldQuantity: 0,
+        },
+      ],
+    };
+    expect(events[0]).toEqual({ id: expect.stringMatching(/^ebay_listing:TEST-RING-1:[0-9a-f]{16}$/), type: "product.updated", occurredAt: RECEIVED, receivedAt: RECEIVED, idempotencyKey: events[0]!.id.replace(/^ebay_/, "ebay:"), payload });
+    expect(events[1]).toEqual({
+      id: "ebay_count:TEST-RING-1:2026-10-20:1",
+      type: "inventory.counted",
+      occurredAt: RECEIVED,
+      receivedAt: RECEIVED,
+      idempotencyKey: "ebay:count:TEST-RING-1:2026-10-20:1",
+      payload: { sku: "TEST-RING-1", onHand: 1, variantId: "ebay:sku:TEST-RING-1", locationId: EBAY_STOCK_LOCATION },
+    });
+    expect(events).toHaveLength(2);
+    expect(EBAY_STOCK_LOCATION).toBe("ebay:location:online");
+    // Both pass the inventory schemas the departments read.
+    expect(SCHEMAS["inventory.counted"]!.safeParse(events[1]!.payload).success).toBe(true);
+  });
+
+  it("keeps no listing description, aspects or images", () => {
+    const { item, offer } = ring();
+    const text = JSON.stringify(ebayListingEvents(item, [offer], CTX));
+    for (const leak of ["description", "Test description", "14k", "Metal", "example.test", ".jpg", "en_US"]) expect(text, leak).not.toContain(leak);
+  });
+
+  it("names a product ACTIVE while a listing is live, DRAFT before any is published, and ARCHIVED once all have ended", () => {
+    const status = (...offers: Record<string, unknown>[]) => {
+      const { item, offer } = ring();
+      return listingsOf(ebayListingEvents(item, offers.map((o) => ({ ...offer, ...o })), CTX)).status;
+    };
+    expect(status({})).toBe("ACTIVE");
+    // A published offer with a listing id and no status yet is live.
+    expect(status({ listing: { listingId: "200000000001" } })).toBe("ACTIVE");
+    expect(status({ listing: { listingId: "200000000001", listingStatus: "ENDED" } })).toBe("ARCHIVED");
+    expect(status({ listing: { listingId: "200000000001", listingStatus: "OUT_OF_STOCK" } })).toBe("ARCHIVED");
+    // Published but with no listing id it isn't on eBay for buyers.
+    expect(status({ listing: { listingStatus: "ACTIVE" } })).toBe("ARCHIVED");
+    expect(status({ status: "UNPUBLISHED", listing: undefined })).toBe("DRAFT");
+    expect(status({ status: "UNPUBLISHED" })).toBe("DRAFT");
+    expect(status()).toBe("DRAFT");
+    expect(status({ status: "UNPUBLISHED", listing: undefined }, { listing: { listingId: "200000000001", listingStatus: "ENDED" } }, {})).toBe("ACTIVE");
+    expect(status({ status: "UNPUBLISHED", listing: undefined }, { listing: { listingId: "200000000001", listingStatus: "ENDED" } })).toBe("ARCHIVED");
+    expect(ebayListingLive({ offerStatus: "PUBLISHED", listingId: "ebay:listing:1", listingStatus: null } as never)).toBe(true);
+  });
+
+  it("prices a product at its live listing's price, else the first priced offer's, and keeps each offer's own", () => {
+    const { item, offer } = ring();
+    const draft = { ...offer, offerId: "5000000009", status: "UNPUBLISHED", listing: undefined, pricingSummary: { price: money("199.00") } };
+    const ended = { ...offer, offerId: "5000000008", listing: { listingId: "200000000008", listingStatus: "ENDED" }, pricingSummary: { price: { value: "180.00", currency: "GBP" } } };
+    const live = { ...offer, pricingSummary: { price: { value: "251.00", currency: "EUR" } } };
+    const p = listingsOf(ebayListingEvents(item, [draft, ended, live], CTX));
+    expect(p.variants).toEqual([{ variantId: "ebay:sku:TEST-RING-1", sku: "TEST-RING-1", priceCents: 25100, inventoryQuantity: 1 }]);
+    expect(p.currency).toBe("EUR");
+    expect((p.listings as { priceCents: number; currency: string }[]).map((l) => [l.priceCents, l.currency])).toEqual([[19900, "USD"], [18000, "GBP"], [25100, "EUR"]]);
+    // No live listing: the first offer with a price.
+    const q = listingsOf(ebayListingEvents(item, [{ ...draft, pricingSummary: {} }, ended], CTX));
+    expect([(q.variants as { priceCents: number }[])[0]!.priceCents, q.currency]).toEqual([18000, "GBP"]);
+    // A live listing with no readable price doesn't hide a priced one.
+    const r = listingsOf(ebayListingEvents(item, [{ ...live, pricingSummary: { price: { value: "x" } } }, draft], CTX));
+    expect([(r.variants as { priceCents: number }[])[0]!.priceCents, r.currency]).toEqual([19900, "USD"]);
+    const none = listingsOf(ebayListingEvents(item, [], CTX));
+    expect([(none.variants as { priceCents: number }[])[0]!.priceCents, none.currency, none.listings]).toEqual([null, null, []]);
+  });
+
+  it("leaves an unreadable quantity null so the inventory schema dead-letters its count, and fields eBay didn't give empty", () => {
+    for (const quantity of [-1, 1.5, "1", undefined]) {
+      const { item, offer } = ring({ availability: { shipToLocationAvailability: { quantity } } }, { availableQuantity: -2, listing: { listingId: "x", soldQuantity: 1.5 }, offerId: "o-1", marketplaceId: "ebay_us", format: 5, status: "published" });
+      const [product, counted] = ebayListingEvents(item, [offer], CTX);
+      expect(counted!.payload.onHand, String(quantity)).toBeNull();
+      expect(counted!.idempotencyKey).toBe("ebay:count:TEST-RING-1:2026-10-20:unknown");
+      expect(SCHEMAS["inventory.counted"]!.safeParse(counted!.payload).success).toBe(false);
+      expect(product!.payload.variants).toEqual([{ variantId: "ebay:sku:TEST-RING-1", sku: "TEST-RING-1", priceCents: 25100, inventoryQuantity: null }]);
+      expect(product!.payload.listings).toEqual([{ offerId: null, listingId: null, marketplace: null, format: null, offerStatus: null, listingStatus: null, priceCents: 25100, currency: "USD", quantityAvailable: null, soldQuantity: null }]);
+      expect(product!.payload.status).toBe("DRAFT");
+    }
+    const zero = ebayListingEvents(ring({ availability: { shipToLocationAvailability: { quantity: 0 } } }).item, [], CTX);
+    expect(zero[1]!.payload.onHand).toBe(0);
+    const bare = ebayListingEvents({ sku: " RING 9 " }, [], CTX);
+    expect(bare[0]!.payload).toMatchObject({ productId: "ebay:inventory_item:RING 9", title: "eBay item RING 9", condition: null, status: "DRAFT" });
+    expect(bare[0]!.id).toMatch(/^ebay_listing:RING_9:/);
+    expect(bare[1]!.payload.onHand).toBeNull();
+    expect(ebayListingEvents(ring({ condition: "used excellent" }).item, [], CTX)[0]!.payload.condition).toBeNull();
+  });
+
+  it("skips an item with no SKU eBay would take, and an offer of another SKU", () => {
+    for (const sku of [undefined, "", "x".repeat(51), 7]) expect(ebayListingEvents({ sku }, [], CTX), String(sku)).toEqual([]);
+    expect(ebayListingEvents(null as never, [], CTX)).toEqual([]);
+    const { item, offer } = ring();
+    expect(listingsOf(ebayListingEvents(item, [{ ...offer, sku: "TEST-RING-2" }, { ...offer, sku: undefined }], CTX)).listings).toEqual([]);
+    expect((listingsOf(ebayListingEvents(item, [{ ...offer, sku: " TEST-RING-1 " }], CTX)).listings as unknown[]).length).toBe(1);
+  });
+
+  it("keys a product by what it holds and a count by SKU, day and quantity, so an unchanged listing read again is a duplicate", () => {
+    const { item, offer } = ring();
+    const key = (i: Record<string, unknown>, o: Record<string, unknown>[], at = CTX) => ebayListingEvents(i, o, at).map((e) => e.idempotencyKey);
+    const first = key(item, [offer]);
+    expect(key(item, [offer])).toEqual(first);
+    // The listing's price changes: a new product version, the same count.
+    const repriced = key(item, [{ ...offer, pricingSummary: { price: money("300.00") } }]);
+    expect(repriced[0]).not.toBe(first[0]);
+    expect(repriced[1]).toBe(first[1]);
+    // The piece sells in the store and eBay's quantity goes to 0: both change.
+    const sold = key({ ...item, availability: { shipToLocationAvailability: { quantity: 0 } } }, [offer]);
+    expect(sold[0]).not.toBe(first[0]);
+    expect(sold[1]).toBe("ebay:count:TEST-RING-1:2026-10-20:0");
+    // The next day the same count is stored again.
+    expect(key(item, [offer], { receivedAt: "2026-10-21T08:00:00.000Z" })[1]).toBe("ebay:count:TEST-RING-1:2026-10-21:1");
+  });
+
+  it("builds listing fixtures that look synthetic", () => {
+    assertSynthetic(listed());
+  });
+});
+
+describe("eBay listings client", () => {
+  it("builds listings queries only from the page size, a page number and a checked SKU", () => {
+    expect(Object.fromEntries(ebayInventoryParams(0))).toEqual({ limit: String(EBAY_INVENTORY_PAGE_SIZE), offset: "0" });
+    expect(Object.fromEntries(ebayOffersParams("TEST-RING-1", 2))).toEqual({ sku: "TEST-RING-1", limit: String(EBAY_OFFER_PAGE_SIZE), offset: "2" });
+    expect([EBAY_INVENTORY_PAGE_SIZE, EBAY_OFFER_PAGE_SIZE, EBAY_MAX_PAGE]).toEqual([100, 100, 10_000]);
+    expect(ebayInventoryParams(EBAY_MAX_PAGE).get("offset")).toBe("10000");
+    expect(ebayOffersParams("A&b=c d", 0).toString()).toBe("sku=A%26b%3Dc+d&limit=100&offset=0");
+    for (const page of [-1, 1.5, EBAY_MAX_PAGE + 1, Number.NaN]) {
+      expect(() => ebayInventoryParams(page), String(page)).toThrow(EbayConfigError);
+      expect(() => ebayOffersParams("A", page), String(page)).toThrow("page must be a whole number of pages");
+    }
+    for (const sku of ["", " A", "A ", "x".repeat(51), "a\nb"]) expect(() => ebayOffersParams(sku, 0), JSON.stringify(sku)).toThrow("sku must be up to 50 printable characters");
+  });
+
+  it("asks for each read scope on its own token, never both on one, and keeps each token for its own reads", async () => {
+    const mock = ebayDocMock(listed());
+    const client = ebayClient(base(mock.fetch));
+    await client.orders(Q);
+    expect(await client.inventoryItems(0)).toMatchObject({ total: 4, inventoryItems: [{ sku: "TEST-RING-1" }, {}, {}, {}] });
+    expect(await client.offers("TEST-RING-1", 0)).toMatchObject({ total: 1, offers: [{ offerId: "5000000001" }] });
+    await client.offers("TEST-RING-2", 0);
+    await client.orders(Q);
+    expect(mock.refreshes.map((f) => Object.fromEntries(f))).toEqual([
+      { grant_type: "refresh_token", refresh_token: REFRESH, scope: EBAY_FULFILLMENT_READ_SCOPE },
+      { grant_type: "refresh_token", refresh_token: REFRESH, scope: EBAY_INVENTORY_READ_SCOPE },
+    ]);
+    expect(EBAY_READ_SCOPES).toEqual([EBAY_FULFILLMENT_READ_SCOPE, EBAY_INVENTORY_READ_SCOPE]);
+    expect(EBAY_INVENTORY_READ_SCOPE).toBe("https://api.ebay.com/oauth/api_scope/sell.inventory.readonly");
+    expect(mock.inventoryReads.map((r) => `${r.path}?${r.query}`)).toEqual(["/sell/inventory/v1/inventory_item?limit=100&offset=0", "/sell/inventory/v1/offer?sku=TEST-RING-1&limit=100&offset=0", "/sell/inventory/v1/offer?sku=TEST-RING-2&limit=100&offset=0"]);
+    expect(mock.fetch.calls.every((c) => !c.url.includes(REFRESH) && !c.url.includes("TEST-1") && !c.url.includes("TEST-2"))).toBe(true);
+    // Reads sent together refresh each scope once.
+    const fresh = ebayDocMock(listed());
+    const together = ebayClient(base(fresh.fetch));
+    await Promise.all([together.inventoryItems(0), together.offers("TEST-RING-1", 0), together.orders(Q), together.orders(Q)]);
+    expect(fresh.refreshes.map((f) => f.get("scope")).sort()).toEqual([EBAY_FULFILLMENT_READ_SCOPE, EBAY_INVENTORY_READ_SCOPE].sort());
+  });
+
+  it("reads a SKU with no offers as none, but not a missing page of items", async () => {
+    const mock = ebayDocMock(listed());
+    const client = ebayClient(base(mock.fetch));
+    expect(await client.offers("TEST-RING-4", 0)).toEqual({ total: 0, offers: [] });
+    const notFound = fake(() => new Response(JSON.stringify({ errors: [{ errorId: 25713, message: "This Offer is not available" }] }), { status: 404 }));
+    const a = ebayClient(base(notFound));
+    expect(await a.offers("A", 0)).toEqual({ total: 0, offers: [] });
+    expect(await a.offers("A", 0)).not.toBe(await a.offers("A", 0));
+    expect(await a.inventoryItems(0).catch((e: unknown) => e)).toMatchObject({ status: 404, code: "25713" });
+    expect(await a.orders(Q).catch((e: unknown) => e)).toMatchObject({ status: 404 });
+  });
+
+  it("explains a token without the listings scope, at the refresh or the read, naming that scope, while orders still read", async () => {
+    const mock = ebayDocMock(seller());
+    const client = ebayClient(base(mock.fetch));
+    const declined = await client.inventoryItems(0).catch((e: unknown) => e);
+    expect(declined).toMatchObject({ status: 400, code: "invalid_scope", message: `eBay turned down the token refresh (HTTP 400, invalid_scope); connect the eBay account again, agreeing to ${EBAY_INVENTORY_READ_SCOPE}` });
+    expect(await client.orders(Q)).toMatchObject({ total: 6 });
+    const forbidden = fake(() => new Response(JSON.stringify({ errors: [{ errorId: 1100, message: "Access denied" }] }), { status: 403 }));
+    expect(await ebayClient(base(forbidden)).offers("A", 0).catch((e: unknown) => e)).toMatchObject({ status: 403, code: "1100", message: `eBay answered HTTP 403: Access denied; the eBay account must agree to ${EBAY_INVENTORY_READ_SCOPE} when it connects` });
+    expect(await ebayClient(base(forbidden)).orders(Q).catch((e: unknown) => e)).toMatchObject({ message: `eBay answered HTTP 403: Access denied; the eBay account must agree to ${EBAY_FULFILLMENT_READ_SCOPE} when it connects` });
+  });
+
+  it("waits out a 429 on a listings read, and renews only that scope's token on a 401", async () => {
+    const waits: number[] = [];
+    const mock = ebayDocMock(listed({ inventoryRateLimited: 2 }));
+    const client = ebayClient({ ...base(mock.fetch), sleep: async (ms) => void waits.push(ms) });
+    expect(await client.inventoryItems(0)).toMatchObject({ total: 4 });
+    expect(waits).toEqual([1000, 2000]);
+    await client.orders(Q);
+    mock.revokeAccessTokens();
+    await client.offers("TEST-RING-1", 0);
+    expect(mock.refreshes.map((f) => f.get("scope"))).toEqual([EBAY_INVENTORY_READ_SCOPE, EBAY_FULFILLMENT_READ_SCOPE, EBAY_INVENTORY_READ_SCOPE]);
+    await client.offers("TEST-RING-2", 0);
+    expect(mock.refreshes).toHaveLength(3);
+  });
+
+  it("renews only the token eBay turned down on a 401, keeping the other scope's", async () => {
+    const scopes: string[] = [];
+    let issued = 0;
+    let rejectNext = false;
+    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("oauth2")) {
+        scopes.push(new URLSearchParams(String(init?.body)).get("scope")!);
+        return new Response(JSON.stringify({ access_token: `AT${++issued}`, expires_in: 7200 }), { status: 200 });
+      }
+      if (rejectNext && url.includes("/inventory/")) {
+        rejectNext = false;
+        return new Response(JSON.stringify({ errors: [{ errorId: 1001 }] }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ total: 0 }), { status: 200 });
+    }) as typeof globalThis.fetch;
+    const client = ebayClient(base(fetch));
+    await client.orders(Q);
+    await client.inventoryItems(0);
+    rejectNext = true;
+    await client.inventoryItems(0);
+    await client.orders(Q);
+    expect(scopes).toEqual([EBAY_FULFILLMENT_READ_SCOPE, EBAY_INVENTORY_READ_SCOPE, EBAY_INVENTORY_READ_SCOPE]);
+  });
+
+  it("checks a listings query before any request is sent", async () => {
+    const mock = ebayDocMock(listed());
+    await expect(ebayClient(base(mock.fetch)).offers(" A", 0)).rejects.toThrow(EbayConfigError);
+    await expect(ebayClient(base(mock.fetch)).inventoryItems(-1)).rejects.toThrow(EbayConfigError);
+    expect(mock.fetch.calls).toEqual([]);
+  });
+});
+
+describe("eBay listings sync", () => {
+  it("passes every runSync scenario with listings: full import, replay, resume and retry", async () => {
+    const result = await checkConnectorSync({ makeConnector: () => connector(ebayDocMock(listed())), payloadSchemas: SCHEMAS, expected: { ingested: 22 } });
+    expect(result.full.batches).toBe(25);
+    expect(parseEbayCursor(result.full.cursor)).toEqual({ pass: "historical", done: true, field: "creationdate", from: "2024-10-21T12:00:00.000Z", until: "2026-10-20T12:00:00.000Z", windowStart: "2024-10-21T12:00:00.000Z", offset: 0 });
+  });
+
+  it("reads every inventory item after the orders, with each SKU's offers, so a piece sold in the store but still listed shows", async () => {
+    const data = listed();
+    data.inventoryItems![0] = { ...data.inventoryItems![0]!, availability: { shipToLocationAvailability: { quantity: 1 } } };
+    const mock = ebayDocMock(data);
+    const { memory, pipeline } = testPipeline([], SCHEMAS);
+    const report = await runSync({ connector: connector(mock), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
+    expect([report.ingested, report.deadLettered, report.duplicates]).toEqual([22, 0, 0]);
+    const listings = memory.events.filter((e) => e.type === "product.updated");
+    expect(listings.map((e) => [e.payload.productId, e.payload.status])).toEqual([
+      ["ebay:inventory_item:TEST-RING-1", "ACTIVE"],
+      ["ebay:inventory_item:TEST-RING-2", "ACTIVE"],
+      ["ebay:inventory_item:TEST-RING-3", "DRAFT"],
+      ["ebay:inventory_item:TEST-RING-4", "DRAFT"],
+    ]);
+    expect(memory.events.filter((e) => e.type === "inventory.counted").map((e) => [e.payload.sku, e.payload.onHand, e.payload.locationId])).toEqual([1, 2, 3, 4].map((n) => [`TEST-RING-${n}`, 1, EBAY_STOCK_LOCATION]));
+    // Orders first, then the items, then each SKU's offers.
+    const order = mock.fetch.calls.map((c) => c.url.split("?")[0]).filter((u) => u !== TOKEN_URL);
+    expect(order.lastIndexOf(ORDERS_URL)).toBeLessThan(order.indexOf(ITEMS_URL));
+    expect(mock.inventoryReads.map((r) => r.query.get("sku") ?? "items")).toEqual(["items", "TEST-RING-1", "TEST-RING-2", "TEST-RING-3", "TEST-RING-4"]);
+  });
+
+  it("pages through inventory items and a SKU's offers by page number, and stops at eBay's total", async () => {
+    ebayInventoryItem.reset();
+    ebayOffer.reset();
+    const inventoryItems = ebayInventoryItem.many(230, (n) => ({ sku: `TEST-RING-${n}` }));
+    const offers = ebayOffer.many(101, () => ({ sku: "TEST-RING-1" }));
+    const mock = ebayDocMock(seller({ grantedScopes: [EBAY_MOCK_SCOPES.read, EBAY_MOCK_SCOPES.inventoryRead], inventoryItems, offers }));
+    const batches = await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
+    const items = mock.inventoryReads.filter((r) => r.path.endsWith("/inventory_item")).map((r) => r.query.get("offset"));
+    expect(items).toEqual(["0", "1", "2"]);
+    const ring1 = mock.inventoryReads.filter((r) => r.query.get("sku") === "TEST-RING-1").map((r) => r.query.get("offset"));
+    expect(ring1).toEqual(["0", "1"]);
+    expect(mock.inventoryReads.filter((r) => r.query.get("sku") === "TEST-RING-2").map((r) => r.query.get("offset"))).toEqual(["0"]);
+    const listing = batches.flatMap((b) => b.events as { type: string; payload: Record<string, unknown> }[]).find((e) => e.type === "product.updated" && e.payload.productId === "ebay:inventory_item:TEST-RING-1")!;
+    expect((listing.payload.listings as unknown[]).length).toBe(101);
+    // One batch of orders, then a batch for each page of items.
+    expect(batches.map((b) => parseEbayCursor(b.cursor)!.page)).toEqual([0, 1, 2, undefined]);
+    expect(batches.map((b) => b.events.length)).toEqual([0, 200, 200, 60]);
+  });
+
+  it("stops at an empty page even when eBay counts more, and never reads past the last page", async () => {
+    let calls = 0;
+    const empty = listingsClient(async () => (calls++, { total: 500 }));
+    expect(await drain(connector(ebayDocMock(seller()), { client: empty }).incrementalSync({ organizationId: TEST_ORG, cursor: null }))).toHaveLength(2);
+    expect(calls).toBe(1);
+    const pages: number[] = [];
+    const endless = listingsClient(async () => ({ total: 10 ** 9, inventoryItems: [{ sku: "A" }] }));
+    const spy = { ...endless, inventoryItems: async (page: number) => (pages.push(page), endless.inventoryItems(page)) };
+    const last: EbayCursor = { pass: "incremental", done: false, field: "lastmodifieddate", from: "2026-10-13T12:00:00.000Z", until: "2026-10-20T12:00:00.000Z", windowStart: "2026-10-13T12:00:00.000Z", offset: 0, step: "listings", page: EBAY_MAX_PAGE - 1 };
+    const batches = await drain(connector(ebayDocMock(seller()), { client: spy }).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(last) }));
+    expect(pages).toEqual([EBAY_MAX_PAGE - 1, EBAY_MAX_PAGE]);
+    expect(parseEbayCursor(batches.at(-1)!.cursor)!.done).toBe(true);
+    // A SKU's offers stop at an empty page too.
+    const offerPages: number[] = [];
+    const offers = listingsClient(async () => ({ total: 1, inventoryItems: [{ sku: "A" }] }), async (_sku, page) => (offerPages.push(page), { total: 900, offers: page === 0 ? [{ sku: "A" }] : [] }));
+    await drain(connector(ebayDocMock(seller()), { client: offers }).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
+    expect(offerPages).toEqual([0, 1]);
+  });
+
+  it("stops at exactly a full page of items or offers without asking for an empty next one", async () => {
+    ebayInventoryItem.reset();
+    ebayOffer.reset();
+    const inventoryItems = ebayInventoryItem.many(EBAY_INVENTORY_PAGE_SIZE);
+    const offers = ebayOffer.many(EBAY_OFFER_PAGE_SIZE, () => ({ sku: "TEST-RING-1" }));
+    const mock = ebayDocMock(seller({ grantedScopes: [EBAY_MOCK_SCOPES.read, EBAY_MOCK_SCOPES.inventoryRead], inventoryItems, offers }));
+    await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
+    expect(mock.inventoryReads.filter((r) => r.path.endsWith("/inventory_item")).map((r) => r.query.get("offset"))).toEqual(["0"]);
+    expect(mock.inventoryReads.filter((r) => r.query.get("sku") === "TEST-RING-1").map((r) => r.query.get("offset"))).toEqual(["0"]);
+  });
+
+  it("starts a listings checkpoint with no page at the first page, and clears an old skip once listings read", async () => {
+    const mock = ebayDocMock(listed());
+    const at: EbayCursor = { pass: "incremental", done: false, field: "lastmodifieddate", from: "2026-10-13T12:00:00.000Z", until: "2026-10-20T12:00:00.000Z", windowStart: "2026-10-13T12:00:00.000Z", offset: 0, step: "listings", listingsSkipped: true };
+    const batches = await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(at) }));
+    expect(mock.reads).toEqual([]);
+    expect(mock.inventoryReads.filter((r) => r.path.endsWith("/inventory_item")).map((r) => r.query.get("offset"))).toEqual(["0"]);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.events).toHaveLength(8);
+    expect(JSON.parse(batches[0]!.cursor)).toEqual({ pass: "incremental", done: true, field: "lastmodifieddate", from: at.from, until: at.until, windowStart: at.windowStart, offset: 0 });
+  });
+
+  it("asks about no SKU it can't send, and gives nothing for it", async () => {
+    const asked: string[] = [];
+    const client = listingsClient(async () => ({ total: 2, inventoryItems: [{ sku: "x".repeat(51) }, { sku: " A " }] }), async (sku) => (asked.push(sku), { total: 0 }));
+    const batches = await drain(connector(ebayDocMock(seller()), { client }).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
+    expect(asked).toEqual(["A"]);
+    expect(batches.flatMap((b) => b.events)).toHaveLength(2);
+  });
+
+  it("resumes the listings from their page, without reading the orders again", async () => {
+    ebayInventoryItem.reset();
+    const mock = ebayDocMock(seller({ grantedScopes: [EBAY_MOCK_SCOPES.read, EBAY_MOCK_SCOPES.inventoryRead], inventoryItems: ebayInventoryItem.many(150) }));
+    const mid: EbayCursor = { pass: "incremental", done: false, field: "lastmodifieddate", from: "2026-10-13T12:00:00.000Z", until: "2026-10-20T12:00:00.000Z", windowStart: "2026-10-13T12:00:00.000Z", offset: 0, step: "listings", page: 1 };
+    const batches = await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(mid) }));
+    expect(mock.reads).toEqual([]);
+    expect(mock.inventoryReads.filter((r) => r.path.endsWith("/inventory_item")).map((r) => r.query.get("offset"))).toEqual(["1"]);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.events).toHaveLength(100);
+    expect(parseEbayCursor(batches[0]!.cursor)).toEqual({ ...mid, done: true, step: undefined, page: undefined });
+    expect(JSON.parse(batches[0]!.cursor)).not.toHaveProperty("step");
+    // A finished pass's next incremental sync reads orders, then listings, again.
+    mock.inventoryReads.length = 0;
+    await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: batches[0]!.cursor }));
+    expect(filters(mock)).toEqual(["lastmodifieddate:[2026-10-20T11:45:00.000Z..2026-10-20T12:00:00.000Z]"]);
+    expect(mock.inventoryReads.filter((r) => r.path.endsWith("/inventory_item"))).toHaveLength(2);
+  });
+
+  it("retries a listings read eBay rate-limits past the client's tries from the listings checkpoint, not the orders", async () => {
+    const data = listed();
+    const mock = ebayDocMock(data);
+    const { memory, pipeline } = testPipeline([], SCHEMAS);
+    // The client tries four times; the fifth call gets through on runSync's second attempt.
+    data.inventoryRateLimited = 4;
+    const report = await runSync({ connector: connector(mock), mode: "incremental", pipeline, memory, organizationId: TEST_ORG, sleep: noSleep });
+    expect(report.ingested).toBe(8);
+    expect(filters(mock)).toHaveLength(1);
+    expect(parseEbayCursor(report.cursor)).toMatchObject({ done: true });
+    // eBay keeps refusing: the sync fails with the rate-limit error, its orders kept.
+    const again = ebayDocMock(listed({ inventoryRateLimited: 100 }));
+    const b = testPipeline([], SCHEMAS);
+    const error = await runSync({ connector: connector(again), mode: "incremental", pipeline: b.pipeline, memory: b.memory, organizationId: TEST_ORG, sleep: noSleep }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 429 });
+    expect(b.memory.events).toEqual([]);
+    expect(parseEbayCursor(await b.memory.getCheckpoint(TEST_ORG, "ebay", "incremental"))).toMatchObject({ step: "listings", page: 0, done: false });
+  });
+
+  it("stores an unchanged listing read again as a duplicate, and a changed one as a new version", async () => {
+    const data = listed();
+    const mock = ebayDocMock(data);
+    const { memory, pipeline } = testPipeline([], SCHEMAS);
+    let now = new Date("2026-10-04T12:00:00.000Z");
+    const c = connector(mock, { now: () => now });
+    const first = await runSync({ connector: c, mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect(first.ingested).toBe(12 + 8);
+    // The ring sells in the store and its eBay quantity goes to 0; the rest stays.
+    data.inventoryItems![1] = { ...data.inventoryItems![1]!, availability: { shipToLocationAvailability: { quantity: 0 } } };
+    now = new Date("2026-10-04T13:00:00.000Z");
+    const second = await runSync({ connector: c, mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect([second.ingested, second.duplicates]).toEqual([2, 6]);
+  });
+
+  it("dead-letters a count with an unreadable quantity and stores the rest", async () => {
+    const data = listed();
+    data.inventoryItems![2] = { ...data.inventoryItems![2]!, availability: { shipToLocationAvailability: { quantity: "lots" } } };
+    const { memory, pipeline } = testPipeline([], SCHEMAS);
+    const report = await runSync({ connector: connector(ebayDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect([report.ingested, report.deadLettered]).toEqual([7, 1]);
+  });
+
+  it("skips the listings when the token can't read them, saying so once, and keeps the orders", async () => {
+    const said: string[] = [];
+    const mock = ebayDocMock(seller());
+    const { memory, pipeline } = testPipeline([], SCHEMAS);
+    const report = await runSync({ connector: connector(mock, { notice: (m) => said.push(m), now: () => new Date("2026-10-04T12:00:00.000Z") }), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect([report.ingested, report.deadLettered]).toEqual([12, 0]);
+    expect(said).toEqual([EBAY_LISTINGS_SKIPPED]);
+    expect(EBAY_LISTINGS_SKIPPED).toBe(`eBay listings skipped: the eBay account didn't agree to ${EBAY_INVENTORY_READ_SCOPE}, so only orders were read. Connect the eBay account again, agreeing to it as well, to read listings`);
+    expect(parseEbayCursor(report.cursor)).toMatchObject({ done: true, listingsSkipped: true });
+    expect(JSON.parse(report.cursor!)).not.toHaveProperty("step");
+    expect(mock.inventoryReads).toEqual([]);
+    // Without a notice it still skips quietly.
+    expect(await drain(connector(ebayDocMock(seller())).incrementalSync({ organizationId: TEST_ORG, cursor: null }))).toHaveLength(2);
+    // The next pass tries again, so a seller who connects again gets listings, and the flag goes.
+    const later = await drain(connector(ebayDocMock(listed())).incrementalSync({ organizationId: TEST_ORG, cursor: report.cursor }));
+    expect(parseEbayCursor(later.at(-1)!.cursor)).not.toHaveProperty("listingsSkipped");
+    expect(later.at(-1)!.events).toHaveLength(8);
+  });
+
+  it("skips on a 403 at the read too, but lets any other failure through to runSync", async () => {
+    const said: string[] = [];
+    const forbidden = listingsClient(async () => Promise.reject(new EbayApiError("eBay answered HTTP 403", 403, "1100")));
+    expect(await drain(connector(ebayDocMock(seller()), { client: forbidden, notice: (m) => said.push(m) }).incrementalSync({ organizationId: TEST_ORG, cursor: null }))).toHaveLength(2);
+    // Partway through a page's offers.
+    const offers = listingsClient(async () => ({ total: 1, inventoryItems: [{ sku: "A" }] }), async () => Promise.reject(new EbayApiError("no", 400, "invalid_scope")));
+    const out = await drain(connector(ebayDocMock(seller()), { client: offers, notice: (m) => said.push(m) }).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
+    expect(out.at(-1)!.events).toEqual([]);
+    expect(said).toHaveLength(2);
+    for (const error of [new EbayApiError("eBay answered HTTP 500", 500), new EbayApiError("x", 400, "invalid_grant"), new EbayShapeError("bad"), new Error("network")]) {
+      const failing = listingsClient(async () => Promise.reject(error));
+      await expect(drain(connector(ebayDocMock(seller()), { client: failing }).incrementalSync({ organizationId: TEST_ORG, cursor: null })), error.message).rejects.toBe(error);
+    }
+    expect(said).toHaveLength(2);
+  });
+
+  it("reads a checkpoint from before listings as one for orders, and turns down a bad listings step", () => {
+    const ok: EbayCursor = { pass: "incremental", done: false, field: "lastmodifieddate", from: "2026-10-13T12:00:00.000Z", until: "2026-10-20T12:00:00.000Z", windowStart: "2026-10-13T12:00:00.000Z", offset: 0 };
+    expect(parseEbayCursor(JSON.stringify(ok))).toEqual(ok);
+    for (const good of [{ step: "orders" }, { step: "listings", page: 0 }, { step: "listings", page: EBAY_MAX_PAGE }, { step: "listings" }, { done: true, listingsSkipped: true }]) {
+      expect(parseEbayCursor(JSON.stringify({ ...ok, ...good })), JSON.stringify(good)).toEqual({ ...ok, ...good });
+    }
+    for (const bad of [{ step: "offers" }, { step: 1 }, { page: -1 }, { page: 1.5 }, { page: "1" }, { page: EBAY_MAX_PAGE + 1 }, { listingsSkipped: false }, { listingsSkipped: "yes" }]) {
+      expect(() => parseEbayCursor(JSON.stringify({ ...ok, ...bad })), JSON.stringify(bad)).toThrow("not in the expected shape");
+    }
+  });
+
+  it("still declares setting a listing's quantity and price, and a gate with writes off runs neither, with the listings read", async () => {
+    const mock = ebayDocMock(listed({ grantedScopes: Object.values(EBAY_MOCK_SCOPES) }));
+    const c = connector(mock);
+    await drain(c.historicalImport({ organizationId: TEST_ORG, cursor: null }));
+    const listingWrites = c.writes!.filter((w) => w.name.startsWith("set_listing_"));
+    expect(listingWrites.map((w) => [w.name, w.kind, w.approval])).toEqual([
+      ["set_listing_quantity", "update", "each"],
+      ["set_listing_price", "update", "each"],
+    ]);
+    const audit = new InMemoryWriteAuditLog();
+    const gate = new WriteGate({ organizationId: TEST_ORG, policy: writePolicy([]), audit });
+    const ran: string[] = [];
+    const failures: unknown[] = [];
+    for (const action of listingWrites) await gate.run(action, "test", async () => void ran.push(action.name)).catch((e: unknown) => failures.push(e));
+    expect(ran).toEqual([]);
+    expect(failures).toHaveLength(2);
+    expect(audit.entries.map((a) => [a.action, a.outcome === "performed"])).toEqual([
+      ["set_listing_quantity", false],
+      ["set_listing_price", false],
+    ]);
+    expect(mock.writes).toBe(0);
+  });
+});
+
+describe("the eBay listings mock", () => {
+  it("turns down a bad limit, page or SKU, a token without the listings scope, and a price change from a read-only token", async () => {
+    const mock = ebayDocMock(listed({ grantedScopes: [EBAY_MOCK_SCOPES.read, EBAY_MOCK_SCOPES.inventoryRead] }));
+    await ebayClient(base(mock.fetch)).orders(Q);
+    await ebayClient(base(mock.fetch)).inventoryItems(0);
+    const orders = { authorization: "Bearer v^1.1#i^1#TEST-1" };
+    const listings = { authorization: "Bearer v^1.1#i^1#TEST-2" };
+    const get = (url: string, headers = listings) => mock.fetch(url, { headers }).then((r) => r.status);
+    expect(await get(`${ITEMS_URL}?limit=201`)).toBe(400);
+    expect(await get(`${ITEMS_URL}?limit=0`)).toBe(400);
+    expect(await get(`${ITEMS_URL}?offset=-1`)).toBe(400);
+    expect(await get(`${ITEMS_URL}?offset=1.5`)).toBe(400);
+    expect(await get(ITEMS_URL)).toBe(200);
+    expect(await mock.fetch(ITEMS_URL, { headers: listings }).then((r) => r.json())).toMatchObject({ limit: 25, total: 4, size: 4 });
+    expect(await mock.fetch(`${ITEMS_URL}?limit=2&offset=5`, { headers: listings }).then((r) => r.json())).toEqual({ href: `${ITEMS_URL}?limit=2&offset=5`, total: 4, size: 0, limit: 2 });
+    expect(await get(OFFERS_URL)).toBe(400);
+    expect(await get(`${OFFERS_URL}?sku=${"x".repeat(51)}`)).toBe(400);
+    expect(await get(`${OFFERS_URL}?sku=TEST-RING-1&limit=500`)).toBe(400);
+    expect(await get(`${OFFERS_URL}?sku=TEST-RING-4`)).toBe(404);
+    expect(await get(`${OFFERS_URL}?sku=TEST-RING-1`)).toBe(200);
+    expect(await get(`${OFFERS_URL}?sku=TEST-RING-1`, orders)).toBe(403);
+    expect(await get(`${ORDERS_URL}`, listings)).toBe(403);
+    expect(await get(ITEMS_URL, { authorization: "Bearer nope" })).toBe(401);
+    const change = await mock.fetch(`https://api.ebay.com/sell/inventory/v1/bulk_update_price_quantity`, { method: "POST", headers: listings, body: "{}" });
+    expect(change.status).toBe(403);
+    expect(mock.writes).toBe(1);
+    const writer = ebayDocMock(listed({ grantedScopes: [EBAY_MOCK_SCOPES.inventoryWrite] }));
+    await writer.fetch(TOKEN_URL, { method: "POST", headers: { authorization: `Basic ${Buffer.from(`${CLIENT_ID}:${CLIENT_SECRET}`).toString("base64")}`, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: REFRESH, scope: EBAY_MOCK_SCOPES.inventoryWrite }).toString() });
+    const written = { authorization: "Bearer v^1.1#i^1#TEST-1" };
+    expect((await writer.fetch(`https://api.ebay.com/sell/inventory/v1/bulk_update_price_quantity`, { method: "POST", headers: written, body: "{}" })).status).toBe(200);
+    expect(await writer.fetch(`${ITEMS_URL}`, { headers: written }).then((r) => r.status)).toBe(200);
   });
 });
