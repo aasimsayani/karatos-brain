@@ -48,6 +48,7 @@ const NAMES: Readonly<Record<string, string>> = {
   woocommerce: "WooCommerce",
   wix: "Wix",
   etsy: "Etsy",
+  ebay: "eBay",
   squarespace: "Squarespace",
   whatnot: "Whatnot",
   watchtraderhub: "WatchTraderHub",
@@ -106,7 +107,8 @@ export type StockReading = {
 export const stockSkuKey = (sku: string) => sku.normalize("NFKC").toUpperCase().replace(/[\s\p{Pd}_]+/gu, "");
 
 const nameOf = (source: string, system: string | null) => NAMES[source] ?? system ?? source;
-const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** A name starting a sentence, capitalised, except a brand written with a small first letter, like eBay. */
+const capital = (s: string) => (/^[a-z][A-Z]/.test(s) ? s : s.charAt(0).toUpperCase() + s.slice(1));
 const text = (v: string | null | undefined) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
 const shownTime = (iso: string) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

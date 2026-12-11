@@ -148,7 +148,7 @@ Inventory reads every system's stock counts and checks that systems counting the
 
 | Event | Systems | Kept as |
 | --- | --- | --- |
-| `inventory.counted` | Katana, Acumatica JewelShop, Cin7 Core, NetSuite, Square, Clover, Lightspeed, BigCommerce, WooCommerce, Wix, Etsy, Squarespace, Whatnot, WatchTraderHub, and the POS export's stock file | `inventory.stock_level`, one per system, item and place counted (a location, or for Cin7 Core a location's bin and batch) |
+| `inventory.counted` | Katana, Acumatica JewelShop, Cin7 Core, NetSuite, Square, Clover, Lightspeed, BigCommerce, WooCommerce, Wix, Etsy, eBay, Squarespace, Whatnot, WatchTraderHub, and the POS export's stock file | `inventory.stock_level`, one per system, item and place counted (a location, or for Cin7 Core a location's bin and batch) |
 | `product.updated` | Shopify, whose variants carry the quantity Shopify has across its locations | `inventory.stock_level`, one per variant, for a system that writes no counts of the item |
 
 Items are matched by SKU, read without case, spaces, dashes (any kind) or underscores, so `rg-1001`, `RG 1001` and `RG_1001` are one item. A SKU a connector makes up for a record that has none (such as `shopify-variant-…` or `katana-variant-…`) is left out, since no other system knows it.

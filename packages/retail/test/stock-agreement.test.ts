@@ -565,6 +565,7 @@ describe("edges a mutation check found untested", () => {
       woocommerce: "WooCommerce",
       wix: "Wix",
       etsy: "Etsy",
+      ebay: "eBay",
       squarespace: "Squarespace",
       whatnot: "Whatnot",
       watchtraderhub: "WatchTraderHub",

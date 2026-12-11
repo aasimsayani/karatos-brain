@@ -1,17 +1,24 @@
+import { createHash } from "node:crypto";
+import { ebaySku } from "./client.js";
+
 /**
- * Turns eBay orders into Brain A events, in the same types and shapes as the
- * Shopify, BigCommerce and WooCommerce connectors, so an eBay sale reads like
- * any other:
+ * Turns eBay orders and listings into Brain A events, in the same types and
+ * shapes as the Shopify, BigCommerce, WooCommerce and Etsy connectors, so an
+ * eBay sale or listing reads like any other:
  *
  * - order.updated: the order's latest state, with what eBay kept in fees;
  * - sale.completed once it is paid and not cancelled;
  * - sale.returned for each line refunded in full. A partial refund of a
  *   line's price (a goodwill amount, say) moves no stock, so it shows in the
- *   order's refundedCents only.
+ *   order's refundedCents only;
+ * - product.updated for each inventory item (one SKU), in Etsy's and
+ *   Shopify's shape, with its offers as `listings`: each one's listing id,
+ *   marketplace, status, price and quantity available;
+ * - inventory.counted for the SKU's quantity eBay can sell.
  *
  * Only what the departments use is kept. No buyer username, name, email
  * address, phone number, shipping address or checkout note, so no eBay user
- * data is stored at all.
+ * data is stored at all; and no listing description, aspects or images.
  */
 
 export type EbayRecord = Record<string, unknown>;
@@ -48,6 +55,9 @@ export const EBAY_PAID_STATUSES = new Set(["PAID", "PARTIALLY_REFUNDED", "FULLY_
 
 export const ebayRef = (kind: string, id: string) => `ebay:${kind}:${id}`;
 
+/** Where eBay's own stock of a SKU is counted: what it can sell across its marketplaces. */
+export const EBAY_STOCK_LOCATION = "ebay:location:online";
+
 const ORDER_ID = /^[A-Za-z0-9-]{1,40}$/;
 const NUMBER_ID = /^\d{1,20}$/;
 const AMOUNT = /^(-?)(\d{1,12})(?:\.(\d{1,6}))?$/;
@@ -57,6 +67,9 @@ const list = (value: unknown): EbayRecord[] => (Array.isArray(value) ? value.fil
 const text = (value: unknown, max = 200) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined);
 const id = (value: unknown, pattern: RegExp) => (typeof value === "string" && pattern.test(value) ? value : undefined);
 const defined = (fields: Record<string, unknown>) => Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16);
+const count = (value: unknown) => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null);
+const word = (value: unknown) => (typeof value === "string" && /^[A-Z][A-Z0-9_]{0,39}$/.test(value) ? value : undefined);
 
 /** A time eBay wrote, in UTC. Undefined when missing or unreadable, so the pipeline dead-letters the order. */
 export function ebayTime(value: unknown): string | undefined {
@@ -205,4 +218,91 @@ export function ebayOrderEvents(order: EbayRecord, ctx: EbayContext): EbayBrainE
 /** Every order of a page as events. */
 export function ebayPageEvents(page: EbayPage, ctx: EbayContext): EbayBrainEvent[] {
   return page.orders.flatMap((order) => ebayOrderEvents(order, ctx));
+}
+
+/** One page of getInventoryItems or getOffers: its records and eBay's count of them all. */
+export interface EbayListPage {
+  records: EbayRecord[];
+  total: number;
+}
+
+/** A page of a list that eBay leaves out when it is empty. A body that isn't one throws, so a sync never skips listings unseen. */
+function listPage(body: unknown, key: "inventoryItems" | "offers", call: string): EbayListPage {
+  const b = obj(body);
+  const records = b[key] === undefined ? [] : b[key];
+  const total = b.total;
+  if (!Array.isArray(records) || typeof total !== "number" || !Number.isSafeInteger(total) || total < 0) throw new EbayShapeError(`eBay answered ${call} without a ${key} list and total`);
+  return { records: records.map(obj), total };
+}
+
+/** One page of getInventoryItems. */
+export const ebayInventoryPage = (body: unknown) => listPage(body, "inventoryItems", "getInventoryItems");
+/** One page of getOffers. */
+export const ebayOffersPage = (body: unknown) => listPage(body, "offers", "getOffers");
+
+/** One offer as a listing: where it is, its status, price and quantity. */
+function listingOf(offer: EbayRecord) {
+  const listing = obj(offer.listing);
+  const offerId = id(offer.offerId, NUMBER_ID);
+  const listingId = id(listing.listingId, NUMBER_ID);
+  const price = obj(offer.pricingSummary).price;
+  return {
+    offerId: offerId ? ebayRef("offer", offerId) : null,
+    listingId: listingId ? ebayRef("listing", listingId) : null,
+    marketplace: word(offer.marketplaceId) ?? null,
+    format: word(offer.format) ?? null,
+    // PUBLISHED once listed; UNPUBLISHED while it is a draft.
+    offerStatus: word(offer.status) ?? null,
+    listingStatus: word(listing.listingStatus) ?? null,
+    priceCents: ebayCents(price),
+    currency: currencyOf(price) ?? null,
+    quantityAvailable: count(offer.availableQuantity),
+    soldQuantity: count(listing.soldQuantity),
+  };
+}
+
+type EbayListing = ReturnType<typeof listingOf>;
+
+/** Listed for buyers now: published with a listing id, and not ended. eBay gives listingStatus ACTIVE for a live listing. */
+export const ebayListingLive = (l: EbayListing) => l.offerStatus === "PUBLISHED" && l.listingId !== null && (l.listingStatus === null || l.listingStatus === "ACTIVE");
+
+/** A product's status, as Shopify names them: ACTIVE while any listing is live, DRAFT before any is published, ARCHIVED once all have ended. */
+function statusOf(listings: EbayListing[]): string {
+  if (listings.some(ebayListingLive)) return "ACTIVE";
+  return listings.some((l) => l.offerStatus === "PUBLISHED") ? "ARCHIVED" : "DRAFT";
+}
+
+/**
+ * An inventory item and its offers as product.updated, and its quantity as
+ * inventory.counted. eBay gives no time an inventory item changed, so both
+ * hold when read: the product is keyed by what it holds, so an unchanged
+ * one read again is a duplicate; the count by SKU, day and quantity, as the
+ * Amazon and Clover counts are.
+ */
+export function ebayListingEvents(item: EbayRecord, offers: readonly EbayRecord[], ctx: EbayContext): EbayBrainEvent[] {
+  const sku = ebaySku(item?.sku);
+  if (!sku) return [];
+  const listings = offers.filter((o) => ebaySku(o.sku) === sku).map(listingOf);
+  // The price buyers see: a live listing's when there is one.
+  const priced = listings.find((l) => ebayListingLive(l) && l.priceCents !== null) ?? listings.find((l) => l.priceCents !== null);
+  // A quantity eBay gave that isn't a whole number from 0 stays unreadable, so the inventory schema dead-letters its count.
+  const quantity = count(obj(obj(item.availability).shipToLocationAvailability).quantity);
+  const variantId = ebayRef("sku", sku);
+  const payload = {
+    productId: ebayRef("inventory_item", sku),
+    title: text(obj(item.product).title) ?? `eBay item ${sku}`,
+    status: statusOf(listings),
+    vendor: null,
+    productType: null,
+    tags: [],
+    condition: word(item.condition) ?? null,
+    currency: priced?.currency ?? null,
+    variants: [{ variantId, sku, priceCents: priced?.priceCents ?? null, inventoryQuantity: quantity }],
+    listings,
+  };
+  const day = ctx.receivedAt.slice(0, 10);
+  return [
+    event(`listing:${sku}:${digest(payload)}`, "product.updated", ctx.receivedAt, ctx.receivedAt, payload),
+    event(`count:${sku}:${day}:${quantity ?? "unknown"}`, "inventory.counted", ctx.receivedAt, ctx.receivedAt, { sku, onHand: quantity, variantId, locationId: EBAY_STOCK_LOCATION }),
+  ];
 }
