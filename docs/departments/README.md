@@ -122,7 +122,7 @@ Finance reads the payment connectors' records without owning them, so a connecto
 | Event | What it is | Kept as |
 | --- | --- | --- |
 | `payout.updated` | A payout or settlement batch: what was paid, when, its status, and any sales, refunds and fees reported with it | `payout.record`, one per payout |
-| `balance.transaction_recorded` | A line of a payout: a sale, refund, fee or adjustment (Stripe, Klarna, Aurora Payments) | `payout.line`, with what it adds to its payout |
+| `balance.transaction_recorded` | A line of a payout: a sale, refund, fee or adjustment (Stripe, Klarna, Aurora Payments, Amazon settlements) | `payout.line`, with what it adds to its payout |
 | `payment.charge_updated`, `payment.refund_updated` | A charge or refund; Authorize.net's say which settlement batch paid them | `payout.line`, for a processor whose charges name their batch |
 
 Each payout is matched to the lines that name it. Stripe's lines don't name a payout, so each goes to the first payout in its currency made on or after the day it came available. A payout with no lines is checked against the sales, refunds and fees it reports itself (Affirm, Aurora Payments, Authorize.net). `finance.payout-match` then raises:
@@ -138,6 +138,7 @@ What the records allow, and what they don't:
 - Square, Afterpay, Clover and Sola Payments write charges but no payouts, so their sales aren't matched. A sale is only called late or missing for a processor and currency whose payouts KaratOS reads.
 - Stripe lines carry no payout id, so Stripe matching assumes automatic payouts that sweep the whole available balance. Manual payouts, reserves or a negative balance can make a Stripe payout look short; its recommendations carry lower confidence. The first Stripe payout seen has no known start, so it isn't judged.
 - Authorize.net reports no fees on a batch (they are billed monthly), so its batches are matched to charges less refunds. Klarna's totals carry holdbacks and debt, so a Klarna payout is only checked against its lines.
+- An Amazon settlement comes from its settlement report, with every amount in it as a line (sales, refunds, fees, reserves), so its lines add up to its total and it is checked against them. Amazon settles every week or two, on its own schedule, and its report appears once the settlement closes.
 - Lines are matched to the processor's own charge and capture ids, with Klarna's order reference and the store's own reference kept on each line. A POS sale (`sale.completed`) carries no processor id, so a payout isn't tied to it directly.
 - A payout isn't judged against lines in another currency, since there is no rate to convert them; a short payout in another currency is raised in its own money with no dollar figure.
 - Like every rule, matching sees the most recent signals in the reasoning window. A payout whose record fell out of the window can make its lines look unrecorded until the next sync reads it again.
@@ -165,7 +166,7 @@ A system whose places were counted more than 24 hours apart has no total for tha
 
 What the records allow, and what they don't:
 
-- Gem Logic's products carry no quantity, and Amazon's counts are of stock in Amazon's own warehouses, which no other system counts, so neither is compared. An item only one system counts isn't raised.
+- Gem Logic's products carry no quantity, and Amazon's warehouse counts are of stock in Amazon's own warehouses, which no other system counts, so neither is compared. The quantity a seller-shipped Amazon listing offers is counted at `amazon:location:merchant` and is compared, like an eBay or Etsy listing's: a piece sold in the store and still offered on Amazon shows as the two disagreeing. An item only one system counts isn't raised.
 - A system that counts only some of the store's locations, such as a website that sells only what is in the shop, will disagree with one that counts every location. That shows up as many items at once and is raised once for the two systems, not item by item.
 - A system's last read is the latest count it stored. A system whose sync has stopped keeps its last counts, and when nothing changed in it for a day, its counts are no longer compared with a system read since.
 - Places are added up from their latest count, so a location that stops reporting an item keeps its last count in that system's total.

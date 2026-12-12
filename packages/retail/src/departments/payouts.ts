@@ -46,6 +46,7 @@ const NAMES: Readonly<Record<string, string>> = {
   aurora: "Aurora Payments",
   affirm: "Affirm",
   authorize_net: "Authorize.net",
+  amazon: "Amazon",
 };
 /** Processors whose charges say which batch paid them, so a captured charge with none hasn't been paid out yet. */
 const BATCHED_CHARGES = new Set(["authorize_net"]);

@@ -15,6 +15,8 @@ describe("the Amazon factory", () => {
   it("builds the connector from its settings, the marketplace, region and environment being optional", async () => {
     await buildsFromSettings("amazon", SETTINGS);
     await buildsFromSettings("amazon", { ...SETTINGS, AMAZON_SP_MARKETPLACE_ID: "A1PA6795UKMFR9", AMAZON_SP_REGION: "eu", AMAZON_SP_ENVIRONMENT: "sandbox" });
+    // The seller id, for listings, is optional too.
+    await buildsFromSettings("amazon", { ...SETTINGS, AMAZON_SP_SELLER_ID: "A2MOCKSELLER01" });
   });
 
   it("won't build with a bad client id, marketplace, region or environment", async () => {
@@ -22,5 +24,6 @@ describe("the Amazon factory", () => {
     await expect(buildsFromSettings("amazon", { ...SETTINGS, AMAZON_SP_MARKETPLACE_ID: "us" })).rejects.toThrow("AMAZON_SP_MARKETPLACE_ID must be a marketplace id");
     await expect(buildsFromSettings("amazon", { ...SETTINGS, AMAZON_SP_REGION: "us" })).rejects.toThrow("AMAZON_SP_REGION must be na, eu or fe");
     await expect(buildsFromSettings("amazon", { ...SETTINGS, AMAZON_SP_ENVIRONMENT: "staging" })).rejects.toThrow("AMAZON_SP_ENVIRONMENT must be production or sandbox");
+    await expect(buildsFromSettings("amazon", { ...SETTINGS, AMAZON_SP_SELLER_ID: "seller one" })).rejects.toThrow("AMAZON_SP_SELLER_ID must be the seller's merchant token");
   });
 });

@@ -121,6 +121,12 @@ describe("stock levels kept from the store systems", () => {
     expect(b.readings().map((r) => r.sku)).toEqual(["katana-r-1"]);
   });
 
+  it("compares a seller-shipped Amazon listing's quantity with the store's own count", async () => {
+    const b = brain();
+    await b.count("amazon", "R-1", 4, { locationId: "amazon:location:merchant" });
+    expect(b.readings()).toEqual([expect.objectContaining({ source: "amazon", sku: "R-1", onHand: 4, place: "amazon:location:merchant", kind: "count" })]);
+  });
+
   it("is never fooled into reading a count that doesn't read", async () => {
     const b = brain();
     // The inventory schema dead-letters these before the extractor; the extractor itself still turns them down.
@@ -566,6 +572,7 @@ describe("edges a mutation check found untested", () => {
       wix: "Wix",
       etsy: "Etsy",
       ebay: "eBay",
+      amazon: "Amazon",
       squarespace: "Squarespace",
       whatnot: "Whatnot",
       watchtraderhub: "WatchTraderHub",
