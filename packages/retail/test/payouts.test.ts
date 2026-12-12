@@ -189,6 +189,20 @@ describe("payout matching: matched and short", () => {
     expect(about(await s.ask(NOW), "payout")).toEqual([]);
   });
 
+  it("matches an Amazon settlement to its lines, and names Amazon when one is short", async () => {
+    // The shapes the Amazon connector writes from a settlement report.
+    const amazonPayout = (id: string, amountCents: number) => ({ ...klarnaPayout("x", amountCents, "2026-10-12"), system: "Amazon", payoutId: `amazon:settlement:${id}`, periodEnd: "2026-10-12T00:00:00.000Z", reportId: "amazon:report:r1" });
+    const amazonLine = (id: string, type: string, amountCents: number) => ({ system: "Amazon", payoutId: `amazon:settlement:${id}`, type, transactionType: "Order", amountType: "ItemPrice", amountDescription: "Principal", amountCents, currency: "USD", orderId: "amazon:order:111-1", sku: "R-1", quantity: 1, postedAt: at("2026-10-11") });
+    const s = store();
+    await s.send("payout.updated", amazonPayout("1001", 7_749), at("2026-10-12"));
+    for (const [type, cents] of [["sale", 9_998], ["sale", 500], ["fee", -1_500], ["return", -1_499], ["fee", 250]] as const) await s.send("balance.transaction_recorded", amazonLine("1001", type, cents), at("2026-10-11"));
+    expect(about(await s.ask(NOW), "payout")).toEqual([]);
+    await s.send("payout.updated", amazonPayout("1002", 5_000), at("2026-10-12"));
+    await s.send("balance.transaction_recorded", amazonLine("1002", "sale", 9_998), at("2026-10-11"));
+    const [rec] = about(await s.ask(NOW), "payout");
+    expect(rec!.summary).toContain("Amazon payout 1002 on 2026-10-12 paid $50.00, but the 1 sale, refund and fee it covers come to $99.98: $49.98 short. Ask Amazon for the payout's detail");
+  });
+
   it("raises a short payout with what it protects, linked to the payout and its lines", async () => {
     const s = store();
     const payout = await s.send("payout.updated", klarnaPayout("REF2", 80_000, "2026-10-12"), at("2026-10-12"));

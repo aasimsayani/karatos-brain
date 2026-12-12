@@ -12,5 +12,8 @@ export default {
       marketplaceId: setting(env, "AMAZON_SP_MARKETPLACE_ID"),
       region: setting(env, "AMAZON_SP_REGION"),
       environment: setting(env, "AMAZON_SP_ENVIRONMENT"),
+      sellerId: setting(env, "AMAZON_SP_SELLER_ID"),
+      // An app without the listings or reports role still syncs orders, transactions and stock; the log says what was skipped and why.
+      notice: (message) => console.warn(message),
     }),
 } satisfies ConnectorFactory;

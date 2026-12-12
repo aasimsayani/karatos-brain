@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { fixtureBuilder, synthetic } from "../fixtures.js";
 import { checkDocMock, docMockFetch, type DocMock, type DocMockFetch, type DocMockModule, type DocMockRequest, type DocMockResponse } from "../doc-mock.js";
 
@@ -26,6 +27,23 @@ import { checkDocMock, docMockFetch, type DocMock, type DocMockFetch, type DocMo
  *   with granularityType=Marketplace, granularityId, one marketplaceIds,
  *   details and nextToken, which lasts 30 seconds; answers
  *   { payload: { granularity, inventorySummaries }, pagination: { nextToken } }.
+ * - Listings Items v2021-08-01 searchListingsItems: GET
+ *   /listings/2021-08-01/items/{sellerId} with marketplaceIds, includedData
+ *   (summaries, attributes, issues, offers, fulfillmentAvailability,
+ *   procurement, relationships, productTypes), pageSize (at most 20),
+ *   sortBy, sortOrder, lastUpdatedAfter and pageToken; answers
+ *   { numberOfResults, pagination: { nextToken }, items }, paging through at
+ *   most 1,000 items of a search. Needs the Product Listing or Inventory
+ *   and Order Tracking role.
+ * - Reports v2021-06-30 getReports: GET /reports/2021-06-30/reports with
+ *   reportTypes (1 to 10), processingStatuses, marketplaceIds, pageSize (1
+ *   to 100), createdSince (reports are kept 90 days) and createdUntil, or a
+ *   nextToken alone; answers { reports, nextToken }. getReportDocument: GET
+ *   /reports/2021-06-30/documents/{reportDocumentId}; answers
+ *   { reportDocumentId, url, compressionAlgorithm } with a presigned url that
+ *   lasts five minutes. Settlement reports
+ *   (GET_V2_SETTLEMENT_REPORT_DATA_FLAT_FILE_V2) are made by Amazon on its
+ *   own schedule and listed with the Finance and Accounting role.
  */
 const LWA = "https://api.amazon.com/auth/o2";
 const API = "https://sellingpartnerapi-na.amazon.com";
@@ -34,7 +52,41 @@ const CONNECT_DOC = `${DOCS}/docs/connecting-to-the-selling-partner-api`;
 const ORDERS_DOC = `${DOCS}/reference/searchorders`;
 const TRANSACTIONS_DOC = `${DOCS}/reference/listtransactions`;
 const INVENTORY_DOC = `${DOCS}/reference/getinventorysummaries`;
+const LISTINGS_DOC = `${DOCS}/reference/searchlistingsitems`;
+const REPORTS_DOC = `${DOCS}/reference/getreports`;
+const DOCUMENT_DOC = `${DOCS}/reference/getreportdocument`;
+const SETTLEMENT_DOC = `${DOCS}/docs/report-type-values-settlement.md`;
 const SOURCE = { url: CONNECT_DOC, title: "Connect to the Selling Partner API", retrievedOn: "2026-11-03", version: "Orders v2026-01-01, Finances v2024-06-19, FBA Inventory v1" };
+const REPORTS_SOURCE = { url: SETTLEMENT_DOC, title: "Settlement Reports", retrievedOn: "2026-12-12", version: "Listings Items v2021-08-01, Reports v2021-06-30" };
+/** Where the mock serves report documents from: a made-up host on Amazon's storage domain, as presigned addresses are. */
+export const AMAZON_MOCK_DOCUMENT_HOST = "https://report-documents.mock.amazonaws.com";
+export const AMAZON_MOCK_SELLER = "A2MOCKSELLER01";
+export const AMAZON_SETTLEMENT_COLUMNS = [
+  "settlement-id",
+  "settlement-start-date",
+  "settlement-end-date",
+  "deposit-date",
+  "total-amount",
+  "currency",
+  "transaction-type",
+  "order-id",
+  "merchant-order-id",
+  "adjustment-id",
+  "shipment-id",
+  "marketplace-name",
+  "amount-type",
+  "amount-description",
+  "amount",
+  "fulfillment-id",
+  "posted-date",
+  "posted-date-time",
+  "order-item-code",
+  "merchant-order-item-id",
+  "merchant-adjustment-item-id",
+  "sku",
+  "quantity-purchased",
+  "promotion-id",
+] as const;
 const DAY_MS = 86_400_000;
 const TWO_MINUTES = 120_000;
 export const AMAZON_MOCK_MARKETPLACE = "ATVPDKIKX0DER";
@@ -42,6 +94,7 @@ export const AMAZON_MOCK_MARKETPLACE = "ATVPDKIKX0DER";
 export type AmazonMockOrder = Record<string, unknown> & { orderId: string; lastUpdatedTime: string };
 export type AmazonMockTransaction = Record<string, unknown> & { postedDate: string };
 export type AmazonMockStock = Record<string, unknown> & { sellerSku: string };
+export type AmazonMockListing = Record<string, unknown> & { sku: string };
 
 const at = (n: number, unit: number) => new Date(Date.parse("2026-01-01T00:00:00Z") + n * unit).toISOString();
 
@@ -104,7 +157,69 @@ export const amazonStock = fixtureBuilder<AmazonMockStock>((n) => ({
   stores: [],
 }));
 
-export type AmazonRole = "orders" | "finance" | "inventory";
+/** Listing n: a test SKU the seller ships itself (odd n) or Amazon ships (even n), updated n minutes into 2026. */
+export const amazonListing = fixtureBuilder<AmazonMockListing>((n) => ({
+  sku: synthetic.sku(n),
+  summaries: [
+    {
+      marketplaceId: AMAZON_MOCK_MARKETPLACE,
+      asin: `B0TEST${String(n).padStart(4, "0")}`,
+      productType: "NECKLACE",
+      conditionType: "new_new",
+      status: ["BUYABLE", "DISCOVERABLE"],
+      itemName: `Test pendant ${n}`,
+      createdDate: at(n, 60_000),
+      lastUpdatedDate: at(n, 60_000),
+      mainImage: { link: "https://example.test/pendant.png", height: 500, width: 500 },
+    },
+  ],
+  offers: [{ marketplaceId: AMAZON_MOCK_MARKETPLACE, offerType: "B2C", price: { currencyCode: "USD", amount: "49.99" } }],
+  fulfillmentAvailability: n % 2 ? [{ fulfillmentChannelCode: "DEFAULT", quantity: 2 + n }] : [{ fulfillmentChannelCode: "AMAZON_NA" }],
+  attributes: { bullet_point: [{ value: "A test pendant", marketplace_id: AMAZON_MOCK_MARKETPLACE }] },
+}));
+
+/** One row of a settlement file, by column name; the rest are empty. */
+export type AmazonSettlementRow = Partial<Record<(typeof AMAZON_SETTLEMENT_COLUMNS)[number], string>>;
+
+/** A settlement file (flat file V2): the header, then each row, tab-separated, lines ending in CRLF as Amazon's files may. */
+export function amazonSettlementFile(rows: AmazonSettlementRow[]): string {
+  const line = (cells: readonly string[]) => cells.join("\t");
+  return [line(AMAZON_SETTLEMENT_COLUMNS), ...rows.map((r) => line(AMAZON_SETTLEMENT_COLUMNS.map((c) => r[c] ?? "")))].join("\r\n") + "\r\n";
+}
+
+/**
+ * Settlement n: a summary row and, for order n, its sale, a fee and a
+ * shipping charge, then a refund of part of it. Ids stay short of the
+ * lengths a card number has.
+ */
+export function amazonSettlementRows(n: number): AmazonSettlementRow[] {
+  const id = String(1000 + n);
+  const order = `111-TEST000-${String(n).padStart(7, "0")}`;
+  const day = `2026-01-${String(1 + n).padStart(2, "0")}`;
+  const line = (r: AmazonSettlementRow): AmazonSettlementRow => ({ "settlement-id": id, "order-id": order, "marketplace-name": "Amazon.com", "posted-date": day, "posted-date-time": `${day} 10:00:00 UTC`, sku: synthetic.sku(n), ...r });
+  return [
+    { "settlement-id": id, "settlement-start-date": "2026-01-01 00:00:00 UTC", "settlement-end-date": `${day} 23:00:00 UTC`, "deposit-date": `${day} 23:30:00 UTC`, "total-amount": "77.49", currency: "USD" },
+    line({ "transaction-type": "Order", "amount-type": "ItemPrice", "amount-description": "Principal", amount: "99.98", "quantity-purchased": "2" }),
+    line({ "transaction-type": "Order", "amount-type": "ItemPrice", "amount-description": "Shipping", amount: "5.00", "quantity-purchased": "2" }),
+    line({ "transaction-type": "Order", "amount-type": "ItemFees", "amount-description": "Commission", amount: "-15.00" }),
+    line({ "transaction-type": "Refund", "amount-type": "ItemPrice", "amount-description": "Principal", amount: "-14.99", "quantity-purchased": "1" }),
+    line({ "transaction-type": "Refund", "amount-type": "ItemFees", "amount-description": "RefundCommission", amount: "2.50" }),
+  ];
+}
+
+/** A settlement report Amazon has made: its file, as plain text or gzip, and when it was made. */
+export interface AmazonMockSettlement {
+  reportId: string;
+  createdTime: string;
+  file: string;
+  gzip?: boolean;
+  /** Overrides what getReports says of it. */
+  report?: Record<string, unknown>;
+  /** Overrides what getReportDocument answers. */
+  document?: Record<string, unknown>;
+}
+
+export type AmazonRole = "orders" | "finance" | "inventory" | "listings";
 
 export interface AmazonMockData {
   clientId: string;
@@ -113,9 +228,17 @@ export interface AmazonMockData {
   orders: AmazonMockOrder[];
   transactions: AmazonMockTransaction[];
   stock: AmazonMockStock[];
+  /** The seller's listings. */
+  listings?: AmazonMockListing[];
+  /** The settlement reports Amazon has made. */
+  settlements?: AmazonMockSettlement[];
+  /** The seller's merchant token. */
+  sellerId?: string;
+  /** The most listings one search pages through; Amazon's is 1,000. */
+  listingCap?: number;
   /** The marketplace the seller sells in. */
   marketplaceId?: string;
-  /** The roles the app was authorized with. Defaults to all three. */
+  /** The roles the app was authorized with. Defaults to all four. */
   roles?: AmazonRole[];
   /** Records per page the mock caps at, to exercise paging. */
   pageCap?: number;
@@ -128,6 +251,8 @@ export interface AmazonMockData {
 export interface AmazonMock {
   lwa: DocMock;
   api: DocMock;
+  /** The presigned report document addresses. */
+  documents: DocMock;
   fetch: DocMockFetch;
   /** The path and query of every SP-API read, in order. */
   readonly reads: { path: string; query: URLSearchParams }[];
@@ -144,6 +269,8 @@ const queryKey = (q: URLSearchParams, token: string) => [...q.entries()].filter(
 
 export function amazonDocMock(data: AmazonMockData): AmazonMock {
   const reads: { path: string; query: URLSearchParams }[] = [];
+  /** The query each getReports next token stands for, since Amazon takes the token alone. */
+  const reportQueries = new Map<string, URLSearchParams>();
   const access = new Map<string, number>();
   let refreshes = 0;
   const marketplace = data.marketplaceId ?? AMAZON_MOCK_MARKETPLACE;
@@ -180,7 +307,7 @@ export function amazonDocMock(data: AmazonMockData): AmazonMock {
     const expiresAt = access.get(token);
     if (expiresAt === undefined) return fail(403, "Unauthorized", "The access token you provided is revoked, malformed or invalid.");
     if (expiresAt <= data.now()) return fail(403, "Unauthorized", "The access token you provided has expired.");
-    if (!(data.roles ?? ["orders", "finance", "inventory"]).includes(role)) return fail(403, "Unauthorized", "Access to requested resource is denied.");
+    if (!(data.roles ?? ["orders", "finance", "inventory", "listings"]).includes(role)) return fail(403, "Unauthorized", "Access to requested resource is denied.");
     if (data.throttled) {
       data.throttled--;
       return { status: 429, body: { errors: [{ code: "QuotaExceeded", message: "You exceeded your quota for the requested resource." }] }, headers: { "x-amzn-RateLimit-Limit": "0.0056" } };
@@ -307,16 +434,138 @@ export function amazonDocMock(data: AmazonMockData): AmazonMock {
           return { status: 200, body: { payload: { granularity: { granularityType: "Marketplace", granularityId: marketplace }, inventorySummaries: items }, ...(next ? { pagination: { nextToken: next } } : {}) } };
         },
       },
+      {
+        method: "GET",
+        path: "/listings/2021-08-01/items/{sellerId}",
+        documentedAt: LISTINGS_DOC,
+        respond(request, params) {
+          const no = denied(request, "listings");
+          if (no) return no;
+          const q = request.url.searchParams;
+          reads.push({ path: "/listings", query: q });
+          if (params.sellerId !== (data.sellerId ?? AMAZON_MOCK_SELLER)) return fail(403, "Unauthorized", "Access to requested resource is denied.");
+          const ids = (q.get("marketplaceIds") ?? "").split(",").filter(Boolean);
+          if (ids.length !== 1) return fail(400, "InvalidInput", "marketplaceIds is required.");
+          if (ids[0] !== marketplace) return fail(400, "InvalidInput", "The seller does not sell in that marketplace.");
+          const included = (q.get("includedData") ?? "summaries").split(",").filter(Boolean);
+          const allowed = ["summaries", "attributes", "issues", "offers", "fulfillmentAvailability", "procurement", "relationships", "productTypes"];
+          if (included.some((d) => !allowed.includes(d))) return fail(400, "InvalidInput", "Unknown includedData value.");
+          const size = Number(q.get("pageSize") ?? 10);
+          if (!Number.isInteger(size) || size < 1 || size > 20) return fail(400, "InvalidInput", "pageSize must be 1 to 20.");
+          const sortBy = q.get("sortBy") ?? "lastUpdatedDate";
+          const sortOrder = q.get("sortOrder") ?? "DESC";
+          if (!["sku", "createdDate", "lastUpdatedDate"].includes(sortBy) || !["ASC", "DESC"].includes(sortOrder)) return fail(400, "InvalidInput", "Unknown sortBy or sortOrder.");
+          const since = q.get("lastUpdatedAfter");
+          if (since !== null && !isTime(since)) return fail(400, "InvalidInput", "Dates must be ISO 8601.");
+          const offset = offsetOf(q, "pageToken", DAY_MS);
+          if (typeof offset !== "number") return offset;
+          const summary = (l: AmazonMockListing) => ((l.summaries as Record<string, unknown>[] | undefined) ?? []).find((x) => x.marketplaceId === marketplace) ?? {};
+          const key = (l: AmazonMockListing) => (sortBy === "sku" ? l.sku : String(summary(l)[sortBy] ?? ""));
+          const all = (data.listings ?? [])
+            .filter((l) => since === null || Date.parse(String(summary(l).lastUpdatedDate)) >= Date.parse(since))
+            .sort((a, b) => (sortOrder === "ASC" ? 1 : -1) * (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+          // Amazon pages through at most 1,000 items of a search, though numberOfResults counts them all.
+          const reachable = all.slice(0, data.listingCap ?? 1000);
+          const { items, next } = page(reachable, q, "pageToken", size, offset);
+          const shown = items.map((l) => Object.fromEntries(Object.entries(l).filter(([k]) => k === "sku" || included.includes(k))));
+          return { status: 200, body: { numberOfResults: all.length, ...(next ? { pagination: { nextToken: next } } : {}), items: shown } };
+        },
+      },
+      {
+        method: "GET",
+        path: "/reports/2021-06-30/reports",
+        documentedAt: REPORTS_DOC,
+        respond(request) {
+          const no = denied(request, "finance");
+          if (no) return no;
+          const q = request.url.searchParams;
+          reads.push({ path: "/reports", query: q });
+          let query = q;
+          if (q.has("nextToken")) {
+            if ([...q.keys()].length !== 1) return fail(400, "InvalidInput", "nextToken must be the only parameter.");
+            const remembered = reportQueries.get(q.get("nextToken")!);
+            if (!remembered) return fail(400, "InvalidInput", "Invalid nextToken.");
+            query = remembered;
+          }
+          const types = (query.get("reportTypes") ?? "").split(",").filter(Boolean);
+          if (!types.length || types.length > 10) return fail(400, "InvalidInput", "reportTypes or nextToken is required.");
+          const statuses = (query.get("processingStatuses") ?? "").split(",").filter(Boolean);
+          if (statuses.some((x) => !["CANCELLED", "DONE", "FATAL", "IN_PROGRESS", "IN_QUEUE"].includes(x))) return fail(400, "InvalidInput", "Unknown processingStatuses value.");
+          const size = Number(query.get("pageSize") ?? 10);
+          if (!Number.isInteger(size) || size < 1 || size > 100) return fail(400, "InvalidInput", "pageSize must be 1 to 100.");
+          const sinceRaw = query.get("createdSince");
+          const untilRaw = query.get("createdUntil");
+          if ((sinceRaw !== null && !isTime(sinceRaw)) || (untilRaw !== null && !isTime(untilRaw))) return fail(400, "InvalidInput", "Dates must be ISO 8601.");
+          const since = sinceRaw === null ? data.now() - 90 * DAY_MS : Date.parse(sinceRaw);
+          const until = untilRaw === null ? data.now() : Date.parse(untilRaw);
+          if (since < data.now() - 90 * DAY_MS) return fail(400, "InvalidInput", "createdSince can't be more than 90 days ago.");
+          const all = (data.settlements ?? [])
+            .map((r) => ({ reportType: "GET_V2_SETTLEMENT_REPORT_DATA_FLAT_FILE_V2", processingStatus: "DONE", reportId: r.reportId, reportDocumentId: `amzn1.spdoc.1.4.na.${r.reportId}`, createdTime: r.createdTime, marketplaceIds: [marketplace], ...r.report }))
+            .filter((r) => types.includes(String(r.reportType)) && (!statuses.length || statuses.includes(String(r.processingStatus))))
+            .filter((r) => Date.parse(String(r.createdTime)) >= since && Date.parse(String(r.createdTime)) <= until)
+            .sort((a, b) => Date.parse(String(b.createdTime)) - Date.parse(String(a.createdTime)));
+          const offset = q.has("nextToken") ? Number(Buffer.from(q.get("nextToken")!, "base64url").toString().split(":")[1]) : 0;
+          const take = Math.min(size, data.pageCap ?? size);
+          const items = all.slice(offset, offset + take);
+          let nextToken: string | undefined;
+          if (offset + take < all.length) {
+            nextToken = pageToken(queryKey(query, "nextToken"), offset + take, data.now());
+            reportQueries.set(nextToken, query);
+          }
+          return { status: 200, body: { reports: items, ...(nextToken ? { nextToken } : {}) } };
+        },
+      },
+      {
+        method: "GET",
+        path: "/reports/2021-06-30/documents/{reportDocumentId}",
+        documentedAt: DOCUMENT_DOC,
+        respond(request, params) {
+          const no = denied(request, "finance");
+          if (no) return no;
+          reads.push({ path: "/documents", query: request.url.searchParams });
+          const found = (data.settlements ?? []).find((r) => `amzn1.spdoc.1.4.na.${r.reportId}` === params.reportDocumentId);
+          if (!found) return fail(404, "NotFound", "The report document was not found.");
+          const url = `${AMAZON_MOCK_DOCUMENT_HOST}/${found.reportId}?expires=${data.now() + 5 * 60_000}&signature=mock`;
+          return { status: 200, body: { reportDocumentId: params.reportDocumentId, url, ...(found.gzip ? { compressionAlgorithm: "GZIP" } : {}), ...found.document } };
+        },
+      },
+    ],
+  });
+
+  const documents = checkDocMock({
+    integration: "amazon",
+    baseUrl: AMAZON_MOCK_DOCUMENT_HOST,
+    source: REPORTS_SOURCE,
+    assumptions: [
+      "A presigned document address carries its own signature, so a request to it sends no access token; the mock turns one down so a token never leaks there",
+      "The document is served as plain bytes (no Content-Encoding), gzip when getReportDocument says GZIP",
+    ],
+    routes: [
+      {
+        method: "GET",
+        path: "/{reportId}",
+        documentedAt: DOCUMENT_DOC,
+        respond(request, params) {
+          if (request.headers.get("x-amz-access-token") !== null || request.headers.get("authorization") !== null) return { status: 400, text: "InvalidArgument: unexpected credentials" };
+          const found = (data.settlements ?? []).find((r) => r.reportId === params.reportId);
+          const expires = Number(request.url.searchParams.get("expires"));
+          if (!found || request.url.searchParams.get("signature") !== "mock") return { status: 404, text: "NoSuchKey" };
+          if (!(expires >= data.now())) return { status: 403, text: "AccessDenied: Request has expired" };
+          const bytes = new TextEncoder().encode(found.file);
+          return found.gzip ? { status: 200, bytes: gzipSync(bytes), headers: { "content-type": "application/octet-stream" } } : { status: 200, text: found.file, headers: { "content-type": "text/plain; charset=utf-8" } };
+        },
+      },
     ],
   });
 
   const lwaFetch = docMockFetch(lwa);
   const apiFetch = docMockFetch(api);
+  const documentFetch = docMockFetch(documents);
   const calls: { method: string; url: string }[] = [];
   const fetch = Object.assign(
     async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      const target = url.origin === new URL(LWA).origin ? lwaFetch : apiFetch;
+      const target = url.origin === new URL(LWA).origin ? lwaFetch : url.origin === AMAZON_MOCK_DOCUMENT_HOST ? documentFetch : apiFetch;
       const response = await target(input, init);
       calls.push(...target.calls.slice(-1));
       return response;
@@ -327,6 +576,7 @@ export function amazonDocMock(data: AmazonMockData): AmazonMock {
   return {
     lwa,
     api,
+    documents,
     fetch,
     reads,
     get refreshes() {
@@ -340,10 +590,11 @@ export function amazonDocMock(data: AmazonMockData): AmazonMock {
 
 export default {
   integration: "amazon",
-  covers: "Amazon's Selling Partner API orders search (v2026-01-01), finance transactions (v2024-06-19) and FBA inventory summaries, with the Login with Amazon token refresh, enforcing the access token header, the app's roles, date ranges, page sizes and page tokens tied to their query",
-  watchPages: [CONNECT_DOC, ORDERS_DOC, TRANSACTIONS_DOC, INVENTORY_DOC],
+  covers:
+    "Amazon's Selling Partner API orders search (v2026-01-01), finance transactions (v2024-06-19), FBA inventory summaries, listings search (v2021-08-01) and settlement reports (Reports v2021-06-30, with their gzip or plain documents), with the Login with Amazon token refresh, enforcing the access token header, the app's roles, date ranges, page sizes and page tokens tied to their query",
+  watchPages: [CONNECT_DOC, ORDERS_DOC, TRANSACTIONS_DOC, INVENTORY_DOC, LISTINGS_DOC, REPORTS_DOC, DOCUMENT_DOC, SETTLEMENT_DOC],
   docMocks: () => {
     const mock = amazonDocMock({ clientId: "", clientSecret: "", refreshToken: "", orders: [], transactions: [], stock: [], now: () => 0 });
-    return [mock.lwa, mock.api];
+    return [mock.lwa, mock.api, mock.documents];
   },
 } satisfies DocMockModule;
