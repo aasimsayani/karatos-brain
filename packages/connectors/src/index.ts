@@ -50,6 +50,7 @@ export * from "./katana/index.js";
 export * from "./klarna/index.js";
 export * from "./klaviyo/index.js";
 export * from "./lightspeed/index.js";
+export * from "./lightspeed_r/index.js";
 export * from "./mailchimp/index.js";
 export * from "./meta/index.js";
 export * from "./meta_ads/index.js";

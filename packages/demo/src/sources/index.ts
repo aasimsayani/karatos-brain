@@ -38,6 +38,7 @@ export const DEMO_NOT_YET: Readonly<Record<string, string>> = {
   shopify: sameJobAs("the POS exports"),
   square: sameJobAs("the POS exports"),
   lightspeed: sameJobAs("the POS exports"),
+  lightspeed_r: sameJobAs("the POS exports"),
   clover: sameJobAs("the POS exports"),
   woocommerce: NEXT,
   squarespace: NEXT,
