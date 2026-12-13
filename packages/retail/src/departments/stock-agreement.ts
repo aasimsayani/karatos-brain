@@ -44,6 +44,7 @@ const NAMES: Readonly<Record<string, string>> = {
   square: "Square",
   clover: "Clover",
   lightspeed: "Lightspeed",
+  lightspeed_r: "Lightspeed R-Series",
   bigcommerce: "BigCommerce",
   woocommerce: "WooCommerce",
   wix: "Wix",
@@ -63,7 +64,7 @@ const SNAPSHOT_SOURCES = new Set(["inventory_pos"]);
 /** Places whose stock is apart from the store's own, so no other system counts it: Amazon's warehouses. A seller-shipped Amazon listing's quantity (amazon:location:merchant) is the store's own stock, so it is compared. */
 const SEPARATE_STOCK = new Set(["amazon:location:fba"]);
 /** The SKU a connector makes up for a record that has none; no other system can know it. */
-const MADE_UP_SKU = /^(shopify|bigcommerce|clover|ebay|etsy|katana|lightspeed|square|whatnot|wix|woocommerce)-(variant|variation|item|line|listing|product)-/i;
+const MADE_UP_SKU = /^(shopify|bigcommerce|clover|ebay|etsy|katana|lightspeed|lightspeed_r|square|whatnot|wix|woocommerce)-(variant|variation|item|line|listing|product)-/i;
 
 const Text = z.string().nullable().optional();
 

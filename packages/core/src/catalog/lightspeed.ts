@@ -5,7 +5,7 @@ export default {
   status: "built",
   testWith: "sandbox",
   webhooks: false,
-  note: "Lightspeed Retail X-Series (formerly Vend), not R-Series. Read scopes only; the connector checks the scopes Lightspeed reports on every token and stops on any other. Sales, products, stock and customers use the same events as Square and Shopify",
+  note: "Lightspeed Retail X-Series (formerly Vend), not R-Series, which has its own connector (lightspeed_r). Read scopes only; the connector checks the scopes Lightspeed reports on every token and stops on any other. Sales, products, stock and customers use the same events as Square and Shopify",
   capabilities: [
     "Imports five years of sales and returns from every outlet, with every product, stock level and customer, then keeps them current",
     "Sales sees every Lightspeed sale and return with its SKUs and how it was paid, the same way as Square and Shopify sales",

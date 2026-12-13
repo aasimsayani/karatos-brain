@@ -114,7 +114,7 @@ describe("stock levels kept from the store systems", () => {
   it("leaves out Amazon's warehouses, made-up SKUs and SKUs that are only dashes", async () => {
     const b = brain();
     await b.count("amazon", "R-1", 4, { locationId: "amazon:location:fba" });
-    for (const sku of ["katana-variant-7", "Clover-Item-x", "etsy-listing-1", "woocommerce-product-5", "wix-line-2", "bigcommerce-variation-9", "lightspeed-product-3", "square-variation-1", "whatnot-variant-1", "ebay-item-1", "- _ -"]) {
+    for (const sku of ["katana-variant-7", "Clover-Item-x", "etsy-listing-1", "woocommerce-product-5", "wix-line-2", "bigcommerce-variation-9", "lightspeed-product-3", "lightspeed_r-item-4", "Lightspeed_R-line-12-3", "square-variation-1", "whatnot-variant-1", "ebay-item-1", "- _ -"]) {
       await b.count("x", sku, 1);
     }
     await b.count("x", "katana-r-1", 1);
@@ -567,6 +567,7 @@ describe("edges a mutation check found untested", () => {
   it("names every store system it knows", async () => {
     const names: Record<string, string> = {
       lightspeed: "Lightspeed",
+      lightspeed_r: "Lightspeed R-Series",
       bigcommerce: "BigCommerce",
       woocommerce: "WooCommerce",
       wix: "Wix",

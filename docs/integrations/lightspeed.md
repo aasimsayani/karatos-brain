@@ -1,6 +1,6 @@
 ### Lightspeed Retail
 
-Reads a store's products, stock at each outlet, customers, and sales and returns from Lightspeed Retail X-Series (formerly Vend), for the sales, inventory and clienteling departments. R-Series, Lightspeed's other retail product, has a separate API and isn't covered.
+Reads a store's products, stock at each outlet, customers, and sales and returns from Lightspeed Retail X-Series (formerly Vend), for the sales, inventory and clienteling departments. R-Series, Lightspeed's other retail product, has a separate API and its own connector, [Lightspeed Retail R-Series](#lightspeed-retail-r-series) (`lightspeed_r`).
 
 | Setting | What it is |
 | --- | --- |

@@ -186,6 +186,7 @@ The table is generated from the [integration catalog](docs/integrations.md), so 
 | Slack | Imports five years of messages and threads from the channels the KaratOS app is invited to, and nothing else | Sales, Repairs, Custom orders |
 | Instagram DMs, Facebook Messenger and WhatsApp Business | Imports the latest 20 messages of every Messenger and Instagram conversation from the last five years, then keeps them current | Clienteling, Marketing, Sales |
 | Lightspeed Retail | Imports five years of sales and returns from every outlet, with every product, stock level and customer, then keeps them current | Sales, Inventory, Clienteling, Repairs |
+| Lightspeed Retail R-Series | Imports five years of sales and refunds from every shop, with every item, stock level and customer, then keeps them current | Sales, Inventory, Clienteling, Repairs |
 | Square | Imports five years of orders, payments and refunds from every location, then keeps them current | Sales, Inventory, Clienteling, Repairs |
 | Clover | Imports five years of Clover orders, payments and refunds, then keeps them current as they change | Sales, Inventory, Clienteling, Repairs |
 | WooCommerce | Imports five years of orders and refunds and the whole catalog, then keeps them current | Sales, Inventory, Clienteling, Marketing |
@@ -297,7 +298,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 
 **Roadmap:** 29 of 82 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
 
-**Integrations:** 104 of the 254 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
+**Integrations:** 105 of the 255 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
 
 | Milestone | What it gives a jeweler | Progress | Target |
 | --- | --- | --- | --- |
