@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { BrainPipeline, InMemoryStore, InMemoryWriteAuditLog, READ_ONLY, WriteGate, WritesDisabledError, runSync, type SourceBatch } from "@karatos/core";
 import { RETAIL_DEPARTMENTS, combineDepartments } from "@karatos/retail";
@@ -452,6 +453,8 @@ describe("Lightspeed R-Series records", () => {
     expect(bare).toMatchObject({ occurredAt: undefined, idempotencyKey: "lightspeed_r:item:4:unknown:ACTIVE", payload: { productType: null, variants: [{ sku: "lightspeed_r-item-4", priceCents: null }] } });
     const msrpOnly = lightspeedRItemEvent({ itemID: "5", Prices: { ItemPrice: [{ amount: "9", useType: "MSRP", useTypeID: "2" }] } }, ctx())!;
     expect((msrpOnly.payload.variants as { priceCents: unknown }[])[0]!.priceCents).toBeNull();
+    const named = lightspeedRItemEvent({ itemID: "6", Prices: { ItemPrice: [{ amount: "9", useType: "MSRP", useTypeID: "1" }, { amount: "10", useType: "Default", useTypeID: "4" }] } }, ctx())!;
+    expect((named.payload.variants as { priceCents: unknown }[])[0]!.priceCents).toBe(1000);
     expect(lightspeedRItemEvent({ itemID: "x" }, ctx())).toBeNull();
     expect(lightspeedRItemEvent(null as unknown as LightspeedRRecord, ctx())).toBeNull();
   });
@@ -505,6 +508,8 @@ describe("Lightspeed R-Series records", () => {
     expect(lightspeedRCustomerRef(KEY, undefined)).toBeUndefined();
     expect(() => lightspeedRCustomerRef("short", "1")).toThrow("CUSTOMER_REF_KEY");
     expect(ref.slice(LIGHTSPEED_R_CUSTOMER_PREFIX.length)).not.toBe(lightspeedCustomerRef(KEY, "00000000-0000-4000-8000-000000000001")!.slice(-32));
+    // Its own label, so the same number can never give an X-Series reference.
+    expect(ref).toBe(`lightspeed_r:customer:${createHmac("sha256", KEY).update("lightspeed_r_customer:1", "utf8").digest("hex").slice(0, 32)}`);
   });
 
   it("turns a completed sale into its state, the sale and how it was paid", () => {
@@ -777,6 +782,25 @@ describe("the Lightspeed R-Series connector", () => {
     await expect(historical(connector(store(), { client: odd }))).rejects.toThrow("other");
   });
 
+  it("keeps the latest change of a page even when its records come out of order", async () => {
+    const shuffled: LightspeedRClient = {
+      granted: async () => new Set(LIGHTSPEED_R_READ_SCOPES),
+      list: async (resource) => ({ records: resource === "Item" ? [ITEMS[2]!, ITEMS[0]!] : [], next: null }),
+    };
+    const out = await historical(connector(store(), { client: shuffled }));
+    expect(cursorOf(out.at(-1)!).since.items).toBe("2026-01-01T00:03:00.000Z");
+  });
+
+  it("has the mock decline a list the token's scopes don't cover", async () => {
+    const mock = store({ scope: "employee:inventory_read" });
+    const form = new URLSearchParams({ grant_type: "refresh_token", refresh_token: SEED, client_id: ID, client_secret: SECRET });
+    const tokenBody = (await (await mock.fetch(LIGHTSPEED_R_TOKEN_URL, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form.toString() })).json()) as { access_token: string };
+    const get = (resource: string) => mock.fetch(`${BASE}/${resource}.json`, { headers: { authorization: `Bearer ${tokenBody.access_token}` } });
+    expect((await get("Customer")).status).toBe(403);
+    expect((await get("Sale")).status).toBe(403);
+    expect((await get("Item")).status).toBe(200);
+  });
+
   it("refreshes the token once a run and hands each new refresh token to the store", async () => {
     const mock = store();
     const tokens = memoryTokenStore(SEED);
@@ -854,6 +878,7 @@ describe("the Lightspeed R-Series connector", () => {
       "5",
       JSON.stringify({ ...good, pass: "other" }),
       JSON.stringify({ ...good, step: 5 }),
+      JSON.stringify({ ...good, step: 5, next: null }),
       JSON.stringify({ ...good, step: -1 }),
       JSON.stringify({ ...good, step: 1.5 }),
       JSON.stringify({ ...good, step: "1" }),
