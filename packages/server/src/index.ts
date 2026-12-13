@@ -20,3 +20,4 @@ export { VerifyBody, SIGNAL_KIND } from "./inputs.js";
 export * from "./dashboards.js";
 export * from "./readiness.js";
 export * from "./backups.js";
+export * from "./slack-commands.js";

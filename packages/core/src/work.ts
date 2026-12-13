@@ -112,6 +112,10 @@ export const WORK_ACTIONS = [
   "task.succeeded",
   "task.failed",
   "task.cancelled",
+  "approval.requested",
+  "approval.approved",
+  "approval.denied",
+  "approval.expired",
 ] as const;
 export type WorkAction = (typeof WORK_ACTIONS)[number];
 

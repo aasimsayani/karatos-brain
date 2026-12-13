@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isSlackTeamId, parseSlackChannels, parseSlackMembers } from "./slack-commands.js";
 import { DEFAULT_CLAUDE_TOKEN_CAP, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileContentSetting, parseFileSearchExclusions } from "@karatos/core";
 import {
   BENCH_METAL_LOSS_SHARE,
@@ -236,6 +237,22 @@ export const InstanceConfigSchema = z
   FILE_CONTENT_FETCH: z.string().default("off").transform(readWith(parseFileContentSetting)),
   /** Optional https address the daily brief is posted to. Off when unset. A secret: such addresses carry tokens. */
   BRIEF_WEBHOOK_URL: z.url({ protocol: /^https$/ }).optional(),
+  /**
+   * Slack commands and approvals (POST /v1/slack/commands): the signing secret of the business's KaratOS command app,
+   * a separate app from the read-only Slack connector, holding only the commands scope. Off when unset. See docs/slack-commands.md.
+   */
+  SLACK_COMMAND_SIGNING_SECRET: z.string().regex(/^[a-f0-9]{32}$/, "Slack signing secrets are 32 lowercase hex characters").optional(),
+  /** The only Slack workspace whose commands are taken. Needed with SLACK_COMMAND_SIGNING_SECRET. */
+  SLACK_COMMAND_TEAM_ID: z.string().refine(isSlackTeamId, "a Slack team id, such as T012AB3CD").optional(),
+  /** Who may use the commands and with which role: "U012AB:owner:aasim,U034CD:admin:peenaz". Anyone else is refused. */
+  SLACK_COMMAND_MEMBERS: z.string().default("").transform(readWith(parseSlackMembers)),
+  /** Channel ids besides direct messages where commands are taken. Empty: direct messages only. */
+  SLACK_COMMAND_CHANNELS: z.string().default("").transform(readWith(parseSlackChannels)),
+  })
+  // Commands need to know whose workspace and which people, or nobody could use them safely.
+  .refine((c) => c.SLACK_COMMAND_SIGNING_SECRET === undefined || (c.SLACK_COMMAND_TEAM_ID !== undefined && Object.keys(c.SLACK_COMMAND_MEMBERS).length > 0), {
+    path: ["SLACK_COMMAND_SIGNING_SECRET"],
+    message: "needs SLACK_COMMAND_TEAM_ID and at least one SLACK_COMMAND_MEMBERS entry",
   })
   // The same value would hand the support holder every route.
   .refine((c) => c.SUPPORT_API_KEY === undefined || c.SUPPORT_API_KEY !== c.INSTANCE_API_KEY, {

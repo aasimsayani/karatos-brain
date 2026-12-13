@@ -162,7 +162,7 @@ function checkKinds(kinds: readonly string[]): void {
 const listLimit = (url: URL, fallback: number, max: number) => Math.min(Math.max(Number(url.searchParams.get("limit") ?? fallback) || fallback, 1), max);
 
 /** A WorkError as the HTTP answer it stands for. */
-async function answering<T>(work: () => Promise<T>): Promise<T> {
+export async function answering<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
@@ -182,20 +182,7 @@ function runError(error: unknown): string {
 
 export function workRoutes(options: BrainAppOptions, ops: BrainOperations, maxBody: number): [string, RegExp, Handler, RouteAccess?][] {
   const limit = Math.min(maxBody, WORK_MAX_BODY_BYTES);
-  let service: WorkService | null = null;
-  const work = (): WorkService => {
-    if (!options.work) throw new HttpError(503, "sessions and tasks aren't set up on this instance");
-    service ??= createWorkService({
-      store: options.work.store,
-      memory: options.memory,
-      organizationId: options.organizationId,
-      kinds: TASK_KIND_NAMES,
-      ...(options.work.now ? { now: options.work.now } : {}),
-      ...(options.work.newId ? { newId: options.work.newId } : {}),
-      ...(options.work.maxAttempts !== undefined ? { maxAttempts: options.work.maxAttempts } : {}),
-    });
-    return service;
-  };
+  const work = (): WorkService => workServiceFor(options);
   const body = async <T extends z.ZodTypeAny>(req: Parameters<Handler>[0], schema: T, what: string, bytes = limit) => {
     work();
     return parse(schema, await readJson(req, bytes), what);
@@ -350,24 +337,7 @@ export function workRoutes(options: BrainAppOptions, ops: BrainOperations, maxBo
       /^\/v1\/tasks\/([^/]+)\/run$/,
       async (req, [id]) => {
         const input = await body(req, RunBody, "run");
-        const w = work();
-        const taskId = idFrom(id!);
-        const started = await answering(() => w.start(taskId, input.leaseId));
-        // The allowed list was checked when the task was made; a kind no longer allowed fails rather than runs.
-        let outcome: { result: Record<string, unknown> } | { error: string };
-        if (!isKind(started.kind)) outcome = { error: `${started.kind} isn't a task kind this instance allows` };
-        else {
-          try {
-            outcome = { result: await runKind(ops, started.kind, parse(TASK_KINDS[started.kind].input, started.input, "task input") as Record<string, unknown>) };
-          } catch (error) {
-            outcome = { error: runError(error) };
-          }
-        }
-        if ("result" in outcome && started.kind === "reason") {
-          const ids = (outcome.result.recommendations as { id: string }[]).map((r) => r.id);
-          outcome.result.linked = await linkRecommendations(w, started.sessionId, ids);
-        }
-        return [200, { task: taskView(await answering(() => w.finishRun(taskId, input.leaseId, outcome))) }];
+        return [200, { task: taskView(await runHeldTask(work(), ops, idFrom(id!), input.leaseId)) }];
       },
     ],
     [
@@ -399,6 +369,50 @@ export function workRoutes(options: BrainAppOptions, ops: BrainOperations, maxBo
       },
     ],
   ];
+}
+
+const services = new WeakMap<BrainAppOptions, WorkService>();
+
+/** The instance's one work service, shared by the task routes and the Slack commands. 503 when the instance has no work store. */
+export function workServiceFor(options: BrainAppOptions): WorkService {
+  if (!options.work) throw new HttpError(503, "sessions and tasks aren't set up on this instance");
+  let service = services.get(options);
+  if (!service) {
+    service = createWorkService({
+      store: options.work.store,
+      memory: options.memory,
+      organizationId: options.organizationId,
+      kinds: TASK_KIND_NAMES,
+      ...(options.work.now ? { now: options.work.now } : {}),
+      ...(options.work.newId ? { newId: options.work.newId } : {}),
+      ...(options.work.maxAttempts !== undefined ? { maxAttempts: options.work.maxAttempts } : {}),
+    });
+    services.set(options, service);
+  }
+  return service;
+}
+
+/**
+ * Runs a task the caller holds the lease on: starts it, runs its operation
+ * with the same checks as its route, and records the result or the error.
+ */
+export async function runHeldTask(w: WorkService, ops: BrainOperations, taskId: string, leaseId: string): Promise<AgentTask> {
+  const started = await answering(() => w.start(taskId, leaseId));
+  // The allowed list was checked when the task was made; a kind no longer allowed fails rather than runs.
+  let outcome: { result: Record<string, unknown> } | { error: string };
+  if (!isKind(started.kind)) outcome = { error: `${started.kind} isn't a task kind this instance allows` };
+  else {
+    try {
+      outcome = { result: await runKind(ops, started.kind, parse(TASK_KINDS[started.kind].input, started.input, "task input") as Record<string, unknown>) };
+    } catch (error) {
+      outcome = { error: runError(error) };
+    }
+  }
+  if ("result" in outcome && started.kind === "reason") {
+    const ids = (outcome.result.recommendations as { id: string }[]).map((r) => r.id);
+    outcome.result.linked = await linkRecommendations(w, started.sessionId, ids);
+  }
+  return answering(() => w.finishRun(taskId, leaseId, outcome));
 }
 
 /** Links what a reason task raised to its session. How many were new; 0 when the session was closed meanwhile or they would take it past its link limit. */

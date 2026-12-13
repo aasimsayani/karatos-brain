@@ -64,6 +64,9 @@ When a lease runs out, the task goes back to the queue for the next agent, and t
 
 ## Audit trail
 
+Tasks can also come from Slack: see [Slack commands and approvals](slack-commands.md). Those tasks are claimed and run by the instance as the agent `slack-command`, and approvals requested or decided there are recorded on their session as `approval.requested`, `approval.approved`, `approval.denied` and `approval.expired`.
+
+
 Every change is kept in `work_audit`, append-only: who (the actor, the agent, or `brain` for what the instance did itself), when, and what (`session.created`, `session.noted`, `session.linked`, `session.closed`, `session.reopened`, `task.created`, `task.claimed`, `task.progress`, `task.started`, `task.lease_expired`, `task.succeeded`, `task.failed`, `task.cancelled`). The change and its entry are written in one statement, so neither is ever kept without the other. Like every table, `reasoning_sessions`, `agent_tasks` and `work_audit` have row-level security keyed on the organization.
 
 ## Example

@@ -473,3 +473,26 @@ describe("the remaining retail day limits", () => {
     expect(loadInstanceConfig({ ...base, CASH_DEPOSIT_LAG_DAYS: "14" }).CASH_DEPOSIT_WINDOW_DAYS).toBe(30);
   });
 });
+
+describe("loadInstanceConfig: Slack commands", () => {
+  const base = { INSTANCE_NAME: "Example Jewelers", ORGANIZATION_ID: "example-jewelers", INSTANCE_API_KEY: "b".repeat(64), SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres" };
+  const secret = "a".repeat(32);
+
+  it("is off by default and on with a secret, a workspace and members", () => {
+    const off = loadInstanceConfig(base);
+    expect(off.SLACK_COMMAND_SIGNING_SECRET).toBeUndefined();
+    expect(off.SLACK_COMMAND_MEMBERS).toEqual({});
+    expect(off.SLACK_COMMAND_CHANNELS).toEqual([]);
+    const on = loadInstanceConfig({ ...base, SLACK_COMMAND_SIGNING_SECRET: secret, SLACK_COMMAND_TEAM_ID: "T012AB3CD", SLACK_COMMAND_MEMBERS: "U01AB:owner:owner-a", SLACK_COMMAND_CHANNELS: "C01AB" });
+    expect(on.SLACK_COMMAND_MEMBERS).toEqual({ U01AB: { name: "owner-a", role: "owner" } });
+    expect(on.SLACK_COMMAND_CHANNELS).toEqual(["C01AB"]);
+  });
+
+  it("refuses a secret without a workspace or members, and malformed settings", () => {
+    expect(() => loadInstanceConfig({ ...base, SLACK_COMMAND_SIGNING_SECRET: secret })).toThrow(/SLACK_COMMAND_TEAM_ID/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_COMMAND_SIGNING_SECRET: secret, SLACK_COMMAND_TEAM_ID: "T012AB3CD" })).toThrow(/SLACK_COMMAND_MEMBERS/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_COMMAND_SIGNING_SECRET: "not-hex" })).toThrow(/32 lowercase hex/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_COMMAND_TEAM_ID: "workspace" })).toThrow(/team id/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_COMMAND_MEMBERS: "U01AB:god:x" })).toThrow(/role/);
+  });
+});

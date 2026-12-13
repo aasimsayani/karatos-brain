@@ -36,6 +36,8 @@ An instance holds a slim copy of a client's data. Raw vendor records (event payl
 - Request bodies are capped (1 MB by default) and must be JSON.
 - Responses carry `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, a `default-src 'none'` content policy that also forbids framing, and HSTS, so business data isn't cached by a proxy or browser, sniffed as another type, or framed.
 
+- `POST /v1/slack/commands` is the one route authenticated otherwise: by Slack's request signature (constant-time HMAC over the raw body, a five-minute window, each signature taken once), then the configured workspace, member list and channels. Answers are ephemeral, follow-ups go only to `hooks.slack.com`, and approvals are decided only there, by a verified member, never over the instance key. Off unless `SLACK_COMMAND_SIGNING_SECRET` is set. See [Slack commands and approvals](slack-commands.md).
+
 ### Support access without seeing data
 
 A client may want help running their instance without showing the person helping everything their business has going on. `SUPPORT_API_KEY` is for that: a second key, different from `INSTANCE_API_KEY`, that the client can give whoever supports the instance.
