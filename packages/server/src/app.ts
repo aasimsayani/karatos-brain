@@ -14,6 +14,7 @@ import { readDailyBrief, yesterdayIn } from "./brief.js";
 import { reasonNow, type ReasonPass } from "./reasoning.js";
 import { VerifyBusyError, type Verifier } from "./verify.js";
 import { workRoutes, type BrainWorkOptions } from "./tasks.js";
+import { slackCommandHandler, type BrainSlackOptions } from "./slack-commands.js";
 import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, THRESHOLD_MIN_DAYS, type ThresholdSettings } from "./thresholds.js";
 import { readReadiness, supportReadiness, type ReadinessOptions, type SupportReadiness } from "./readiness.js";
@@ -82,6 +83,13 @@ export interface BrainAppOptions {
    * answers 503.
    */
   readiness?: ReadinessOptions;
+  /**
+   * Slack commands and approvals at POST /v1/slack/commands, authenticated by
+   * Slack's signature instead of the instance key, for configured members
+   * only. Without it that route answers 404, as if it weren't there. See
+   * docs/slack-commands.md.
+   */
+  slack?: BrainSlackOptions;
 }
 
 export interface BrainBriefOptions {
@@ -107,6 +115,9 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { ...API_SECURITY_HEADERS, "content-type": "application/json", "content-length": Buffer.byteLength(json) });
   res.end(json);
 }
+
+/** Where Slack sends slash commands. Authenticated by Slack's signature, not the instance key. */
+export const SLACK_COMMANDS_PATH = "/v1/slack/commands";
 
 /** Longest bearer token compared; anything longer is refused outright. Instance keys are 64 characters. */
 const MAX_KEY_BYTES = 512;
@@ -197,6 +208,7 @@ export function createBrainApp(options: BrainAppOptions): RequestListener {
   const supportKey = options.supportApiKey || undefined;
   if (supportKey !== undefined && supportKey === options.apiKey) throw new Error("the support key must differ from the instance API key");
   const routes = brainRoutes(options);
+  const slack = options.slack ? slackCommandHandler(options, brainOperations(options), options.slack) : null;
 
   return (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -204,6 +216,15 @@ export function createBrainApp(options: BrainAppOptions): RequestListener {
 
     if (path === "/healthz") {
       send(res, req.method === "GET" ? 200 : 405, req.method === "GET" ? { status: "ok" } : { error: "method not allowed" });
+      return;
+    }
+
+    if (path === SLACK_COMMANDS_PATH && slack) {
+      if (req.method !== "POST") {
+        send(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respond(res, slack(req));
       return;
     }
 
@@ -225,24 +246,28 @@ export function createBrainApp(options: BrainAppOptions): RequestListener {
       return;
     }
 
-    found.route
-      .handler(req, found.match!.slice(1), url)
-      .then(([status, body]) => send(res, status, body))
-      .catch((error: unknown) => {
-        if (error instanceof HttpError) {
-          send(res, error.status, { error: error.message, ...(error.details ? { details: error.details } : {}) });
-        } else if (error instanceof DeadLetteredError) {
-          send(res, 400, {
-            error: "invalid event",
-            deadLetterId: error.deadLetterId,
-            details: error.cause.issues.map((i) => ({ path: i.path.join("."), message: i.message })),
-          });
-        } else {
-          console.error("unhandled error", error);
-          send(res, 500, { error: "internal error" });
-        }
-      });
+    respond(res, found.route.handler(req, found.match!.slice(1), url));
   };
+}
+
+/** Sends a handler's answer, or the error it threw as the answer it stands for. */
+function respond(res: ServerResponse, answer: Promise<[number, unknown]>): void {
+  answer
+    .then(([status, body]) => send(res, status, body))
+    .catch((error: unknown) => {
+      if (error instanceof HttpError) {
+        send(res, error.status, { error: error.message, ...(error.details ? { details: error.details } : {}) });
+      } else if (error instanceof DeadLetteredError) {
+        send(res, 400, {
+          error: "invalid event",
+          deadLetterId: error.deadLetterId,
+          details: error.cause.issues.map((i) => ({ path: i.path.join("."), message: i.message })),
+        });
+      } else {
+        console.error("unhandled error", error);
+        send(res, 500, { error: "internal error" });
+      }
+    });
 }
 
 /**

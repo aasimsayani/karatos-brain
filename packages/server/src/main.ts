@@ -151,6 +151,9 @@ const briefSync = () => ({ scheduled: connectors.map((c) => c.id), statuses: syn
 // Sync verification keeps each run's outcome (days and each system's status, never a record) for the readiness report.
 const verifyRuns = new PostgresVerifyRunStore(pool);
 
+// Sessions, tasks and approvals share one store, so an approval's request and decision are in its session's audit trail.
+const workStore = new PostgresWorkStore(pool);
+
 const server = createServer(
   createBrainApp({
     pipeline,
@@ -166,7 +169,19 @@ const server = createServer(
     // POST /v1/reason runs in line with scheduled runs, never beside one, and is recorded like them.
     reason: (pass) => reasoning.manual(pass),
     // Reasoning sessions and agent tasks, kept in Postgres so work resumes after a restart. Read-only task kinds only.
-    work: { store: new PostgresWorkStore(pool) },
+    work: { store: workStore },
+    // POST /v1/slack/commands: Slack commands and approvals for configured members, off unless the command app is set up.
+    ...(config.SLACK_COMMAND_SIGNING_SECRET && config.SLACK_COMMAND_TEAM_ID
+      ? {
+          slack: {
+            signingSecret: config.SLACK_COMMAND_SIGNING_SECRET,
+            teamId: config.SLACK_COMMAND_TEAM_ID,
+            members: config.SLACK_COMMAND_MEMBERS,
+            channels: config.SLACK_COMMAND_CHANNELS,
+            approvals: workStore,
+          },
+        }
+      : {}),
     // GET /v1/docs/search, and "how do I" questions to /v1/ask. Searches what is indexed, even while a sync runs.
     docs: docSearch,
     // GET /v1/docs/search?corpus=files, and "find the … file" questions to /v1/ask. Instance key only.

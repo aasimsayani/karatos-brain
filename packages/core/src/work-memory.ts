@@ -15,11 +15,13 @@ import {
   type WorkAuditEntry,
   type WorkStore,
 } from "./work.js";
+import type { ApprovalDecision, ApprovalRequest, ApprovalStatus, ApprovalStore } from "./approvals.js";
 
 const byTime = (a: string, b: string) => Date.parse(a) - Date.parse(b);
 
 /** In-process WorkStore for tests and local experiments. Records are copied in and out, as a database would. */
-export class InMemoryWorkStore implements WorkStore {
+export class InMemoryWorkStore implements WorkStore, ApprovalStore {
+  readonly approvals = new Map<string, ApprovalRequest>();
   readonly sessions = new Map<string, ReasoningSession>();
   readonly tasks = new Map<string, AgentTask>();
   readonly audit: WorkAuditEntry[] = [];
@@ -163,5 +165,34 @@ export class InMemoryWorkStore implements WorkStore {
   async listWorkAudit(organizationId: string, filter: { sessionId: string; taskId?: string }, limit: number): Promise<WorkAuditEntry[]> {
     const entries = this.audit.filter((e) => e.organizationId === organizationId && e.sessionId === filter.sessionId && (filter.taskId === undefined || e.taskId === filter.taskId));
     return (limit > 0 ? entries.slice(-limit) : []).map((e) => structuredClone(e));
+  }
+  async insertApproval(approval: ApprovalRequest, audit: WorkAuditDraft): Promise<ApprovalRequest | null> {
+    const session = this.sessions.get(`${approval.organizationId}:${approval.sessionId}`);
+    if (!session || session.status !== "open") return null;
+    this.approvals.set(`${approval.organizationId}:${approval.id}`, structuredClone(approval));
+    this.record(approval.organizationId, approval.sessionId, null, audit);
+    return structuredClone(approval);
+  }
+
+  async getApproval(organizationId: string, id: string): Promise<ApprovalRequest | null> {
+    const found = this.approvals.get(`${organizationId}:${id}`);
+    return found ? structuredClone(found) : null;
+  }
+
+  async listApprovals(organizationId: string, filter: { status?: ApprovalStatus; sessionId?: string }, limit: number): Promise<ApprovalRequest[]> {
+    return [...this.approvals.values()]
+      .filter((a) => a.organizationId === organizationId && (filter.status === undefined || a.status === filter.status) && (filter.sessionId === undefined || a.sessionId === filter.sessionId))
+      .sort((a, b) => byTime(b.requestedAt, a.requestedAt) || (a.id < b.id ? 1 : -1))
+      .slice(0, Math.max(0, limit))
+      .map((a) => structuredClone(a));
+  }
+
+  async decideApproval(organizationId: string, id: string, decision: ApprovalDecision, audit: WorkAuditDraft): Promise<ApprovalRequest | null> {
+    const found = this.approvals.get(`${organizationId}:${id}`);
+    if (!found || found.status !== "pending") return null;
+    const next: ApprovalRequest = { ...found, status: decision.status, decidedBy: decision.by, decidedAt: decision.at, decisionNote: decision.note };
+    this.approvals.set(`${organizationId}:${id}`, next);
+    this.record(organizationId, found.sessionId, null, audit);
+    return structuredClone(next);
   }
 }

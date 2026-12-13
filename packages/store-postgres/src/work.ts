@@ -13,6 +13,7 @@ import type {
   WorkAuditEntry,
   WorkStore,
 } from "@karatos/core";
+import type { ApprovalDecision, ApprovalRequest, ApprovalStatus, ApprovalStore } from "@karatos/core";
 import type { SqlClient } from "./client.js";
 
 type Time = Date | string;
@@ -122,8 +123,57 @@ function auditFrom(changed: string, first: number, taskColumn: "id" | "null"): s
 
 const auditParams = (audit: WorkAuditDraft) => [audit.action, audit.actor, audit.at, JSON.stringify(audit.detail)];
 
-/** WorkStore over the reasoning_sessions, agent_tasks and work_audit tables. Each change is a single statement. */
-export class PostgresWorkStore implements WorkStore {
+interface ApprovalRow {
+  organization_id: string;
+  id: string;
+  session_id: string;
+  scope: string;
+  summary: string;
+  reason: string;
+  conditions: string | null;
+  gate: ApprovalRequest["gate"];
+  data_version: string;
+  requested_by: string;
+  requested_at: Time;
+  expires_at: Time;
+  status: ApprovalStatus;
+  decided_by: string | null;
+  decided_at: Time | null;
+  decision_note: string | null;
+}
+
+function toApproval(r: ApprovalRow): ApprovalRequest {
+  return {
+    id: r.id,
+    organizationId: r.organization_id,
+    sessionId: r.session_id,
+    scope: r.scope,
+    summary: r.summary,
+    reason: r.reason,
+    conditions: r.conditions,
+    gate: r.gate,
+    dataVersion: r.data_version,
+    requestedBy: r.requested_by,
+    requestedAt: iso(r.requested_at),
+    expiresAt: iso(r.expires_at),
+    status: r.status,
+    decidedBy: r.decided_by,
+    decidedAt: isoOrNull(r.decided_at),
+    decisionNote: r.decision_note,
+  };
+}
+
+/** The audit insert for an approval change: the entry goes on the approval's session, as one statement with the change. */
+function approvalAuditFrom(changed: string, first: number): string {
+  const a = (n: number) => `$${first + n}`;
+  return `audit as (
+    insert into work_audit (organization_id, session_id, task_id, action, actor, at, detail)
+    select organization_id, session_id, null, ${a(0)}, ${a(1)}, ${a(2)}::timestamptz, ${a(3)}::jsonb from ${changed}
+  )`;
+}
+
+/** WorkStore and ApprovalStore over the reasoning_sessions, agent_tasks, approval_requests and work_audit tables. Each change is a single statement. */
+export class PostgresWorkStore implements WorkStore, ApprovalStore {
   constructor(private readonly db: SqlClient) {}
 
   async insertSession(session: ReasoningSession, idempotency: IdempotencyClaim | null, audit: WorkAuditDraft): Promise<Inserted<ReasoningSession>> {
@@ -362,5 +412,60 @@ export class PostgresWorkStore implements WorkStore {
       [organizationId, filter.sessionId, filter.taskId ?? null, Math.max(0, Math.floor(limit))],
     );
     return rows.map((r) => ({ organizationId: r.organization_id, sessionId: r.session_id, taskId: r.task_id, action: r.action, actor: r.actor, at: iso(r.at), detail: r.detail }));
+  }
+  async insertApproval(approval: ApprovalRequest, audit: WorkAuditDraft): Promise<ApprovalRequest | null> {
+    const { rows } = await this.db.query<ApprovalRow>(
+      `with inserted as (
+         insert into approval_requests (organization_id, id, session_id, scope, summary, reason, conditions, gate, data_version, requested_by, requested_at, expires_at, status)
+         select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12::timestamptz, $13
+         where exists (select 1 from reasoning_sessions where organization_id = $1 and id = $3 and status = 'open')
+         returning *
+       ), ${approvalAuditFrom("inserted", 14)}
+       select * from inserted`,
+      [
+        approval.organizationId,
+        approval.id,
+        approval.sessionId,
+        approval.scope,
+        approval.summary,
+        approval.reason,
+        approval.conditions,
+        approval.gate,
+        approval.dataVersion,
+        approval.requestedBy,
+        approval.requestedAt,
+        approval.expiresAt,
+        approval.status,
+        ...auditParams(audit),
+      ],
+    );
+    return rows[0] ? toApproval(rows[0]) : null;
+  }
+
+  async getApproval(organizationId: string, id: string): Promise<ApprovalRequest | null> {
+    const { rows } = await this.db.query<ApprovalRow>("select * from approval_requests where organization_id = $1 and id = $2", [organizationId, id]);
+    return rows[0] ? toApproval(rows[0]) : null;
+  }
+
+  async listApprovals(organizationId: string, filter: { status?: ApprovalStatus; sessionId?: string }, limit: number): Promise<ApprovalRequest[]> {
+    const { rows } = await this.db.query<ApprovalRow>(
+      `select * from approval_requests where organization_id = $1 and ($2::text is null or status = $2) and ($3::text is null or session_id = $3)
+       order by requested_at desc, id desc limit $4`,
+      [organizationId, filter.status ?? null, filter.sessionId ?? null, Math.max(0, Math.floor(limit))],
+    );
+    return rows.map(toApproval);
+  }
+
+  async decideApproval(organizationId: string, id: string, decision: ApprovalDecision, audit: WorkAuditDraft): Promise<ApprovalRequest | null> {
+    const { rows } = await this.db.query<ApprovalRow>(
+      `with changed as (
+         update approval_requests set status = $3, decided_by = $4, decided_at = $5::timestamptz, decision_note = $6
+         where organization_id = $1 and id = $2 and status = 'pending'
+         returning *
+       ), ${approvalAuditFrom("changed", 7)}
+       select * from changed`,
+      [organizationId, id, decision.status, decision.by, decision.at, decision.note, ...auditParams(audit)],
+    );
+    return rows[0] ? toApproval(rows[0]) : null;
   }
 }
