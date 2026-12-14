@@ -40,6 +40,7 @@ const NAMES: Readonly<Record<string, string>> = {
   acumatica_jewelshop: "Acumatica JewelShop",
   cin7: "Cin7 Core",
   netsuite: "NetSuite",
+  business_central: "Business Central",
   inventory_pos: "the POS export",
   square: "Square",
   clover: "Clover",

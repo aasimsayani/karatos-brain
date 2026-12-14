@@ -14,6 +14,7 @@ export * from "./bci_e_jewelry/index.js";
 export * from "./bigcommerce/index.js";
 export * from "./bill_com/index.js";
 export * from "./birdeye/index.js";
+export * from "./business_central/index.js";
 export * from "./calendly/index.js";
 export * from "./chase/index.js";
 export * from "./cin7/index.js";

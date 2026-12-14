@@ -241,6 +241,7 @@ export const SYSTEM_DETAILS: Readonly<Record<string, SystemDetail>> = {
   // Manufacturing and ERP
   piro: { about: "Manufacturing jobs, and the metal each casting tree took and gave back, from PIRO." },
   adaptive_erp: { about: "Items, production, memo and sales from Adaptive's jewelry ERP." },
+  business_central: { about: "Items, stock, customers, vendors, and sales and purchase invoices from Business Central or Dynamics NAV.", company: "Microsoft" },
   acumatica_jewelshop: { about: "Inventory, production, memo and the books from JewelShop." },
   diamtrade: { about: "Diamond and jewelry inventory, memo and trading records." },
   matrixgold: { about: "Custom design files and metal weight estimates." },
@@ -382,6 +383,7 @@ export const CONNECTED_ON: Readonly<Record<string, string>> = {
   bill_com: "2026-11-10",
   lightspeed: "2026-11-10",
   lightspeed_r: "2026-12-13",
+  business_central: "2026-12-14",
   rfid_counts: "2026-11-10",
   hrd: "2026-11-10",
   ramp: "2026-11-11",
