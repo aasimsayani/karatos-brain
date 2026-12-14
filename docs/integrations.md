@@ -264,7 +264,8 @@ Used by: R is retail, W is wholesale, M is manufacturing. Test with says how we 
 | Integration | Used by | Access | Test with | Webhooks | Status |
 | --- | --- | --- | --- | --- | --- |
 | PIRO | W, M | File export | Sample files | No | Built (Job and casting tree reports exported as CSV. PIRO's EDI documents go through the EDI X12 connector, and its REST API is for custom integrations PIRO sets up) |
-| Adaptive Jewelry ERP | R, W, M | Unknown | Unknown | No | Planned (Built on Microsoft Dynamics NAV) |
+| Adaptive Jewelry ERP | R, W, M | Unknown | Unknown | No | Planned (Built on Microsoft Dynamics NAV, with no published API of its own. Where the store's administrator publishes NAV or Business Central web services, the business_central connector reads them) |
+| Microsoft Dynamics 365 Business Central and Dynamics NAV | R, W, M | Public API | Paid account | No | Built (Business Central online by its standard API v2.0, signed in service to service by a Microsoft Entra app, or NAV and Business Central on-premises by the OData v4 web services the store publishes, signed in with a web service access key. Entra has no read-only permission for Business Central, so the app or user is given read-only permission sets and the connector only ever sends GETs. Service names and change fields are settings, for ERPs built on NAV, such as Adaptive, that publish their own pages) |
 | Acumatica JewelShop | W, M | Public API | Paid account | Yes | Built (Reads an Acumatica instance's Default REST endpoint with a connected application and a KaratOS user whose role can only view stock items and sales orders. Acumatica can't limit a token to reading, so the client sends only GET requests for those two, besides signing in and out. JewelShop's memo and consignment screens aren't on the Default endpoint yet. Until a licensed instance is set up, the mock built from Acumatica's guide stands in) |
 | DiamTrade | W, M | Unknown | Unknown | No | Planned |
 | EDI with retail partners (X12 850, 855, 856, 810, 846, 852) | W, M | EDI | Sample files | No | Built (X12 files from the business's VAN or SFTP mailbox: purchase orders, acknowledgments, ship notices, invoices, inventory and sell-through) |
@@ -406,6 +407,7 @@ A request for a path or method the docs don't list throws `UndocumentedRequestEr
 - BigCommerce's v2 order and store paths and v3 catalog, inventory, customer, refund and price list paths
 - BILL's OAuth client credentials token and v3 vendor, bill and payment lists
 - Birdeye's Get Reviews
+- Business Central online's client credentials sign-in and API v2.0 lists (items, customers, vendors, sales invoices and credit memos with lines, purchase invoices), and a NAV or Business Central server's published OData v4 pages read with a web service access key
 - Calendly's current user, scheduled event and invitee endpoints (API v2)
 - Cin7 Core's API v2 product, customer, supplier, sale, purchase and stock lists
 - Clover's REST API v3 read endpoints with its v2 OAuth token refresh, including its 90-day cap on orders, payments and refunds
@@ -1006,6 +1008,46 @@ Reads one Birdeye business's reviews: the ones Birdeye gathers from Google, Face
 **Rate limits.** Birdeye sets a call limit per key and answers 429 (code 89) past it. The client waits out a 429, 502, 503 or 504 three times, honoring `Retry-After` in seconds up to a minute, before the error goes to the sync runner, which resumes from its checkpoint next time. A 401 means the key is wrong, and a 404 that the business id is.
 
 **Testing.** Birdeye has no sandbox. The tests run against a mock built from Birdeye's API docs (`packages/testkit/src/mocks/birdeye.ts`), which checks the key header, the business, the page window and the date format, and lists what the first client's key must confirm: that reviews come oldest first, and that `updateFromDate` includes new reviews.
+
+### Microsoft Dynamics 365 Business Central and Dynamics NAV
+
+Reads a store's Business Central or Dynamics NAV: items, customers, vendors, sales invoices and credit memos with their lines, and purchase invoices, so finance, buying and inventory see the ERP next to retail. It reads Business Central online through its standard API v2.0, or NAV and Business Central on-premises through the OData v4 web services the store's administrator publishes. That second way is how KaratOS reaches ERPs built on NAV that publish no API of their own, such as Adaptive Jewelry ERP. Books arrive in the same `accounting.*` events the e-Jewelry, NetSuite, QuickBooks and Xero connectors give.
+
+| Setting | What it is |
+| --- | --- |
+| `BC_MODE` | `online` or `onprem` |
+| `CUSTOMER_REF_KEY` | Keys the customer references (shared with other connectors) |
+| `BC_TENANT_ID` | Online: the Microsoft Entra tenant id |
+| `BC_ENVIRONMENT` | Online: the environment's name, such as `production` |
+| `BC_COMPANY_ID` | Online: the company's id |
+| `BC_CLIENT_ID` | Online: the client id of the Entra app registered for KaratOS |
+| `BC_CLIENT_SECRET` | Online: a client secret of that app |
+| `BC_ODATA_URL` | On-premises: the company's https OData v4 address, up to `Company('...')` |
+| `BC_USERNAME` | On-premises: the user KaratOS signs in as |
+| `BC_WEB_SERVICE_ACCESS_KEY` | On-premises: that user's web service access key |
+| `BC_ODATA_SERVICES` | On-premises, optional: published service names that differ from the defaults, such as `items=AdaptiveItems,vendors=off` |
+| `BC_ODATA_CHANGE_FIELDS` | On-premises, optional: the field each list is read by, such as `items=SystemModifiedAt` or `salesInvoices=Posting_Date:date` |
+
+**Read-only in code, because Microsoft's permissions can't be.** Online, the connector signs in service to service: it trades the Entra app's client id and secret for a token (client credentials, scope `https://api.businesscentral.dynamics.com/.default`). Microsoft Entra offers two application permissions for Business Central, `API.ReadWrite.All` and `Automation.ReadWrite.All`, and no read-only one, so what the app can do is set by the permission sets it is given on Business Central's Microsoft Entra Applications page. The setup gives it only a read-only set (`D365 BASIC`, which Microsoft describes as Read access to almost all tables, or one the store builds with Read on the tables listed below), never `D365 AUTOMATION` or `SUPER`. On-premises, the KaratOS user is given the same kind of read-only set. Either way the client sends only GETs to Business Central (its one request with a body is the Entra token request), and asks online for named fields only, so a customer's name, address, email and phone never leave Business Central. Posting a sales invoice, changing an item's price and adjusting inventory are declared behind the write gate, each needing approval, and declined; the client has no request to send them.
+
+**What it reads.** A pass reads items, customers, vendors, sales invoices, sales credit memos and purchase invoices in turn, a page of up to 1,000 rows at a time (`Prefer: odata.maxpagesize`), following each page's `@odata.nextLink`. A next link is followed only when it is https on the very origin the connector was set up with and names the same list, so a token or access key is never sent anywhere else. Items are read whole on every pass, since what is on hand changes without an item's change time moving. The other lists are read between two times fixed when the pass starts: the first import reads every customer and vendor and five years of documents, and each later sync reads what changed from a day before the last pass ended. Online every list is read by `lastModifiedDateTime`. On-premises each list is read by its change field: `Last_Date_Modified` (a day) for items, customers and vendors and `Posting_Date` (a day) for posted documents unless `BC_ODATA_CHANGE_FIELDS` says otherwise; a day field is read from the start of the day, so nothing on that day is missed. Each page is one batch, and the checkpoint keeps the pass's times, its list and the next link. A record read again unchanged is a duplicate.
+
+**On-premises services.** The connector reads these services unless `BC_ODATA_SERVICES` names others: `Items`, `Customers`, `Vendors`, `PostedSalesInvoices`, `PostedSalesCreditMemos`, `PostedPurchaseInvoices`, and the lines of posted sales invoices and credit memos from `PostedSalesInvoiceLines` and `PostedSalesCreditMemoLines`, read by `Document_No` for the documents on each page. A list set to `off` is left unread. Fields are read by the names a published page gives them (`No`, `Description`, `Unit_Price`, `Unit_Cost`, `Inventory`, `Item_Category_Code`, `Sell_to_Customer_No`, `Amount_Including_VAT`, `Remaining_Amount` and so on) or by API v2.0's names, whichever the row has, so a store's own pages read as long as they keep the standard names. Windows (NTLM) sign-in isn't supported; the server must accept NavUserPassword users with a web service access key, over https.
+
+**Events.**
+- `accounting.item_updated` for each item: its number as the sku, name, kind, category, whether it is active, unit price and cost in whole cents, units on hand and unit. When the units on hand are a whole count, `inventory.counted` too, dated when read, so the stock agreement check compares Business Central with the other systems.
+- `customer.profile_updated` for each customer, under a reference keyed with `CUSTOMER_REF_KEY`.
+- `accounting.vendor_updated` for each vendor: its number, name, currency, what is owed to it and whether it is active.
+- `accounting.invoice_updated` for each sales invoice and `accounting.credit_note_updated` for each sales credit memo: number, the customer's keyed reference, dates, totals with and without tax, what is still owed, currency, status, and the lines (type, item number, description, quantity, unit price and amount; comment lines left out).
+- `accounting.bill_updated` for each purchase invoice: its number, the vendor's number and invoice number, dates, totals, currency and status.
+
+Each event is dated by its list's change field. A row without a number or a change time that reads is dead-lettered listing what was wrong. A list Business Central declines with a 403 is skipped with one undated notice (`business_central.list_not_read`) the pipeline dead-letters, and tried again on the next pass; the other lists are still read.
+
+**Privacy.** A customer is kept only as a keyed reference made from the customer's number, the same in either mode, so one customer's documents link up without the number, name, address, email or phone being kept.
+
+**Rate limits.** Business Central online allows 6,000 calls in five minutes and five at once for each user or app, and answers 429 past them. A 429, 502, 503 or 504 is waited out as `Retry-After` says (up to a minute), or 1, 2 and 4 seconds, before the error goes to the sync runner, which resumes from its checkpoint. A 400 or 401 on sign-in says the tenant, client id or secret is wrong; a 401 on-premises says the user name or access key is wrong or expired; a 404 says the environment, company, address or a service name is wrong. Business Central's own error text is never kept, only the status.
+
+**Testing.** The tests run against a mock built from Microsoft Learn (`packages/testkit/src/mocks/business_central.ts`): the client credentials sign-in, the API v2.0 resources' documented properties (a `$select` naming any other is turned down) and line navigations, the filter, `Prefer` page sizes and next links, and, on-premises, published services with Basic authentication, day and moment filters and `or` filters on one field. The first live tenant or NAV server must confirm the mock's assumptions, listed in it: chiefly that editing a document's lines or applying a payment moves its `lastModifiedDateTime`, and, on-premises, which pages and change fields the store publishes.
 
 ### Calendly
 

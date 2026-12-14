@@ -568,6 +568,7 @@ describe("edges a mutation check found untested", () => {
     const names: Record<string, string> = {
       lightspeed: "Lightspeed",
       lightspeed_r: "Lightspeed R-Series",
+      business_central: "Business Central",
       bigcommerce: "BigCommerce",
       woocommerce: "WooCommerce",
       wix: "Wix",

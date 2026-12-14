@@ -15,6 +15,7 @@ import bci_e_jewelry from "./bci_e_jewelry.js";
 import bigcommerce from "./bigcommerce.js";
 import bill_com from "./bill_com.js";
 import birdeye from "./birdeye.js";
+import business_central from "./business_central.js";
 import calendly from "./calendly.js";
 import cin7 from "./cin7.js";
 import clover from "./clover.js";
@@ -106,6 +107,7 @@ export * from "./bci_e_jewelry.js";
 export * from "./bigcommerce.js";
 export * from "./bill_com.js";
 export * from "./birdeye.js";
+export * from "./business_central.js";
 export * from "./calendly.js";
 export * from "./cin7.js";
 export * from "./clover.js";
@@ -183,7 +185,7 @@ export * from "./zendesk.js";
 export * from "./zoom.js";
 
 /** Every mock module, one per catalog integration. */
-export const DOC_MOCK_MODULES: readonly DocMockModule[] = [acuity, acumatica_jewelshop, affirm, afterpay, airtable, amazon, asana, attentive, aurora_payments, authorize_net, avalara, bci_e_jewelry, bigcommerce, bill_com, birdeye, calendly, cin7, clover, custom_forms, deputy, docusign, dropbox, ebay, etsy, extend, fedex, formlabs, gem_logic, gia, gmail, google_ads, google_analytics, google_business_profile, google_workspace, gorgias, gusto, hrd, hubspot, idex, jm_shipping_solution, judgeme, katana, klarna, klaviyo, lightspeed, lightspeed_r, mailchimp, meta, meta_ads, microsoft_onedrive, microsoft_outlook, microsoft_teams, monday, netsuite, nfusion, nivoda, notion, openphone, pinterest, plaid, quickbooks, ramp, rapnet, repairshopr, ringcentral, search_the_watch_market, shipstation, slack, smile_io, sola_payments, square, squarespace, stuller, taxjar, tiktok, tiktok_ads, trello, trustpilot, ups, verkada, watchbase_datafeed, watchtraderhub, whatnot, wix, woocommerce, xero, yext, yotpo, zendesk, zoom];
+export const DOC_MOCK_MODULES: readonly DocMockModule[] = [acuity, acumatica_jewelshop, affirm, afterpay, airtable, amazon, asana, attentive, aurora_payments, authorize_net, avalara, bci_e_jewelry, bigcommerce, bill_com, birdeye, business_central, calendly, cin7, clover, custom_forms, deputy, docusign, dropbox, ebay, etsy, extend, fedex, formlabs, gem_logic, gia, gmail, google_ads, google_analytics, google_business_profile, google_workspace, gorgias, gusto, hrd, hubspot, idex, jm_shipping_solution, judgeme, katana, klarna, klaviyo, lightspeed, lightspeed_r, mailchimp, meta, meta_ads, microsoft_onedrive, microsoft_outlook, microsoft_teams, monday, netsuite, nfusion, nivoda, notion, openphone, pinterest, plaid, quickbooks, ramp, rapnet, repairshopr, ringcentral, search_the_watch_market, shipstation, slack, smile_io, sola_payments, square, squarespace, stuller, taxjar, tiktok, tiktok_ads, trello, trustpilot, ups, verkada, watchbase_datafeed, watchtraderhub, whatnot, wix, woocommerce, xero, yext, yotpo, zendesk, zoom];
 
 /** Every doc-derived mock, with empty data, for checks and the vendor docs watch. */
 export function allDocMocks(): DocMock[] {
