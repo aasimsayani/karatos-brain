@@ -564,7 +564,7 @@ describe("Business Central events", () => {
     expect(rest).toEqual([]);
     expect(item).toMatchObject({ type: "accounting.item_updated", occurredAt: bcTime(1), receivedAt: RECEIVED });
     expect(item!.idempotencyKey).toMatch(/^business_central:item:sku-test-0001:[0-9a-f]{12}$/);
-    expect(item!.id).toBe(item!.idempotencyKey.replace(/:/g, "_").replace(/-/g, "-"));
+    expect(item!.id).toBe(item!.idempotencyKey.replace(/:/g, "_"));
     expect(item!.payload).toEqual({
       system: "Business Central",
       itemId: "business_central:item:sku-test-0001",
