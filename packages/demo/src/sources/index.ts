@@ -70,6 +70,7 @@ export const DEMO_NOT_YET: Readonly<Record<string, string>> = {
   google_ads: NEXT,
   google_analytics: NEXT,
   mailchimp: NEXT,
+  attentive: NEXT,
   fincen_8300: NEXT,
   acumatica_jewelshop: NEXT,
   affirm: NOT_READ_YET,

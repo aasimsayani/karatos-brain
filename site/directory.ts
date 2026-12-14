@@ -215,7 +215,7 @@ export const SYSTEM_DETAILS: Readonly<Record<string, SystemDetail>> = {
 
   // Marketing
   klaviyo: { about: "Email and SMS campaigns, flows, lists and the orders they brought in." },
-  attentive: { about: "SMS and email campaigns, subscribers and the revenue they drove." },
+  attentive: { about: "Text and email sign-ups, unsubscribes, sends, opens and clicks, as Attentive sends them." },
   mailchimp: { about: "Email campaigns, audiences, opens and clicks.", company: "Intuit" },
   google_analytics: { about: "Website visits, traffic sources and conversions.", company: "Google" },
   google_ads: { about: "Search and shopping ad spend, clicks and conversions.", company: "Google" },
@@ -382,6 +382,7 @@ export const CONNECTED_ON: Readonly<Record<string, string>> = {
   bill_com: "2026-11-10",
   lightspeed: "2026-11-10",
   lightspeed_r: "2026-12-13",
+  attentive: "2026-12-14",
   rfid_counts: "2026-11-10",
   hrd: "2026-11-10",
   ramp: "2026-11-11",
