@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildsFromSettings, skipReason } from "../connector-harness.js";
 
@@ -19,6 +20,10 @@ describe("the Attentive factory", () => {
       historicalImport(c: { organizationId: string; cursor: null }): AsyncIterable<unknown>;
     };
     expect(connector.verifyWebhook("{}", undefined)).toEqual({ ok: false, reason: "missing" });
+    // Checked with ATTENTIVE_WEBHOOK_SECRET, trimmed, and nothing else.
+    const body = JSON.stringify({ type: "sms.sent", timestamp: Date.now() });
+    expect(connector.verifyWebhook(body, createHmac("sha256", signingKey).update(body).digest("hex"))).toEqual({ ok: true });
+    expect(connector.verifyWebhook(body, createHmac("sha256", "0".repeat(64)).update(body).digest("hex"))).toEqual({ ok: false, reason: "mismatch" });
     const batches: unknown[] = [];
     for await (const b of connector.historicalImport({ organizationId: "test-jeweler", cursor: null })) batches.push(b);
     expect(batches).toEqual([]);

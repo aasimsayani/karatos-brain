@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { BrainPipeline, InMemoryStore, InMemoryWriteAuditLog, READ_ONLY, WriteGate, WritesDisabledError, runSync } from "@karatos/core";
 import { RETAIL_DEPARTMENTS, combineDepartments } from "@karatos/retail";
@@ -111,6 +112,9 @@ describe("Attentive webhook signatures", () => {
     const fits = raw({ timestamp: AT, p: edge });
     expect(fits.length).toBe(ATTENTIVE_WEBHOOK_MAX_BYTES);
     expect(verifyAttentiveWebhook(SECRET, fits, attentiveSignature(SECRET, fits), NOW_MS)).toEqual({ ok: true });
+    const over = raw({ timestamp: AT, p: `${edge}x` });
+    expect(over.length).toBe(ATTENTIVE_WEBHOOK_MAX_BYTES + 1);
+    expect(verifyAttentiveWebhook(SECRET, over, attentiveSignature(SECRET, over), NOW_MS)).toEqual({ ok: false, reason: "malformed" });
   });
 
   it("rejects a signed body that isn't a JSON object with a millisecond timestamp", () => {
@@ -140,7 +144,7 @@ describe("Attentive webhook signatures", () => {
     expect(attentiveTimestamp(AT)).toBe(AT);
     expect(attentiveTimestamp(String(AT))).toBe(AT);
     expect(attentiveTimestamp(` ${AT} `)).toBe(AT);
-    for (const bad of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2, "1".repeat(17), "12a", "", null, undefined, {}]) {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2, "1".repeat(17), "12a", "", "1e12", "0x1F", "-5", null, undefined, {}]) {
       expect(attentiveTimestamp(bad), String(bad)).toBeUndefined();
     }
     expect(attentiveTimestamp(1)).toBe(1);
@@ -150,7 +154,9 @@ describe("Attentive webhook signatures", () => {
 describe("Attentive subscriber references", () => {
   it("hashes the subscriber id with CUSTOMER_REF_KEY, never keeping it", () => {
     const ref = subRef();
-    expect(ref).toMatch(new RegExp(`^${ATTENTIVE_SUBSCRIBER_PREFIX}[0-9a-f]{32}$`));
+    expect(ATTENTIVE_SUBSCRIBER_PREFIX).toBe("attentive:subscriber:");
+    // Pinned: the id is hashed under its own label, so it never matches another system's reference for the same number.
+    expect(ref).toBe(`attentive:subscriber:${createHmac("sha256", CUSTOMER_KEY).update("attentive:subscriber:v1:1001").digest("hex").slice(0, 32)}`);
     expect(ref).not.toContain("1001");
     expect(subRef("1001")).toBe(ref);
     expect(subRef(" 1001 ")).toBe(ref);
@@ -207,6 +213,8 @@ describe("Attentive normalization", () => {
     const out = one("email.unsubscribed");
     expect(out.payload).toMatchObject({ channel: "email", consent: "unsubscribed", subscriptionType: "marketing" });
     expect(out.payload).not.toHaveProperty("signupSource");
+    // Only a sign-up names its sign-up unit, even if an unsubscribe carried one.
+    expect(one("sms.unsubscribed", { overrides: { creative: { type: "DESKTOP" } } }).payload).not.toHaveProperty("signupSource");
     expect(one("sms.unsubscribed").payload).toMatchObject({ channel: "sms", consent: "unsubscribed" });
     // Every kind of change is its own event, even at the same moment.
     const keys = (["email.subscribed", "sms.subscribed", "email.unsubscribed", "sms.unsubscribed"] as const).map((t) => one(t).idempotencyKey);
@@ -323,6 +331,12 @@ describe("Attentive normalization", () => {
     // The same unreadable delivery is keyed the same; another one isn't.
     expect(bad({ type: "sms.delivered" }).idempotencyKey).toBe(bad({ type: "sms.delivered" }).idempotencyKey);
     expect(bad({ type: "sms.delivered" }).idempotencyKey).not.toBe(bad({ type: "sms.bounced" }).idempotencyKey);
+  });
+
+  it("trims the message and link ids it keeps", () => {
+    const padded = one("sms.sent", { overrides: { message: { id: " TestMsg1 ", type: "ONE_TIME" } } });
+    expect(padded.payload.campaignMessageId).toBe("attentive:message:TestMsg1");
+    expect(padded.idempotencyKey).toBe(one("sms.sent").idempotencyKey);
   });
 
   it("reads a numeric string timestamp and subscriber id as the numbers they are", () => {
@@ -504,6 +518,8 @@ describe("Attentive doc mock", () => {
     expect(delivery("sms.sent")).toHaveProperty("message.channel", "TEXT");
     expect(delivery("email.sent")).toHaveProperty("message.channel", "EMAIL");
     expect(delivery("sms.subscribed")).toHaveProperty("creative.type", "DESKTOP");
+    // The example's camelCase keys, not the parameter table's snake_case ones.
+    expect(Object.keys(delivery("sms.message_link_click").message_link_click as object)).toEqual(["linkTarget", "messageId", "messageType", "linkId", "channel"]);
     expect(delivery("custom_attribute.set")).toHaveProperty("user_property.name", "Favorite Color");
     expect(attentiveDelivery("sms.sent", { at: AT })).toHaveProperty("subscriber.external_id", 1001);
     expect(delivery("sms.sent", { n: 2 })).toHaveProperty("subscriber.email", "customer2@example.test");

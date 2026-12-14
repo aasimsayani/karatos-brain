@@ -47,7 +47,7 @@ export function verifyAttentiveWebhook(secret: string, rawBody: string | Buffer,
   const key = typeof secret === "string" ? secret.trim() : "";
   if (!key || typeof header !== "string" || !header.trim()) return { ok: false, reason: "missing" };
   const sig = header.trim();
-  if (sig.length > 128 || !SIGNATURE.test(sig)) return { ok: false, reason: "malformed" };
+  if (!SIGNATURE.test(sig)) return { ok: false, reason: "malformed" };
   const body = typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : rawBody;
   if (body.length > ATTENTIVE_WEBHOOK_MAX_BYTES) return { ok: false, reason: "malformed" };
   const expected = createHmac("sha256", key).update(body).digest();
@@ -55,7 +55,7 @@ export function verifyAttentiveWebhook(secret: string, rawBody: string | Buffer,
   let stamped: number | undefined;
   try {
     const parsed = JSON.parse(body.toString("utf8")) as unknown;
-    stamped = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? attentiveTimestamp((parsed as { timestamp?: unknown }).timestamp) : undefined;
+    stamped = parsed && typeof parsed === "object" ? attentiveTimestamp((parsed as { timestamp?: unknown }).timestamp) : undefined;
   } catch {
     return { ok: false, reason: "malformed" };
   }
