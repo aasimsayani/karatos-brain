@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { ZodError } from "zod";
 
@@ -43,3 +44,27 @@ export function idFrom(segment: string): string {
 
 /** A zod error's issues as { path, message } pairs for a 400's details. */
 export const issuesOf = (error: ZodError) => error.issues.map((i) => ({ path: i.path.join("."), message: i.message }));
+
+/** Longest bearer token compared; anything longer is refused outright. Instance keys are 64 characters. */
+const MAX_KEY_BYTES = 512;
+
+/** Zero-pads to a fixed width so the comparison takes the same time whatever the token's length. */
+function padded(bytes: Buffer): Buffer {
+  const out = Buffer.alloc(MAX_KEY_BYTES);
+  bytes.copy(out);
+  return out;
+}
+
+/** Whether the request carries exactly this bearer key, compared in constant time. */
+export function authorized(req: IncomingMessage, apiKey: string): boolean {
+  const header = req.headers.authorization ?? "";
+  const match = /^Bearer (.+)$/.exec(header);
+  if (!match?.[1]) return false;
+  const given = Buffer.from(match[1], "utf8");
+  const expected = Buffer.from(apiKey, "utf8");
+  if (given.length > MAX_KEY_BYTES || expected.length > MAX_KEY_BYTES) return false;
+  // Compare fixed-width buffers in constant time first, so timing never reveals the key's length or contents;
+  // the length check then rejects a token that only matched because of the padding.
+  const same = timingSafeEqual(padded(given), padded(expected));
+  return same && given.length === expected.length;
+}

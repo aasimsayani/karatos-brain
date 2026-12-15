@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isSlackTeamId, parseSlackChannels, parseSlackMembers } from "./slack-commands.js";
-import { DEFAULT_CLAUDE_TOKEN_CAP, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileContentSetting, parseFileSearchExclusions } from "@karatos/core";
+import { isSlackAppId, isSlackUserId, parseSlackUserIds, type SlackAgentSetting } from "./slack-events.js";
+import { DEFAULT_CLAUDE_TOKEN_CAP, SLACK_AGENTS, type SlackAgent, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileContentSetting, parseFileSearchExclusions } from "@karatos/core";
 import {
   BENCH_METAL_LOSS_SHARE,
   BENCH_STAGE_LIMIT_DAYS,
@@ -76,6 +77,28 @@ function readWith<T>(parse: (value: string) => T) {
  * serves another client's data.
  */
 const API_KEY = z.string().min(32, "use at least 32 random characters, e.g. from: openssl rand -hex 32");
+
+/** The env prefix of an agent's Slack listener settings: SLACK_AGENT_KARATOS_, SLACK_AGENT_OPS_ and so on. */
+export const slackAgentPrefix = (agent: SlackAgent) => `SLACK_AGENT_${agent.toUpperCase()}_`;
+export const SLACK_AGENT_SETTINGS = ["APP_ID", "SIGNING_SECRET", "API_KEY", "BOT_TOKEN", "BOT_USER_ID"] as const;
+const SLACK_AGENT_REQUIRED = ["APP_ID", "SIGNING_SECRET", "API_KEY"] as const;
+
+/**
+ * Each agent's Slack listener settings: its Slack app id, that app's signing secret, its own key for the agent API,
+ * and optionally its bot token (for the reply helper) and bot user id. See docs/slack-agents.md.
+ */
+const slackAgentShape = Object.fromEntries(
+  SLACK_AGENTS.flatMap((agent) => {
+    const p = slackAgentPrefix(agent);
+    return [
+      [`${p}APP_ID`, z.string().refine(isSlackAppId, "a Slack app id, such as A012AB3CD").optional()],
+      [`${p}SIGNING_SECRET`, z.string().regex(/^[a-f0-9]{32}$/, "Slack signing secrets are 32 lowercase hex characters").optional()],
+      [`${p}API_KEY`, API_KEY.optional()],
+      [`${p}BOT_TOKEN`, z.string().regex(/^xoxb-[A-Za-z0-9-]{10,250}$/, "a Slack bot token, starting xoxb-").optional()],
+      [`${p}BOT_USER_ID`, z.string().refine(isSlackUserId, "a Slack user id, such as U012AB3CD").optional()],
+    ];
+  }),
+) as Record<`SLACK_AGENT_${string}`, z.ZodOptional<z.ZodString>>;
 
 export const InstanceConfigSchema = z
   .object({
@@ -248,6 +271,42 @@ export const InstanceConfigSchema = z
   SLACK_COMMAND_MEMBERS: z.string().default("").transform(readWith(parseSlackMembers)),
   /** Channel ids besides direct messages where commands are taken. Empty: direct messages only. */
   SLACK_COMMAND_CHANNELS: z.string().default("").transform(readWith(parseSlackChannels)),
+  /**
+   * The Slack listener's kill switch. false: Slack's deliveries are still acknowledged but nothing is queued, and the
+   * agent API refuses. Default true; the listener is only there at all once an agent's settings are set.
+   */
+  SLACK_LISTENER_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
+  /** Slack user ids of the founders, comma-separated: only their own messages count as approvals. */
+  SLACK_FOUNDER_USER_IDS: z.string().default("").transform(readWith((v) => parseSlackUserIds(v, "SLACK_FOUNDER_USER_IDS"))),
+  /** Optional: the only Slack workspace whose deliveries are queued. */
+  SLACK_LISTENER_TEAM_ID: z.string().refine(isSlackTeamId, "a Slack team id, such as T012AB3CD").optional(),
+  /** Other bots' or apps' user ids, comma-separated, whose posts are never queued (each bot's posts already aren't). */
+  SLACK_LISTENER_IGNORED_USER_IDS: z.string().default("").transform(readWith((v) => parseSlackUserIds(v, "SLACK_LISTENER_IGNORED_USER_IDS"))),
+  ...slackAgentShape,
+  })
+  // An agent is set up whole or not at all: an app id without its secret or key couldn't be verified or reached.
+  .superRefine((c, ctx) => {
+    const env = c as unknown as Record<string, string | undefined>;
+    const keys: string[] = [c.INSTANCE_API_KEY, ...(c.SUPPORT_API_KEY ? [c.SUPPORT_API_KEY] : [])];
+    const apps: string[] = [];
+    for (const agent of SLACK_AGENTS) {
+      const p = slackAgentPrefix(agent);
+      if (!SLACK_AGENT_SETTINGS.some((s) => env[`${p}${s}`] !== undefined)) continue;
+      for (const s of SLACK_AGENT_REQUIRED) if (env[`${p}${s}`] === undefined) ctx.addIssue({ code: "custom", path: [`${p}${s}`], message: `needed once any ${p}* setting is set` });
+      const key = env[`${p}API_KEY`];
+      if (key !== undefined) {
+        if (keys.includes(key)) ctx.addIssue({ code: "custom", path: [`${p}API_KEY`], message: "must differ from INSTANCE_API_KEY, SUPPORT_API_KEY and every other agent's key" });
+        keys.push(key);
+      }
+      const app = env[`${p}APP_ID`];
+      if (app !== undefined) {
+        if (apps.includes(app)) ctx.addIssue({ code: "custom", path: [`${p}APP_ID`], message: "another agent already has this app id" });
+        apps.push(app);
+      }
+    }
   })
   // Commands need to know whose workspace and which people, or nobody could use them safely.
   .refine((c) => c.SLACK_COMMAND_SIGNING_SECRET === undefined || (c.SLACK_COMMAND_TEAM_ID !== undefined && Object.keys(c.SLACK_COMMAND_MEMBERS).length > 0), {
@@ -271,6 +330,21 @@ export const InstanceConfigSchema = z
   });
 
 export type InstanceConfig = z.infer<typeof InstanceConfigSchema>;
+
+/** Each agent whose Slack listener settings are set, for the Slack listener. Empty: the listener is off. */
+export function instanceSlackAgents(config: InstanceConfig): SlackAgentSetting[] {
+  const env = config as unknown as Record<string, string | undefined>;
+  return SLACK_AGENTS.flatMap((agent) => {
+    const p = slackAgentPrefix(agent);
+    const appId = env[`${p}APP_ID`];
+    const signingSecret = env[`${p}SIGNING_SECRET`];
+    const apiKey = env[`${p}API_KEY`];
+    if (!appId || !signingSecret || !apiKey) return [];
+    const botToken = env[`${p}BOT_TOKEN`];
+    const botUserId = env[`${p}BOT_USER_ID`];
+    return [{ agent, appId, signingSecret, apiKey, ...(botToken ? { botToken } : {}), ...(botUserId ? { botUserId } : {}) }];
+  });
+}
 
 /** The store's hours from STORE_TIME_ZONE, STORE_HOURS and STORE_CLOSED_DATES. */
 export function instanceStoreHours(config: Pick<InstanceConfig, "STORE_TIME_ZONE" | "STORE_HOURS" | "STORE_CLOSED_DATES">): StoreHours {

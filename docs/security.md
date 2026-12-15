@@ -37,6 +37,7 @@ An instance holds a slim copy of a client's data. Raw vendor records (event payl
 - Responses carry `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, a `default-src 'none'` content policy that also forbids framing, and HSTS, so business data isn't cached by a proxy or browser, sniffed as another type, or framed.
 
 - `POST /v1/slack/commands` is the one route authenticated otherwise: by Slack's request signature (constant-time HMAC over the raw body, a five-minute window, each signature taken once), then the configured workspace, member list and channels. Answers are ephemeral, follow-ups go only to `hooks.slack.com`, and approvals are decided only there, by a verified member, never over the instance key. Off unless `SLACK_COMMAND_SIGNING_SECRET` is set. See [Slack commands and approvals](slack-commands.md).
+- `POST /v1/slack/events` is authenticated the same way, by the signing secret of the agent app its `api_app_id` names, and `/v1/slack/agent/…` by each agent's own key, which reaches only that agent's queue and nothing else; the instance key isn't accepted there. Bots' posts are never queued and never count as a founder's approval. `SLACK_LISTENER_ENABLED=false` stops queuing at once. See [Slack agents](slack-agents.md).
 
 ### Support access without seeing data
 
