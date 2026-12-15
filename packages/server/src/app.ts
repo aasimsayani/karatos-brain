@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
 import { DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
@@ -6,7 +5,7 @@ import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localD
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
 import type { FileSearch } from "./file-search.js";
-import { HttpError, idFrom, readJson } from "./http.js";
+import { authorized, HttpError, idFrom, readJson } from "./http.js";
 import { SIGNAL_KIND, VerifyBody } from "./inputs.js";
 
 export { VERIFY_MAX_TOLERANCE_CENTS } from "./inputs.js";
@@ -15,6 +14,7 @@ import { reasonNow, type ReasonPass } from "./reasoning.js";
 import { VerifyBusyError, type Verifier } from "./verify.js";
 import { workRoutes, type BrainWorkOptions } from "./tasks.js";
 import { slackCommandHandler, type BrainSlackOptions } from "./slack-commands.js";
+import { SLACK_AGENT_API_PREFIX, SLACK_EVENTS_PATH, slackAgentHandlers, type BrainSlackAgentsOptions } from "./slack-events.js";
 import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, THRESHOLD_MIN_DAYS, type ThresholdSettings } from "./thresholds.js";
 import { readReadiness, supportReadiness, type ReadinessOptions, type SupportReadiness } from "./readiness.js";
@@ -90,6 +90,13 @@ export interface BrainAppOptions {
    * docs/slack-commands.md.
    */
   slack?: BrainSlackOptions;
+  /**
+   * The Slack listener: Slack's Events API at POST /v1/slack/events, checked
+   * against each agent app's signing secret, and the agents' own queue API at
+   * /v1/slack/agent/…, each agent with its own key. Without it those routes
+   * answer 404. See docs/slack-agents.md.
+   */
+  slackAgents?: BrainSlackAgentsOptions;
 }
 
 export interface BrainBriefOptions {
@@ -118,29 +125,6 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 
 /** Where Slack sends slash commands. Authenticated by Slack's signature, not the instance key. */
 export const SLACK_COMMANDS_PATH = "/v1/slack/commands";
-
-/** Longest bearer token compared; anything longer is refused outright. Instance keys are 64 characters. */
-const MAX_KEY_BYTES = 512;
-
-/** Zero-pads to a fixed width so the comparison takes the same time whatever the token's length. */
-function padded(bytes: Buffer): Buffer {
-  const out = Buffer.alloc(MAX_KEY_BYTES);
-  bytes.copy(out);
-  return out;
-}
-
-function authorized(req: IncomingMessage, apiKey: string): boolean {
-  const header = req.headers.authorization ?? "";
-  const match = /^Bearer (.+)$/.exec(header);
-  if (!match?.[1]) return false;
-  const given = Buffer.from(match[1], "utf8");
-  const expected = Buffer.from(apiKey, "utf8");
-  if (given.length > MAX_KEY_BYTES || expected.length > MAX_KEY_BYTES) return false;
-  // Compare fixed-width buffers in constant time first, so timing never reveals the key's length or contents;
-  // the length check then rejects a token that only matched because of the padding.
-  const same = timingSafeEqual(padded(given), padded(expected));
-  return same && given.length === expected.length;
-}
 
 const FeedbackBody = z.object({
   outcome: z.enum(["accepted", "rejected", "overridden"]),
@@ -209,6 +193,7 @@ export function createBrainApp(options: BrainAppOptions): RequestListener {
   if (supportKey !== undefined && supportKey === options.apiKey) throw new Error("the support key must differ from the instance API key");
   const routes = brainRoutes(options);
   const slack = options.slack ? slackCommandHandler(options, brainOperations(options), options.slack) : null;
+  const slackAgents = options.slackAgents ? slackAgentHandlers(options.organizationId, options.slackAgents) : null;
 
   return (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -225,6 +210,21 @@ export function createBrainApp(options: BrainAppOptions): RequestListener {
         return;
       }
       respond(res, slack(req));
+      return;
+    }
+
+    if (path === SLACK_EVENTS_PATH && slackAgents) {
+      if (req.method !== "POST") {
+        send(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respond(res, slackAgents.events(req));
+      return;
+    }
+
+    // The agents' queue API takes each agent's own key, never the instance key.
+    if (path.startsWith(SLACK_AGENT_API_PREFIX) && slackAgents) {
+      respond(res, slackAgents.agentApi(req, url));
       return;
     }
 

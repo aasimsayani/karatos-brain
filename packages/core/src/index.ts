@@ -29,4 +29,5 @@ export * from "./briefs.js";
 export * from "./work.js";
 export * from "./work-memory.js";
 export * from "./approvals.js";
+export * from "./slack-agents.js";
 export * from "./dashboards.js";

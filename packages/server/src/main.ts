@@ -3,13 +3,13 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
-import { instanceBenchSettings, instanceLimits, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
+import { instanceBenchSettings, instanceLimits, instanceSlackAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
 import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
@@ -154,6 +154,14 @@ const verifyRuns = new PostgresVerifyRunStore(pool);
 // Sessions, tasks and approvals share one store, so an approval's request and decision are in its session's audit trail.
 const workStore = new PostgresWorkStore(pool);
 
+// The Slack listener: on once any agent's SLACK_AGENT_<NAME>_* settings are set. Its queue is kept in Postgres.
+const slackAgents = instanceSlackAgents(config);
+console.log(
+  slackAgents.length
+    ? `slack listener ${config.SLACK_LISTENER_ENABLED ? "on" : "off (SLACK_LISTENER_ENABLED=false)"} for ${slackAgents.map((a) => a.agent).join(", ")}`
+    : "slack listener off: no agent is set up",
+);
+
 const server = createServer(
   createBrainApp({
     pipeline,
@@ -179,6 +187,19 @@ const server = createServer(
             members: config.SLACK_COMMAND_MEMBERS,
             channels: config.SLACK_COMMAND_CHANNELS,
             approvals: workStore,
+          },
+        }
+      : {}),
+    // POST /v1/slack/events and /v1/slack/agent/…: agents woken by @mentions, each polling its own queue with its own key.
+    ...(slackAgents.length
+      ? {
+          slackAgents: {
+            agents: slackAgents,
+            store: new PostgresSlackAgentStore(pool),
+            founders: config.SLACK_FOUNDER_USER_IDS,
+            enabled: config.SLACK_LISTENER_ENABLED,
+            ignoredUsers: config.SLACK_LISTENER_IGNORED_USER_IDS,
+            ...(config.SLACK_LISTENER_TEAM_ID ? { teamId: config.SLACK_LISTENER_TEAM_ID } : {}),
           },
         }
       : {}),

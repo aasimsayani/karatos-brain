@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { STORE_HOURS } from "@karatos/retail";
-import { instanceBenchSettings, instanceLimits, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "../src/index.js";
+import { instanceBenchSettings, instanceLimits, instanceProductionSettings, instanceRetailLimits, instanceSlackAgents, instanceStoreHours, loadInstanceConfig } from "../src/index.js";
 
 const valid = {
   INSTANCE_NAME: "Fuse Jewelry",
@@ -494,5 +494,65 @@ describe("loadInstanceConfig: Slack commands", () => {
     expect(() => loadInstanceConfig({ ...base, SLACK_COMMAND_SIGNING_SECRET: "not-hex" })).toThrow(/32 lowercase hex/);
     expect(() => loadInstanceConfig({ ...base, SLACK_COMMAND_TEAM_ID: "workspace" })).toThrow(/team id/);
     expect(() => loadInstanceConfig({ ...base, SLACK_COMMAND_MEMBERS: "U01AB:god:x" })).toThrow(/role/);
+  });
+});
+
+describe("loadInstanceConfig: the Slack listener", () => {
+  const base = { INSTANCE_NAME: "Example Jewelers", ORGANIZATION_ID: "example-jewelers", INSTANCE_API_KEY: "b".repeat(64), SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres" };
+  // Built at run time so the secrets scan never sees a token-shaped literal; it is not a real token.
+  const fakeBotToken = ["xoxb", "1234", "5678", "abcdef"].join("-");
+  const fakeUserToken = ["xoxp", "user", "token", "value"].join("-");
+  const ops = { SLACK_AGENT_OPS_APP_ID: "A0OPSAPP01", SLACK_AGENT_OPS_SIGNING_SECRET: "a".repeat(32), SLACK_AGENT_OPS_API_KEY: "c".repeat(40) };
+
+  it("is off without agents, on and enabled by default with one, and reads every setting", () => {
+    const off = loadInstanceConfig(base);
+    expect(instanceSlackAgents(off)).toEqual([]);
+    expect(off.SLACK_LISTENER_ENABLED).toBe(true);
+    expect(off.SLACK_FOUNDER_USER_IDS).toEqual([]);
+    const on = loadInstanceConfig({
+      ...base,
+      ...ops,
+      SLACK_AGENT_KARATOS_APP_ID: "A0KARATOS1",
+      SLACK_AGENT_KARATOS_SIGNING_SECRET: "d".repeat(32),
+      SLACK_AGENT_KARATOS_API_KEY: "e".repeat(40),
+      SLACK_AGENT_KARATOS_BOT_TOKEN: fakeBotToken,
+      SLACK_AGENT_KARATOS_BOT_USER_ID: "U0KARATOS1",
+      SLACK_FOUNDER_USER_IDS: "U0FOUNDER1,U0FOUNDER2",
+      SLACK_LISTENER_TEAM_ID: "T0TEAM01",
+      SLACK_LISTENER_IGNORED_USER_IDS: "U0OFFICIAL",
+      SLACK_LISTENER_ENABLED: "false",
+    });
+    expect(instanceSlackAgents(on)).toEqual([
+      { agent: "karatos", appId: "A0KARATOS1", signingSecret: "d".repeat(32), apiKey: "e".repeat(40), botToken: fakeBotToken, botUserId: "U0KARATOS1" },
+      { agent: "ops", appId: "A0OPSAPP01", signingSecret: "a".repeat(32), apiKey: "c".repeat(40) },
+    ]);
+    expect(on.SLACK_LISTENER_ENABLED).toBe(false);
+    expect(on.SLACK_FOUNDER_USER_IDS).toEqual(["U0FOUNDER1", "U0FOUNDER2"]);
+    expect(on.SLACK_LISTENER_IGNORED_USER_IDS).toEqual(["U0OFFICIAL"]);
+  });
+
+  it("refuses a half-set agent, shared keys or apps, and malformed settings, without echoing values", () => {
+    expect(() => loadInstanceConfig({ ...base, SLACK_AGENT_OPS_APP_ID: "A0OPSAPP01" })).toThrow(/SLACK_AGENT_OPS_SIGNING_SECRET: needed.*SLACK_AGENT_OPS_API_KEY: needed/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_AGENT_GROK_BOT_TOKEN: fakeBotToken })).toThrow(/SLACK_AGENT_GROK_APP_ID: needed/);
+    expect(() => loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_OPS_API_KEY: base.INSTANCE_API_KEY })).toThrow(/SLACK_AGENT_OPS_API_KEY: must differ/);
+    expect(() =>
+      loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_GPT_APP_ID: "A0GPTAPP01", SLACK_AGENT_GPT_SIGNING_SECRET: "f".repeat(32), SLACK_AGENT_GPT_API_KEY: ops.SLACK_AGENT_OPS_API_KEY }),
+    ).toThrow(/SLACK_AGENT_GPT_API_KEY: must differ/);
+    expect(() =>
+      loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_GPT_APP_ID: "A0OPSAPP01", SLACK_AGENT_GPT_SIGNING_SECRET: "f".repeat(32), SLACK_AGENT_GPT_API_KEY: "g".repeat(40) }),
+    ).toThrow(/SLACK_AGENT_GPT_APP_ID: another agent/);
+    expect(() => loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_OPS_APP_ID: "app" })).toThrow(/Slack app id/);
+    expect(() => loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_OPS_SIGNING_SECRET: "nope" })).toThrow(/32 lowercase hex/);
+    expect(() => loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_OPS_API_KEY: "short" })).toThrow(/32 random characters/);
+    expect(() => loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_OPS_BOT_TOKEN: fakeUserToken })).toThrow(/xoxb-/);
+    expect(() => loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_OPS_BOT_USER_ID: "bot" })).toThrow(/Slack user id/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_FOUNDER_USER_IDS: "aasim" })).toThrow(/SLACK_FOUNDER_USER_IDS/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_LISTENER_TEAM_ID: "x" })).toThrow(/team id/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_LISTENER_ENABLED: "no" })).toThrow(/SLACK_LISTENER_ENABLED/);
+    try {
+      loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_OPS_BOT_TOKEN: fakeUserToken });
+    } catch (error) {
+      expect((error as Error).message).not.toContain(fakeUserToken);
+    }
   });
 });

@@ -119,7 +119,7 @@ export function verifySlackSignature(secret: string, headers: IncomingMessage["h
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-async function readRaw(req: IncomingMessage, limit: number): Promise<string> {
+export async function readRaw(req: IncomingMessage, limit: number): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {

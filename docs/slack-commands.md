@@ -2,6 +2,8 @@
 
 A business's founders can ask KaratOS for answers, and decide approvals, from Slack. A slash command such as `/karatos ask how were sales yesterday` goes to the instance's `POST /v1/slack/commands`, which checks who sent it, opens a session and a task, runs the task like any agent would, and sends the answer back to the person who asked. Approvals for consequential actions are requested and decided the same way.
 
+To wake the business's own AI agents by @mentioning their bots, see [Slack agents](slack-agents.md).
+
 It is off until an owner sets it up, and it can be turned off at any time by removing `SLACK_COMMAND_SIGNING_SECRET` from the host's secret store and restarting: the route then answers 404.
 
 ## What happens to one command
