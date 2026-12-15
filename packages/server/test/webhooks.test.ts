@@ -683,11 +683,102 @@ describe("the webhook route", () => {
   });
 });
 
+describe("the webhook route, at its edges", () => {
+  it("answers 413 from a declared length alone, closing the connection, without waiting for the body", async () => {
+    const c = caseOf("shopify");
+    vi.setSystemTime(c.at);
+    await start(["shopify"], c.env);
+    const socket = connect((server!.address() as AddressInfo).port, "127.0.0.1");
+    // Declares more than the cap, sends a few bytes and keeps the request open: only the declared length can answer it.
+    socket.write(["POST /v1/webhooks/shopify HTTP/1.1", "host: 127.0.0.1", "content-type: application/json", `content-length: ${WEBHOOK_MAX_BODY_BYTES + 1}`, "", "{}"].join("\r\n"));
+    const head = await new Promise<string>((resolve) => socket.once("data", (d: Buffer) => resolve(d.toString("utf8"))));
+    socket.destroy();
+    expect(head.split(" ")[1]).toBe("413");
+    expect(head.toLowerCase()).toContain("connection: close");
+  });
+
+  it("routes only ids of at most 40 characters", async () => {
+    const receiver = async () => ({ source: "custom", maxBytes: 64, receive: () => ({ ok: false as const }) });
+    const id40 = "a".repeat(40);
+    const id41 = "a".repeat(41);
+    await start([], {}, { receivers: { [id40]: receiver, [id41]: receiver } });
+    const base = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/v1/webhooks/`;
+    expect((await clientFetch(base + id40, { method: "POST", body: "{}" })).status).toBe(401);
+    expect((await clientFetch(base + id41, { method: "POST", body: "{}" })).status).toBe(404);
+  });
+
+  it("answers 401 when a connector's check throws, as for any failed check", async () => {
+    const receiver = async () => ({
+      source: "custom",
+      maxBytes: 64,
+      receive: (): never => {
+        throw new TypeError("malformed signature header");
+      },
+    });
+    const app = await start([], {}, { receivers: { custom: receiver } });
+    const res = await app.call("/v1/webhooks/custom", { method: "POST", body: "{}" });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "unauthorized" });
+    expect(logs.at(-1)).toContain('"outcome":"rejected"');
+  });
+
+  it("logs how many events were stored and how many were duplicates, for each connector", async () => {
+    for (const c of CASES) {
+      vi.setSystemTime(c.at);
+      logs = [];
+      const app = await start([c.id], c.env);
+      const signed = c.delivery();
+      expect((await app.post(c.id, signed)).status, c.id).toBe(200);
+      const first = JSON.parse(logs.at(-1)!) as Record<string, number>;
+      const stored = (await storedEvents(app.memory)).length;
+      expect(stored, c.id).toBeGreaterThan(0);
+      expect(first, c.id).toMatchObject({ events: stored, ingested: stored, duplicates: 0, deadLettered: 0 });
+      server!.close();
+    }
+    // A redelivery that passes the connector's checks is counted as duplicates, not stored again.
+    const c = caseOf("shopify");
+    vi.setSystemTime(c.at);
+    const app = await start(["shopify"], c.env);
+    const signed = c.delivery();
+    await app.post("shopify", signed);
+    await app.post("shopify", signed);
+    const stored = (await storedEvents(app.memory)).length;
+    expect(JSON.parse(logs.at(-1)!)).toMatchObject({ events: stored, ingested: 0, duplicates: stored });
+  });
+
+  it("prefers SQUARE_WEBHOOK_URL over PUBLIC_BASE_URL when both are set", async () => {
+    const c = caseOf("square");
+    vi.setSystemTime(c.at);
+    const app = await start(["square"], { ...c.env, SQUARE_WEBHOOK_URL: `${BASE}/v1/webhooks/square` }, { publicBaseUrl: "https://other.example.test" });
+    expect((await app.post("square", c.delivery())).status).toBe(200);
+  });
+
+  it("keeps taking website forms when TYPEFORM_WEBHOOK_SECRET is set without the rest of Typeform, and turns down Typeform's deliveries", async () => {
+    const c = caseOf("custom_forms");
+    vi.setSystemTime(c.at);
+    const typeformSecret = secret("tf");
+    const app = await start(["custom_forms"], { ...c.env, TYPEFORM_WEBHOOK_SECRET: typeformSecret });
+    expect((await app.post("custom_forms", c.delivery())).status).toBe(200);
+    const body = JSON.stringify({ event_id: "01TESTEVENT", event_type: "form_response", form_response: { form_id: "TestForm1", token: "tok000002testxxxxxxxx" } });
+    expect((await app.post("custom_forms", { body, headers: { "typeform-signature": `sha256=${hmac(typeformSecret, body).toString("base64")}` } })).status).toBe(401);
+  });
+
+  it("tries to build a connector again after it failed to build", async () => {
+    const c = caseOf("wix");
+    vi.setSystemTime(c.at);
+    const make = vi.spyOn(WEBHOOK_ADAPTERS.wix!, "make");
+    const app = await start(["wix"], { ...c.env, WIX_WEBHOOK_PUBLIC_KEY: "not a key" });
+    await app.post("wix", c.delivery());
+    await app.post("wix", c.delivery());
+    expect(make).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("PUBLIC_BASE_URL", () => {
   it("is an https base with no query, fragment or user, and no trailing slash", () => {
     expect(parsePublicBaseUrl("https://brain.example.test/")).toBe("https://brain.example.test");
     expect(parsePublicBaseUrl(" https://example.test/brain// ")).toBe("https://example.test/brain");
-    for (const bad of ["http://brain.example.test", "brain.example.test", "https://u:p@brain.example.test", "https://brain.example.test/?a=1", "https://brain.example.test/#x", "https://brain.example.test?"]) {
+    for (const bad of ["http://brain.example.test", "brain.example.test", "https://u:p@brain.example.test", "https://brain.example.test/?a=1", "https://brain.example.test/#x", "https://brain.example.test?", "https://brain.example.test#"]) {
       expect(() => parsePublicBaseUrl(bad), bad).toThrow(/PUBLIC_BASE_URL/);
     }
     expect(webhookUrl("https://brain.example.test", "square")).toBe("https://brain.example.test/v1/webhooks/square");
