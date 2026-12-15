@@ -8,6 +8,9 @@ KEY=$(openssl rand -hex 32)
 SUPPORT_KEY=$(openssl rand -hex 32)
 NAME=brain-smoke
 export INSTANCE_NAME="Smoke Test Jewelers" ORGANIZATION_ID=smoke-test INSTANCE_API_KEY="$KEY" SUPPORT_API_KEY="$SUPPORT_KEY" SUPABASE_DB_URL="$DB_URL" PORT=8080
+# Signed website forms are taken at /v1/webhooks/custom_forms with only the instance's own keys (docs/webhooks.md).
+FORM_SECRET=$(openssl rand -hex 32)
+export ENABLED_INTEGRATIONS=custom_forms WEBHOOK_SIGNING_SECRET="$FORM_SECRET" CUSTOMER_REF_KEY="$(openssl rand -hex 32)" PUBLIC_BASE_URL=https://brain.example.test
 
 if [ "$IMAGE" = "local" ]; then
   LOG=$(mktemp)
@@ -17,7 +20,8 @@ if [ "$IMAGE" = "local" ]; then
 else
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run -d --name "$NAME" --network host \
-    -e INSTANCE_NAME -e ORGANIZATION_ID -e INSTANCE_API_KEY -e SUPPORT_API_KEY -e SUPABASE_DB_URL -e PORT "$IMAGE" >/dev/null
+    -e INSTANCE_NAME -e ORGANIZATION_ID -e INSTANCE_API_KEY -e SUPPORT_API_KEY -e SUPABASE_DB_URL -e PORT \
+    -e ENABLED_INTEGRATIONS -e WEBHOOK_SIGNING_SECRET -e CUSTOMER_REF_KEY -e PUBLIC_BASE_URL "$IMAGE" >/dev/null
   trap 'docker logs "$NAME"; docker rm -f "$NAME" >/dev/null' EXIT
 fi
 
@@ -54,6 +58,16 @@ expect 2 "$(psql "$DB_URL" -tAc "select count(*) from dead_letter_events where o
 expect t "$(psql "$DB_URL" -tAc "select count(*) > 0 from signals where organization_id = 'smoke-test' and kind like 'sale.%'")" "retail signals stored"
 # The manual run above, plus any scheduled run (the daily brief reasons first when the instance starts after its hour).
 expect t "$(psql "$DB_URL" -tAc "select count(*) >= 1 from reasoning_runs where organization_id = 'smoke-test'")" "reasoning run stored"
+
+# Vendors' webhooks: a signed website form is stored once; a bad signature is 401 and an integration that isn't on 404.
+FORM='{"id":"sub_smoke_1","form":"repair-intake","submittedAt":"2026-10-01T12:00:00Z","kind":"repair_intake","fields":{"item type":"Ring"}}'
+T=$(date +%s)
+SIG=$(printf '%s.%s' "$T" "$FORM" | openssl dgst -sha256 -hmac "$FORM_SECRET" -hex | sed 's/^.* //')
+expect 200 "$(post /v1/webhooks/custom_forms "$FORM" -H "x-karatos-timestamp: $T" -H "x-karatos-signature: v1=$SIG")" "signed form webhook"
+expect 200 "$(post /v1/webhooks/custom_forms "$FORM" -H "x-karatos-timestamp: $T" -H "x-karatos-signature: v1=$SIG")" "replayed form webhook"
+expect 401 "$(post /v1/webhooks/custom_forms "$FORM" -H "x-karatos-timestamp: $T" -H "x-karatos-signature: v1=${SIG/a/b}0")" "form webhook with a bad signature"
+expect 404 "$(post /v1/webhooks/shopify "$FORM")" "webhook for an integration that isn't on"
+expect 1 "$(psql "$DB_URL" -tAc "select count(*) from events where organization_id = 'smoke-test' and source = 'custom_forms'")" "form webhook stored once"
 
 # Support access: the support key reaches the status (wired to Postgres) and nothing else.
 get() { curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $2" "http://127.0.0.1:8080$1"; }

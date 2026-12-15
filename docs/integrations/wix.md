@@ -65,7 +65,7 @@ A line without a SKU becomes `wix-variant-<id>`, `wix-product-<id>` or `wix-line
 5. `iss` when present;
 6. that the event is for this site's app instance.
 
-Wix retries a delivery for up to about 47 hours and may send one event more than once. `WixReplayGuard` handles each event ID once within 49 hours. An event older than 48 hours gives no events, since the sync reads it instead. The event keys are the sync's own, so a replay stores nothing twice even after a restart. Order, contact and V3 inventory item events become events. Product events carry no variants (V3) or only the changed fields (V1), and deletions carry only an ID, so they are a prompt to sync. The instance doesn't take webhooks yet; the scheduled sync picks every change up.
+Wix retries a delivery for up to about 47 hours and may send one event more than once. `WixReplayGuard` handles each event ID once within 49 hours. An event older than 48 hours gives no events, since the sync reads it instead. The event keys are the sync's own, so a replay stores nothing twice even after a restart. Order, contact and V3 inventory item events become events. Product events carry no variants (V3) or only the changed fields (V1), and deletions carry only an ID, so they are a prompt to sync. The instance takes them at `PUBLIC_BASE_URL/v1/webhooks/wix`, through the connector's own check, as [webhooks](../webhooks.md) describes, with `WixReplayGuard` in front of `handleWebhook`; subscribe the app's webhooks with that callback URL. The scheduled sync picks every change up too.
 
 **Testing.** Until a Wix dev site is set up, the tests run against a mock built from Wix's docs (`packages/testkit/src/mocks/wix.ts`). The mock:
 

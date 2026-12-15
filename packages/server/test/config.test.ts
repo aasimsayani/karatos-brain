@@ -64,6 +64,16 @@ describe("loadInstanceConfig", () => {
     for (const bad of ["4", "1441", "1.5", "soon"]) expect(() => loadInstanceConfig({ ...valid, SYNC_INTERVAL_MINUTES: bad })).toThrow(/SYNC_INTERVAL_MINUTES/);
   });
 
+  it("reads where vendors reach the instance, and how many webhook deliveries a minute each integration may make", () => {
+    expect(loadInstanceConfig(valid).PUBLIC_BASE_URL).toBeUndefined();
+    expect(loadInstanceConfig(valid).WEBHOOK_RATE_LIMIT_PER_MINUTE).toBe(600);
+    expect(loadInstanceConfig({ ...valid, PUBLIC_BASE_URL: "https://brain.example.test/" }).PUBLIC_BASE_URL).toBe("https://brain.example.test");
+    expect(loadInstanceConfig({ ...valid, PUBLIC_BASE_URL: "https://example.test/brain" }).PUBLIC_BASE_URL).toBe("https://example.test/brain");
+    for (const bad of ["http://brain.example.test", "https://brain.example.test/?k=1", "brain"]) expect(() => loadInstanceConfig({ ...valid, PUBLIC_BASE_URL: bad }), bad).toThrow(/PUBLIC_BASE_URL/);
+    for (const n of [1, 100_000]) expect(loadInstanceConfig({ ...valid, WEBHOOK_RATE_LIMIT_PER_MINUTE: String(n) }).WEBHOOK_RATE_LIMIT_PER_MINUTE).toBe(n);
+    for (const bad of ["0", "100001", "1.5", "lots"]) expect(() => loadInstanceConfig({ ...valid, WEBHOOK_RATE_LIMIT_PER_MINUTE: bad }), bad).toThrow(/WEBHOOK_RATE_LIMIT_PER_MINUTE/);
+  });
+
   it("keeps raw vendor data 30 days unless told otherwise, from 1 to 365 days", () => {
     expect(loadInstanceConfig(valid).RAW_RETENTION_DAYS).toBe(30);
     expect(loadInstanceConfig({ ...valid, RAW_RETENTION_DAYS: "1" }).RAW_RETENTION_DAYS).toBe(1);

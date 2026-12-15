@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -96,6 +96,10 @@ describe("main: the running instance", () => {
       BENCH_METAL_LOSS_PERCENT: "5",
       FILE_SEARCH_EXCLUDE: "dropbox, google_workspace:HR",
       BACKUP_MAX_AGE_HOURS: "48",
+      // Stripe's webhooks are taken at PUBLIC_BASE_URL/v1/webhooks/stripe; Shopify's aren't set up.
+      STRIPE_SECRET_KEY: ["rk", "test", "0".repeat(24)].join("_"),
+      STRIPE_WEBHOOK_SECRET: ["whsec", "main", "0".repeat(24)].join("_"),
+      PUBLIC_BASE_URL: "https://brain.example.test",
     });
     await import("../src/main.js");
 
@@ -357,6 +361,22 @@ describe("main: go-live readiness", () => {
     expect(first.verdict).toBe("not_ready");
     expect(first.check("connector.shopify.settings")).toMatchObject({ status: "fail", reason: "Shopify isn't syncing: missing SHOPIFY_SHOP_DOMAIN" });
     expect(first.check("connector.stripe.import")?.status).toBe("fail");
+    expect(first.check("connector.stripe.webhooks")).toMatchObject({ status: "pass", reason: "Stripe's webhooks are taken at /v1/webhooks/stripe, each checked against its signature" });
+    expect(first.check("connector.shopify.webhooks")).toMatchObject({ status: "not_applicable" });
+    expect(first.check("connector.shopify.webhooks")?.reason).toContain("SHOPIFY_WEBHOOK_SECRET");
+
+    // The webhook route, wired to the same pipeline and Postgres: a signed Stripe delivery is stored once; Shopify's path,
+    // not set up, answers 404 like any unknown one; a bad signature 401.
+    const t = Math.floor(Date.now() / 1000);
+    const event = JSON.stringify({ id: "evt_main1", object: "event", type: "customer.created", created: t, data: { object: { id: "cus_main1", object: "customer", created: t } } });
+    const signature = `t=${t},v1=${createHmac("sha256", process.env.STRIPE_WEBHOOK_SECRET!).update(`${t}.${event}`).digest("hex")}`;
+    const deliver = (path: string, headers: Record<string, string>) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: event });
+    expect((await deliver("/v1/webhooks/stripe", { "stripe-signature": signature })).status).toBe(200);
+    expect((await deliver("/v1/webhooks/stripe", { "stripe-signature": signature })).status).toBe(200);
+    expect((await deliver("/v1/webhooks/stripe", { "stripe-signature": signature.replace("v1=", "v1=0") })).status).toBe(401);
+    expect((await deliver("/v1/webhooks/shopify", {})).status).toBe(404);
+    const stored = await db.current!.query<{ n: number }>("select count(*)::int as n from events where organization_id = $1 and source = 'stripe'", [process.env.ORGANIZATION_ID]);
+    expect(stored.rows[0]!.n).toBe(1);
     expect(first.check("verify")).toMatchObject({ status: "warn" });
     expect(first.check("monitoring")?.status).toBe("pass");
     // A Supabase database whose operator hasn't said the host takes backups, and has recorded none.

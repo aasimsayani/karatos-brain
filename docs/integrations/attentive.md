@@ -11,7 +11,7 @@ Takes Attentive's webhooks, and nothing else. Attentive's API has no read-only a
 
 1. In Attentive, open the integrations page and choose **Create App**. Name it KaratOS, give a contact email, and leave **every API permission at No Access**. Attentive shows an API key once; don't keep it, as KaratOS never uses one.
 2. Open the app's **Webhooks** tab and turn on **Event Webhook Status**.
-3. Choose **Universal webhook** and enter the instance's webhook URL, which must be https.
+3. Choose **Universal webhook** and enter the instance's webhook URL, `PUBLIC_BASE_URL/v1/webhooks/attentive` (such as `https://brain.example.test/v1/webhooks/attentive`; see [webhooks](../webhooks.md)).
 4. Copy the **signing key** straight into the host's secret store as `ATTENTIVE_WEBHOOK_SECRET`.
 5. Under **Select events to post to URL**, pick `email.subscribed`, `sms.subscribed`, `email.unsubscribed`, `sms.unsubscribed`, `email.sent`, `sms.sent`, `email.opened`, `email.message_link_click`, `sms.message_link_click` and `sms.inbound_message`. Leave `custom_attribute.set` off: it is dropped. Attentive asks that each event type go to one app only, and that a URL take only the events it needs ([best practices](https://docs.attentive.com/docs/best-practices)).
 6. Save, then use **Send test event** and check the instance answered 200.
@@ -35,7 +35,7 @@ To turn KaratOS off, switch off Event Webhook Status, or delete the app.
 
 **Dead letters.** A verified delivery that doesn't read is dead-lettered listing what was wrong, with nothing from the body but its event type: a body that isn't a JSON object, an event type the payloads page doesn't list, a timestamp that isn't Unix milliseconds, a subscriber without an `external_id` that reads, or a sent, opened or clicked message without an id.
 
-**Sync.** There is nothing to import or sync: both passes end at once, so a scheduled run is a quiet success. Attentive's history from before the webhook was turned on is never read. The instance doesn't take webhooks yet; until it does, the connector's `verifyWebhook` and `handleWebhook` are what its webhook route will call.
+**Sync.** There is nothing to import or sync: both passes end at once, so a scheduled run is a quiet success. Attentive's history from before the webhook was turned on is never read. Deliveries reach the instance at `PUBLIC_BASE_URL/v1/webhooks/attentive`, where the route calls the connector's `verifyWebhook` and then `handleWebhook` (see [webhooks](../webhooks.md)).
 
 **Writes.** Subscribing and unsubscribing a person (`attentive:subscribe_user`, `attentive:unsubscribe_user`), sending a message (`attentive:send_message`) and setting a custom attribute (`attentive:set_custom_attribute`) are declared behind the write gate, needing approval each time, and turned down while writes are off. The connector has no client and no key to send them with.
 

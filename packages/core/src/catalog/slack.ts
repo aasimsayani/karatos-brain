@@ -3,7 +3,7 @@ import type { ConnectorCatalogEntry } from "../integrations.js";
 /** The catalog fields this connector sets: what it is now that it's built, and what it gives the business. */
 export default {
   status: "built",
-  note: "Bot token with read scopes only, as an internal app made in the business's own workspace. Since May 2025 an app distributed outside the Slack Marketplace may read history only once a minute, 15 messages at a time, so a five-year import needs the internal app. Events API webhooks are verified but the instance doesn't take them yet; the scheduled sync reads the same messages",
+  note: "Bot token with read scopes only, as an internal app made in the business's own workspace. Since May 2025 an app distributed outside the Slack Marketplace may read history only once a minute, 15 messages at a time, so a five-year import needs the internal app. Events API webhooks are taken at /v1/webhooks/slack once SLACK_SIGNING_SECRET is set; the scheduled sync reads the same messages",
   capabilities: [
     "Imports five years of messages and threads from the channels the KaratOS app is invited to, and nothing else",
     "Keeps who posted, when, in which channel and thread, with reply, file and reaction counts",
