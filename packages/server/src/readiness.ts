@@ -6,6 +6,7 @@ import { scrubSupportText, supportLabel, type DeadLetterCount, type SupportDiagn
 import { HISTORICAL_COMPLETE, type SkippedIntegration, type SyncStatus } from "./sync.js";
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, type ThresholdSettings } from "./thresholds.js";
 import { VERIFIABLE_SYSTEMS } from "./verify.js";
+import { WEBHOOK_PATH_PREFIX, type WebhookRouteStatus } from "./webhooks.js";
 
 /**
  * Go-live readiness: one answer to "is this instance ready to go live, and if
@@ -65,6 +66,11 @@ export interface ReadinessSetting {
 export interface ReadinessWebhookSecrets {
   names: string[];
   set: string[];
+  /**
+   * For an integration the webhook route can take: whether it takes this one's deliveries (receiving) or still
+   * needs settings (missing, with their names). Absent for integrations the route doesn't take.
+   */
+  route?: { status: "receiving" } | { status: "missing"; missing: string[] };
 }
 
 /** What readiness learns about the settings at startup, from the manifest and the environment: names and statuses only. */
@@ -161,9 +167,17 @@ const WEBHOOK_SECRET = /(WEBHOOK|SIGNING|SIGNATURE|VERIFIER|VERIFICATION)/;
  * enabled integration uses, with its status, and each enabled integration's
  * webhook signing settings. Names and statuses only; no value leaves here.
  */
-export function readinessSetup(manifest: SecretsManifest | null, env: Readonly<Record<string, string | undefined>>, enabledIntegrations: readonly string[]): ReadinessSetup {
+export function readinessSetup(
+  manifest: SecretsManifest | null,
+  env: Readonly<Record<string, string | undefined>>,
+  enabledIntegrations: readonly string[],
+  route: WebhookRouteStatus = { receiving: [], skipped: [] },
+): ReadinessSetup {
   const enabled = [...new Set(enabledIntegrations)];
   const webhooks: Record<string, ReadinessWebhookSecrets> = {};
+  // What the webhook route takes, worked out at startup from the same settings.
+  for (const id of route.receiving) webhooks[id] = { names: [], set: [], route: { status: "receiving" } };
+  for (const { id, missing } of route.skipped) webhooks[id] = { names: [], set: [], route: { status: "missing", missing: [...missing] } };
   if (!manifest) return { settings: null, webhooks };
   const plan = planSecrets(manifest, { ...env }, { purposes: ["instance", "migrations"], integrations: enabled });
   const settings: ReadinessSetting[] = [];
@@ -322,19 +336,27 @@ function connectorChecks(f: ConnectorFacts, sources: ReadinessSources): Readines
 
   checks.push(deadLetterCheck(`connector.${id}.dead_letters`, id, name, f.deadLetters));
 
-  // Webhooks: the instance doesn't take them yet, so a signing secret only says they could be verified.
+  // Webhooks: taken at /v1/webhooks/<id> for the integrations the route adapts, once their settings are set.
   const spec = INTEGRATIONS.find((i) => i.id === id);
   const secrets = sources.setup.webhooks[id];
-  if (!spec?.webhooks) {
+  const path = `${WEBHOOK_PATH_PREFIX}${id}`;
+  if (secrets?.route?.status === "receiving") {
+    checks.push(check("connector", `connector.${id}.webhooks`, id, "pass", `${name}'s webhooks are taken at ${path}, each checked against its signature`, null));
+  } else if (secrets?.route?.status === "missing" && secrets.set.length) {
+    const needs = list(secrets.route.missing);
+    checks.push(
+      check("connector", `connector.${id}.webhooks`, id, "warn", `${list(secrets.set)} is set, but ${name}'s webhooks are answered 404 until ${needs} is set too; the scheduled sync reads every change meanwhile`, `set ${needs}, or point ${name}'s webhooks away from the instance`),
+    );
+  } else if (secrets?.route?.status === "missing") {
+    const needs = list(secrets.route.missing);
+    checks.push(check("connector", `connector.${id}.webhooks`, id, "not_applicable", `${name}'s webhooks aren't set up (${needs} isn't set); the scheduled sync reads every change`, `to take ${name}'s webhooks, set ${needs} and register PUBLIC_BASE_URL${path} with ${name}`));
+  } else if (!spec?.webhooks) {
     checks.push(check("connector", `connector.${id}.webhooks`, id, "not_applicable", `${name} doesn't send webhooks KaratOS uses; the scheduled sync reads every change`, null));
   } else if (!secrets?.names.length) {
     checks.push(check("connector", `connector.${id}.webhooks`, id, "not_applicable", `no webhook signing setting is listed for ${name}; the scheduled sync reads every change`, null));
-  } else if (secrets.set.length) {
-    checks.push(check("connector", `connector.${id}.webhooks`, id, "pass", `${list(secrets.set)} is set, so ${name}'s webhooks can be verified; the scheduled sync reads every change meanwhile`, null));
   } else {
-    checks.push(
-      check("connector", `connector.${id}.webhooks`, id, "not_applicable", `${list(secrets.names)} isn't set; the instance doesn't take webhooks yet, and the scheduled sync reads every change`, `set ${list(secrets.names)} before pointing ${name}'s webhooks at the instance`),
-    );
+    // The route doesn't take this integration's webhooks: a signing setting alone changes nothing.
+    checks.push(check("connector", `connector.${id}.webhooks`, id, "not_applicable", `the instance doesn't take ${name}'s webhooks; the scheduled sync reads every change`, null));
   }
   return checks;
 }
@@ -600,7 +622,7 @@ export const SUPPORT_READINESS_PHRASES: Readonly<Record<string, Phrases>> = {
   "connector.*.import": { pass: "historical import finished", fail: "historical import hasn't finished", not_applicable: "isn't syncing, so no import" },
   "connector.*.sync": { pass: "synced recently", warn: "no recent sync", fail: "last sync failed", not_applicable: "isn't syncing" },
   "connector.*.dead_letters": DEAD_LETTER_PHRASES,
-  "connector.*.webhooks": { pass: "webhook signing is set", not_applicable: "webhooks aren't used; the scheduled sync reads every change" },
+  "connector.*.webhooks": { pass: "webhooks are taken, each checked against its signature", warn: "a webhook setting is set but another it needs isn't", not_applicable: "webhooks aren't used; the scheduled sync reads every change" },
   dead_letters: DEAD_LETTER_PHRASES,
   departments: { pass: "departments turned on have the data their rules need", fail: "no department turned on has the data its rules need" },
   "department.*": { pass: "has the data its rules need and the rules ran", warn: "lacks data, or the rules haven't run over it yet", fail: "has none of the data its rules need", not_applicable: "has no known data needs" },

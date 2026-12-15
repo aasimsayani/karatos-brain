@@ -83,6 +83,8 @@ brain.example.com {
 
 Set `KARATOS_BIND=0.0.0.0` in `settings.env` only when the proxy runs on another machine on a private network, and firewall the port.
 
+Vendors that push changes (Shopify, Stripe, Square and the others in [webhooks](../webhooks.md)) reach the instance through the same proxy. Set `PUBLIC_BASE_URL` in `instance.env` to the address the proxy serves, such as `https://brain.example.com`, and run `scripts/install.sh` again; each vendor's webhook URL is then `PUBLIC_BASE_URL/v1/webhooks/<integration>`. The instance never works that address out from the request's `Host` or `X-Forwarded-*` headers, so a proxy that rewrites them changes nothing. Only `/v1/webhooks/` needs to be reachable from the internet for webhooks; a proxy can keep every other path to your own network.
+
 ## Upgrading
 
 ```bash

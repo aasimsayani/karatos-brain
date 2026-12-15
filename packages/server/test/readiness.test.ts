@@ -26,6 +26,7 @@ import {
   type ReadinessCheck,
   type ReadinessReport,
   type ReadinessSetting,
+  type ReadinessSetup,
   type ReadinessSources,
   type SupportReadiness,
   type SupportReasoningStatus,
@@ -149,7 +150,7 @@ async function readyInstance(organizationId = ORG) {
   const backupRuns = new InMemoryBackupRunStore();
   await backupRuns.saveBackupRun(backedUp(organizationId));
   const options: Partial<ReadinessSources> = {
-    setup: { settings: ALL_SET, webhooks: { shopify: { names: ["SHOPIFY_WEBHOOK_SECRET"], set: ["SHOPIFY_WEBHOOK_SECRET"] } } },
+    setup: { settings: ALL_SET, webhooks: { shopify: { names: ["SHOPIFY_WEBHOOK_SECRET"], set: ["SHOPIFY_WEBHOOK_SECRET"], route: { status: "receiving" } } } },
     enabledIntegrations: ["shopify"],
     syncStatus: [synced("shopify", hoursAgo(1))],
     reasoning: reasoningRan(hoursAgo(0.5)),
@@ -223,7 +224,7 @@ describe("readiness: a half-connected instance", () => {
       sources(memory, {
         setup: {
           settings: [...ALL_SET, { name: "STRIPE_SECRET_KEY", status: "invalid", required: true, instance: false, integrations: ["stripe"] }],
-          webhooks: { stripe: { names: ["STRIPE_WEBHOOK_SECRET"], set: [] } },
+          webhooks: { stripe: { names: ["STRIPE_WEBHOOK_SECRET"], set: [], route: { status: "missing", missing: ["STRIPE_WEBHOOK_SECRET"] } } },
         },
         enabledIntegrations: ["shopify", "stripe", "square"],
         skipped: [{ id: "square", reason: "missing SQUARE_APPLICATION_ID" }],
@@ -270,7 +271,11 @@ describe("readiness: a half-connected instance", () => {
     expect(checks["connector.stripe.sync"]!.reason).toBe("Stripe's last sync failed 2 hours ago: Error: vendor answered 500 for https://api.example.test/[redacted]");
     expect(checks["connector.stripe.import"]!.reason).toMatch(/^Stripe's historical import hasn't finished; its last attempt failed: /);
     expect(checks["connector.stripe.settings"]!.reason).toBe("Stripe is syncing, but STRIPE_SECRET_KEY isn't in the expected form");
-    expect(checks["connector.stripe.webhooks"]!.nextStep).toBe("set STRIPE_WEBHOOK_SECRET before pointing Stripe's webhooks at the instance");
+    expect(checks["connector.stripe.webhooks"]).toMatchObject({
+      status: "not_applicable",
+      reason: "Stripe's webhooks aren't set up (STRIPE_WEBHOOK_SECRET isn't set); the scheduled sync reads every change",
+      nextStep: "to take Stripe's webhooks, set STRIPE_WEBHOOK_SECRET and register PUBLIC_BASE_URL/v1/webhooks/stripe with Stripe",
+    });
     expect(checks["connector.square.settings"]).toMatchObject({ reason: "Square isn't syncing: missing SQUARE_APPLICATION_ID" });
     expect(checks.dead_letters!.reason).toBe("2 dead letters from other sources; most: unknown_type 1, unparseable 1");
     expect(checks["department.sales"]!.reason).toBe("sales has sales (newest from 3 hours ago); the rules last ran 30 minutes ago");
@@ -315,7 +320,7 @@ describe("readiness: a fully ready instance", () => {
     expect(report.moreSteps).toBe(0);
     const checks = byId(report);
     expect(checks["connector.shopify.sync"]!.reason).toBe("Shopify synced 1 hour ago (incremental, 4 new)");
-    expect(checks["connector.shopify.webhooks"]).toMatchObject({ status: "pass" });
+    expect(checks["connector.shopify.webhooks"]).toMatchObject({ status: "pass", reason: "Shopify's webhooks are taken at /v1/webhooks/shopify, each checked against its signature" });
     expect(checks.verify).toMatchObject({ status: "pass", reason: "the last sync verification (5 hours ago, 2026-11-20 to 2026-12-03) matched shopify", ageHours: 5 });
     expect(checks.thresholds).toMatchObject({ status: "pass", reason: "the store's history agrees with the current settings on all 1 thresholds it can suggest" });
     expect(checks.reasoning).toMatchObject({ reason: "scheduled reasoning is on, every 60 minutes at most; the rules last finished 30 minutes ago", at: hoursAgo(0.5), ageHours: 0.5 });
@@ -378,6 +383,23 @@ describe("readiness: a fully ready instance", () => {
     const shopify = byId(await readReadiness(sources(memory, { ...options, setup: { settings: [ok("INSTANCE_NAME"), { name: "SHOPIFY_WEBHOOK_SECRET", status: "missing", required: true, instance: false, integrations: ["shopify"] }], webhooks: {} } })));
     expect(shopify["connector.shopify.settings"]).toMatchObject({ status: "warn", reason: "Shopify is syncing, but SHOPIFY_WEBHOOK_SECRET isn't set" });
     expect(shopify["connector.shopify.webhooks"]).toMatchObject({ status: "not_applicable", reason: "no webhook signing setting is listed for Shopify; the scheduled sync reads every change" });
+  });
+
+  it("says whether the webhook route takes each integration's deliveries, and what it still needs", async () => {
+    const { memory, options } = await readyInstance();
+    const webhooks = async (shopify: ReadinessSetup["webhooks"][string]) => byId(await readReadiness(sources(memory, { ...options, setup: { settings: ALL_SET, webhooks: { shopify } } })));
+    // A signing setting set, but another the route needs missing: Shopify's deliveries would be answered 404.
+    const half = await webhooks({ names: ["SHOPIFY_WEBHOOK_SECRET"], set: ["SHOPIFY_WEBHOOK_SECRET"], route: { status: "missing", missing: ["SHOPIFY_SHOP_DOMAIN"] } });
+    expect(half["connector.shopify.webhooks"]).toMatchObject({
+      status: "warn",
+      reason: "SHOPIFY_WEBHOOK_SECRET is set, but Shopify's webhooks are answered 404 until SHOPIFY_SHOP_DOMAIN is set too; the scheduled sync reads every change meanwhile",
+      nextStep: "set SHOPIFY_SHOP_DOMAIN, or point Shopify's webhooks away from the instance",
+    });
+    // A signing setting for an integration the route doesn't take changes nothing.
+    const hubspot = byId(await readReadiness(sources(memory, { ...options, enabledIntegrations: ["shopify", "hubspot"], setup: { settings: ALL_SET, webhooks: { hubspot: { names: ["HUBSPOT_WEBHOOK_SECRET"], set: ["HUBSPOT_WEBHOOK_SECRET"] } } } })));
+    expect(hubspot["connector.hubspot.webhooks"]).toMatchObject({ status: "not_applicable", reason: "the instance doesn't take hubspot's webhooks; the scheduled sync reads every change", nextStep: null });
+    const support = supportReadiness(await readReadiness(sources(memory, { ...options, setup: { settings: ALL_SET, webhooks: { shopify: { names: ["SHOPIFY_WEBHOOK_SECRET"], set: ["SHOPIFY_WEBHOOK_SECRET"], route: { status: "missing", missing: ["SHOPIFY_SHOP_DOMAIN"] } } } } })));
+    expect(support.checks.find((c) => c.id === "connector.shopify.webhooks")).toMatchObject({ status: "warn", reason: "a webhook setting is set but another it needs isn't" });
   });
 
   it("knows which connectors send no webhooks, and when no department is on", async () => {
@@ -554,6 +576,12 @@ describe("readiness: setup from the manifest", () => {
     expect(readinessSetup(null, env, ["stripe"])).toEqual({ settings: null, webhooks: {} });
     // Square's webhook URL is a setting beside its signature key, not a secret that verifies deliveries.
     expect(readinessSetup(MANIFEST, env, ["square"]).webhooks.square).toEqual({ names: ["SQUARE_WEBHOOK_SIGNATURE_KEY"], set: [] });
+    // What the webhook route takes is added beside the signing settings, also with the manifest unread.
+    const route = { receiving: ["stripe"], skipped: [{ id: "shopify", missing: ["SHOPIFY_WEBHOOK_SECRET"] }] };
+    const routed = readinessSetup(MANIFEST, env, ["stripe", "shopify"], route);
+    expect(routed.webhooks.stripe).toEqual({ names: ["STRIPE_WEBHOOK_SECRET"], set: ["STRIPE_WEBHOOK_SECRET"], route: { status: "receiving" } });
+    expect(routed.webhooks.shopify).toEqual({ names: ["SHOPIFY_WEBHOOK_SECRET"], set: [], route: { status: "missing", missing: ["SHOPIFY_WEBHOOK_SECRET"] } });
+    expect(readinessSetup(null, env, ["stripe"], route).webhooks).toEqual({ stripe: { names: [], set: [], route: { status: "receiving" } }, shopify: { names: [], set: [], route: { status: "missing", missing: ["SHOPIFY_WEBHOOK_SECRET"] } } });
   });
 
   it("knows the self-hosted stack's database", () => {

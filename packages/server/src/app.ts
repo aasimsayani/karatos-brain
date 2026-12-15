@@ -18,6 +18,7 @@ import { SLACK_AGENT_API_PREFIX, SLACK_EVENTS_PATH, slackAgentHandlers, type Bra
 import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, THRESHOLD_MIN_DAYS, type ThresholdSettings } from "./thresholds.js";
 import { readReadiness, supportReadiness, type ReadinessOptions, type SupportReadiness } from "./readiness.js";
+import { sendWebhookReply, WEBHOOK_PATH_PREFIX, webhookHandler, type BrainWebhookSettings } from "./webhooks.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -97,6 +98,14 @@ export interface BrainAppOptions {
    * answer 404. See docs/slack-agents.md.
    */
   slackAgents?: BrainSlackAgentsOptions;
+  /**
+   * Vendors' webhooks at POST /v1/webhooks/<integration>, authenticated by
+   * each vendor's own signature instead of the instance key, for turned-on
+   * integrations with their webhook settings only; any other id answers 404,
+   * as if the route weren't there. Without it every such path answers 404.
+   * See docs/webhooks.md.
+   */
+  webhooks?: BrainWebhookSettings;
 }
 
 export interface BrainBriefOptions {
@@ -194,6 +203,7 @@ export function createBrainApp(options: BrainAppOptions): RequestListener {
   const routes = brainRoutes(options);
   const slack = options.slack ? slackCommandHandler(options, brainOperations(options), options.slack) : null;
   const slackAgents = options.slackAgents ? slackAgentHandlers(options.organizationId, options.slackAgents) : null;
+  const webhooks = options.webhooks ? webhookHandler({ ...options.webhooks, pipeline: options.pipeline, memory: options.memory, organizationId: options.organizationId }) : null;
 
   return (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -225,6 +235,14 @@ export function createBrainApp(options: BrainAppOptions): RequestListener {
     // The agents' queue API takes each agent's own key, never the instance key.
     if (path.startsWith(SLACK_AGENT_API_PREFIX) && slackAgents) {
       respond(res, slackAgents.agentApi(req, url));
+      return;
+    }
+
+    // Vendors' deliveries carry the vendor's signature, never the instance key.
+    if (path.startsWith(WEBHOOK_PATH_PREFIX) && webhooks) {
+      void webhooks(req, path, url.searchParams)
+        .then((reply) => sendWebhookReply(res, reply, API_SECURITY_HEADERS))
+        .catch(() => res.destroy());
       return;
     }
 

@@ -126,6 +126,7 @@ start() {
   say "  2. Connect a system: add its id to ENABLED_INTEGRATIONS in instance.env, add its settings (listed at the"
   say "     end of that file, with the doc for each), and run scripts/install.sh again."
   say "  3. Put HTTPS in front before another machine reaches it: docs/deployment/self-hosted.md#https"
+  say "     For vendors' webhooks, set PUBLIC_BASE_URL in instance.env to that https address: docs/webhooks.md"
   say "  4. Back up with scripts/install.sh backup, and upgrade with scripts/install.sh upgrade."
 }
 

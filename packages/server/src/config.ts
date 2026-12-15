@@ -43,6 +43,7 @@ import {
   type StoreHours,
 } from "@karatos/retail";
 import { INSTANCE_DEPARTMENTS } from "./brain.js";
+import { DEFAULT_WEBHOOK_RATE_LIMIT, parsePublicBaseUrl } from "./webhooks.js";
 import { READINESS_BACKUP_MAX_AGE_HOURS } from "./readiness.js";
 import type { SupportLimit } from "./support.js";
 
@@ -258,6 +259,14 @@ export const InstanceConfigSchema = z
    * itself when IMAP_ATTACHMENTS is on). Google Drive and Airtable stay names only. See docs/file-search.md.
    */
   FILE_CONTENT_FETCH: z.string().default("off").transform(readWith(parseFileContentSetting)),
+  /**
+   * Where vendors reach this instance, such as https://brain.example.test: the base of every webhook URL
+   * (PUBLIC_BASE_URL/v1/webhooks/<integration>), and of the full URL a vendor that signs it (Square) is checked
+   * against. Never worked out from the Host or X-Forwarded headers. See docs/webhooks.md.
+   */
+  PUBLIC_BASE_URL: z.string().transform(readWith(parsePublicBaseUrl)).optional(),
+  /** Deliveries each integration may make to /v1/webhooks/<integration> a minute before the route answers 429. */
+  WEBHOOK_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(100_000).default(DEFAULT_WEBHOOK_RATE_LIMIT),
   /** Optional https address the daily brief is posted to. Off when unset. A secret: such addresses carry tokens. */
   BRIEF_WEBHOOK_URL: z.url({ protocol: /^https$/ }).optional(),
   /**

@@ -20,6 +20,7 @@ import { isSelfHostedDatabase, readinessSetup } from "./readiness.js";
 import { postgresDiagnostics } from "./support.js";
 import { createSyncRunner, scheduledConnectors } from "./sync.js";
 import { createVerifier } from "./verify.js";
+import { instanceWebhooks, webhookRouteStatus } from "./webhooks.js";
 
 const startedAt = new Date();
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -144,6 +145,12 @@ const sync = createSyncRunner({
   },
 });
 
+// Vendors' webhooks at /v1/webhooks/<integration>: each turned-on integration with its webhook settings. The others are
+// named with what they still need, never with values, and answer 404 like any unknown path. See docs/webhooks.md.
+const webhooks = instanceWebhooks(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID });
+for (const { id, missing } of webhooks.skipped) console.log(`webhooks for ${id} off: missing ${missing.join(", ")}`);
+if (Object.keys(webhooks.receivers).length) console.log(`webhooks taken for ${Object.keys(webhooks.receivers).join(", ")}`);
+
 // What the daily brief knows about syncing: which connectors run, how each last went, which are turned on but not
 // syncing, and when reasoning last refreshed the findings.
 const briefSync = () => ({ scheduled: connectors.map((c) => c.id), statuses: sync.latest(), skipped, reasoning: reasoning.status() });
@@ -203,6 +210,12 @@ const server = createServer(
           },
         }
       : {}),
+    // POST /v1/webhooks/<integration>: signed vendor deliveries into the same pipeline the sync feeds. Receives only.
+    webhooks: {
+      receivers: webhooks.receivers,
+      rateLimitPerMinute: config.WEBHOOK_RATE_LIMIT_PER_MINUTE,
+      ...(config.PUBLIC_BASE_URL ? { publicBaseUrl: config.PUBLIC_BASE_URL } : {}),
+    },
     // GET /v1/docs/search, and "how do I" questions to /v1/ask. Searches what is indexed, even while a sync runs.
     docs: docSearch,
     // GET /v1/docs/search?corpus=files, and "find the … file" questions to /v1/ask. Instance key only.
@@ -213,7 +226,7 @@ const server = createServer(
     thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config) },
     // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has. Instance key only.
     readiness: {
-      setup: readinessSetup(existsSync(manifestPath) ? parseManifest(JSON.parse(readFileSync(manifestPath, "utf8"))) : null, process.env, config.ENABLED_INTEGRATIONS),
+      setup: readinessSetup(existsSync(manifestPath) ? parseManifest(JSON.parse(readFileSync(manifestPath, "utf8"))) : null, process.env, config.ENABLED_INTEGRATIONS, webhookRouteStatus(webhooks)),
       departmentsExplicit: config.ENABLED_DEPARTMENTS.length > 0,
       syncIntervalMinutes: config.SYNC_INTERVAL_MINUTES,
       selfHosted: isSelfHostedDatabase(config.SUPABASE_DB_URL),
