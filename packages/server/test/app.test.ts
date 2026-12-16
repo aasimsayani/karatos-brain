@@ -143,7 +143,57 @@ describe("Brain API", () => {
     const { call } = await start(["doc_arch"], 100);
     expect((await call("/v1/events", { method: "POST", body: "{not json" })).status).toBe(400);
     expect((await call("/v1/events", { method: "POST", body: "[]" })).status).toBe(400);
-    expect((await call("/v1/events", { method: "POST", body: JSON.stringify(event) })).status).toBe(413);
+    const big = await call("/v1/events", { method: "POST", body: JSON.stringify(event) });
+    expect(big.status).toBe(413);
+    // The unread rest of the body would poison the next request on the same connection.
+    expect(big.headers.get("connection")).toBe("close");
+  });
+
+  it("keeps serving the same client after a too-large body", async () => {
+    const { call } = await start(["doc_arch"], 2000);
+    const big = JSON.stringify({ ...event, payload: { blob: "x".repeat(500_000) } });
+    expect((await call("/v1/events", { method: "POST", body: big })).status).toBe(413);
+    for (let i = 0; i < 4; i++) {
+      const res = await call("/v1/events", { method: "POST", body: JSON.stringify({ ...event, id: `after_${i}`, idempotencyKey: `after_${i}` }) });
+      expect(res.status, `request ${i} after the 413`).toBeLessThan(300);
+    }
+  });
+
+  it("refuses a NUL character anywhere in a body with a 400, not a 500", async () => {
+    const { call } = await start();
+    for (const body of [
+      { ...event, payload: { note: "a\u0000b" } },
+      { ...event, idempotencyKey: "k\u0000y" },
+      { ...event, payload: { "bad\u0000key": 1 } },
+    ]) {
+      const res = await call("/v1/events", { method: "POST", body: JSON.stringify(body) });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe("request body must not contain NUL characters");
+    }
+    // An escaped backslash before "u0000" is ordinary text, not a NUL.
+    const literal = await call("/v1/events", { method: "POST", body: JSON.stringify({ ...event, id: "lit", idempotencyKey: "lit", payload: { note: "\\u0000" } }) });
+    expect(literal.status).toBe(202);
+  });
+
+  it("answers 400 for a NUL in a path id on every route that takes one", async () => {
+    const { call } = await start();
+    for (const [method, path] of [
+      ["GET", "/v1/entities/customer/%00"],
+      ["POST", "/v1/recommendations/a%00b/feedback"],
+      ["POST", "/v1/recommendations/%00/result"],
+    ] as const) {
+      const res = await call(path, { method, ...(method === "POST" ? { body: "{}" } : {}) });
+      expect(res.status, path).toBe(400);
+    }
+  });
+
+  it("answers a body nested past the parser's stack with a 400", async () => {
+    const { call } = await start(["doc_arch"], 10_000_000);
+    const depth = 1_000_000;
+    const body = `{"id":"deep","source":"manual","type":"order.created","occurredAt":"2026-12-01T12:00:00Z","receivedAt":"2026-12-01T12:00:00Z","idempotencyKey":"deep","payload":${'{"d":'.repeat(depth)}1${"}".repeat(depth)}}`;
+    const res = await call("/v1/events", { method: "POST", body });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toBe("request body is nested too deeply");
   });
 
   it("returns 404 and 405 for unknown routes and methods", async () => {

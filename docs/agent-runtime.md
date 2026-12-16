@@ -17,9 +17,11 @@ Run `STAGING_DB_URL=postgresql://… npm run agent-runtime:staging` after `npm r
 ## What keeps it safe
 
 - **Agents only talk.** The runtime gives agents no tools: they can't spend, publish, contact anyone, change records, change access or deploy. When an agent says something consequential should happen, the runtime files a pending approval request (scope, summary, reason), requested by `agent:<slot>`, and the agent's message says nothing has been done. Only a founder can decide it, with `/karatos approve <id>` (see [Slack commands](slack-commands.md)); an agent can never approve, and a bot's message never counts as approval.
+- **Only the founders can make it spend.** The runtime answers only people in `AGENT_RUNTIME_ALLOWED_USER_IDS` (by default the founders in `SLACK_FOUNDER_USER_IDS`; with neither set it doesn't start). Anyone else gets one line saying so, and no model is asked. With `AGENT_RUNTIME_CHANNELS` set, mentions in other channels are ignored silently. At most `AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR` requests start in an hour (30 by default); past that, the agent says so and asks nothing. Each refusal is audited as `refused`.
+- **No pings from a model.** `@channel`, `@here`, `@everyone` and user-group mentions in anything a model writes are defused before posting, so a model can't page the workspace.
 - **No loops.** Agents' own posts never wake anyone: the listener drops every bot's message. Handoffs go through the runtime, not Slack, and only the lead may hand off, once, to other agents only, at most three, within a budget of `AGENT_RUNTIME_MAX_STEPS` steps per request (8 by default). Specialists and the summary never hand off.
 - **No duplicates.** Slack's retries and the second copy of each mention are dropped by the listener. Each step keeps its model answer and the ts of its Slack post the moment it has them, so a step picked up again after a crash neither asks its model again nor posts again. Step ids come from the request, so a repeated handoff adds nothing.
-- **Restarts lose nothing.** Requests, steps, handoffs, answers and pending approvals are in Postgres (`agent_conversations`, `agent_steps`, `approval_requests`) as they happen. Steps are claimed under a lease (`AGENT_RUNTIME_LEASE_SECONDS`, 180 by default). On start, and every 15 seconds, the runtime resumes everything unfinished, taking over any step whose run died once its lease runs out.
+- **Restarts lose nothing.** Requests, steps, handoffs, answers and pending approvals are in Postgres (`agent_conversations`, `agent_steps`, `approval_requests`) as they happen. Steps are claimed under a lease (`AGENT_RUNTIME_LEASE_SECONDS`, 180 by default). On start, and every 15 seconds, the runtime resumes everything unfinished, taking over any step whose run died once its lease runs out. A run renews its lease before every model try and before posting, so a slow model never lets a second instance take the step over and answer twice; a run that has lost its lease stops without saving or posting. Each model call is cut off at the smaller of 60 seconds and half the lease. Slack's rate limit (429) is retried once after the wait Slack asks for, up to 30 seconds.
 - **Blockers are reported, not hidden.** If an agent isn't connected, its model fails three times, Slack refuses its post, or a handoff waits longer than `AGENT_RUNTIME_STEP_TIMEOUT_MINUTES` (10 by default), the step is marked blocked, KaratOS says so in the thread with the reason, and the lead carries on without it.
 - **Audit.** Every start, claim, answer, post, handoff, approval request, block and finish is in the append-only `agent_collab_audit` table, with ids and reasons, never message text or secrets.
 
@@ -36,6 +38,14 @@ For each agent the runtime should run (on top of its [Slack listener settings](s
 | `SLACK_AGENT_<SLOT>_MODEL_API_KEY` | The provider key. Each answer is a paid call: set a spending limit with the provider. |
 | `SLACK_AGENT_<SLOT>_NAME`, `_PERSONA` | Optional: the agent's name, and extra instructions. |
 
+And for the runtime as a whole:
+
+| Setting | What |
+| --- | --- |
+| `AGENT_RUNTIME_ALLOWED_USER_IDS` | Optional: the Slack user ids it answers. Defaults to `SLACK_FOUNDER_USER_IDS`. |
+| `AGENT_RUNTIME_CHANNELS` | Optional: the only channel ids it answers in. |
+| `AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR` | Optional: requests it starts in an hour, 1 to 1000. Default 30. |
+
 Then set `AGENT_RUNTIME_ENABLED=true` and redeploy. The runtime starts only for agents with both a model and a bot token; a mention of any other agent stays in its queue for that agent's own run, as before, and a handoff to it is reported blocked. Give the `karatos` slot a bot token (it needs no model) for its reports.
 
 ## Turning it off
@@ -46,4 +56,4 @@ Then set `AGENT_RUNTIME_ENABLED=true` and redeploy. The runtime starts only for 
 
 ## Cost
 
-The instance and database cost nothing more. Each step is one model call on the agent's provider key: a request with two specialists is four calls (lead, two specialists, summary), bounded by `AGENT_RUNTIME_MAX_STEPS`.
+The instance and database cost nothing more. Each step is one model call on the agent's provider key: a request with two specialists is four calls (lead, two specialists, summary), bounded by `AGENT_RUNTIME_MAX_STEPS`, and requests are capped by `AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR`: at the defaults, no more than 30 × 8 = 240 model calls an hour across all agents.

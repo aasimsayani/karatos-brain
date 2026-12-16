@@ -37,7 +37,8 @@
     "registry:write": "node --conditions=source --import tsx scripts/registry-cli.ts write",
     "registry:check": "node --conditions=source --import tsx scripts/registry-cli.ts check",
     "prs:plan": "node --import tsx scripts/pr-queue-cli.ts plan",
-    "agent-runtime:staging": "node --import tsx scripts/agent-runtime-staging.ts"
+    "agent-runtime:staging": "node --import tsx scripts/agent-runtime-staging.ts",
+    "system:check": "node --import tsx scripts/system-check.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.15",
