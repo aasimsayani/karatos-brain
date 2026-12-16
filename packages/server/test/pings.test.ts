@@ -406,6 +406,10 @@ describe("pings, for each notification-only connector", () => {
         expect(onPing).not.toHaveBeenCalled();
         expect(PING_ADAPTERS[c.id]!.needs({}).length).toBeGreaterThan(0);
         expect(PING_ADAPTERS[c.id]!.needs(c.env)).toEqual([]);
+        // The ping settings alone aren't enough: the sync it prompts needs the connector's own settings.
+        const pingOnly = Object.fromEntries(PING_ADAPTERS[c.id]!.settings.map((n) => [n, c.env[n]!]));
+        expect(PING_ADAPTERS[c.id]!.needs(pingOnly)).toEqual(expect.arrayContaining(FACTORIES[c.id]!.needs(pingOnly)));
+        expect(FACTORIES[c.id]!.needs(pingOnly).length).toBeGreaterThan(0);
       });
     });
   }
@@ -434,6 +438,7 @@ describe("vendor handshakes and pings that name nothing", () => {
     expect(await res.text()).toBe("Validation: Testing client application");
     const bad = await app.call("/v1/webhooks/microsoft_onedrive?validationToken=%3Cb%3E", { method: "POST", body: "" });
     expect(bad.status).toBe(400);
+    expect(logs.map((l) => (JSON.parse(l) as { outcome: string }).outcome)).toEqual(["handshake", "handshake_rejected"]);
     expect(onPing).not.toHaveBeenCalled();
     // Graph has no GET check.
     expect((await app.call("/v1/webhooks/microsoft_onedrive", { method: "GET" })).status).toBe(405);
@@ -556,6 +561,10 @@ describe("vendor handshakes and pings that name nothing", () => {
     app = await start(["clover"], { ...tokenOnly, CLOVER_API_TOKEN: "placeholder-token" }, { onPing });
     expect((await app.post("clover", { body: otherApp, headers: clover.ping().headers })).status).toBe(200);
     expect(onPing).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't route ids that are only inherited object keys", () => {
+    expect(instanceWebhooks(["constructor", "toString", "__proto__"], {})).toEqual({ receivers: {}, skipped: [], pings: [] });
   });
 
   it("needs PUBLIC_BASE_URL for HubSpot, whose signature covers the URL, and turns down a ping without one", async () => {
@@ -699,6 +708,7 @@ describe("the ping scheduler", () => {
     m.scheduler.ping("xero");
     const pending = m.timers.slice();
     m.scheduler.stop();
+    expect(pending[0]!.cleared).toBe(true);
     pending[0]!.run();
     expect(m.syncs).toEqual([]);
     expect(m.scheduler.ping("xero")).toBe("capped");
@@ -780,6 +790,7 @@ describe("early syncs in the sync runner", () => {
     expect(sync.syncing("xero")).toBe(true);
     state.release.shift()!();
     const outcome = await early;
+    expect(sync.syncing("xero")).toBe(false);
     expect(outcome).toMatchObject({ id: "xero", mode: "incremental" });
     expect(lines).toEqual(["sync xero incremental early: 0 new, 0 duplicates, 0 dead-lettered in 1 batches"]);
     expect(sync.latest()).toMatchObject([{ id: "xero", mode: "incremental", outcome: "succeeded" }]);
@@ -953,6 +964,6 @@ describe("readiness and settings for pings", () => {
     for (const n of [1, 3600]) expect(loadInstanceConfig({ ...valid, WEBHOOK_PING_DEBOUNCE_SECONDS: String(n) }).WEBHOOK_PING_DEBOUNCE_SECONDS).toBe(n);
     for (const n of [1, 60]) expect(loadInstanceConfig({ ...valid, WEBHOOK_PING_MAX_SYNCS_PER_HOUR: String(n) }).WEBHOOK_PING_MAX_SYNCS_PER_HOUR).toBe(n);
     for (const bad of ["0", "3601", "1.5", "soon"]) expect(() => loadInstanceConfig({ ...valid, WEBHOOK_PING_DEBOUNCE_SECONDS: bad }), bad).toThrow(/WEBHOOK_PING_DEBOUNCE_SECONDS/);
-    for (const bad of ["0", "61", "lots"]) expect(() => loadInstanceConfig({ ...valid, WEBHOOK_PING_MAX_SYNCS_PER_HOUR: bad }), bad).toThrow(/WEBHOOK_PING_MAX_SYNCS_PER_HOUR/);
+    for (const bad of ["0", "61", "1.5", "lots"]) expect(() => loadInstanceConfig({ ...valid, WEBHOOK_PING_MAX_SYNCS_PER_HOUR: bad }), bad).toThrow(/WEBHOOK_PING_MAX_SYNCS_PER_HOUR/);
   });
 });

@@ -236,7 +236,6 @@ export function createSyncRunner(options: SyncRunnerOptions) {
       stopped = true;
       if (timer !== undefined) clearTimer(timer);
       timer = undefined;
-      again.clear();
       await running;
       await Promise.all(inFlight.values());
     },

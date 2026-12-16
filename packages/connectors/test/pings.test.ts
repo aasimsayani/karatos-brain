@@ -108,6 +108,8 @@ describe("ping verifiers", () => {
     const headers = (method: string) => ({ "x-hubspot-signature-v3": sig(method), "x-hubspot-request-timestamp": ts });
     expect(ping.verifyPing(request({ publicUrl: url, headers: headers("POST") }))).toEqual({ ok: true, sync: true });
     expect(ping.verifyPing(request({ publicUrl: url, method: "PUT", headers: headers("POST") }))).toEqual({ ok: false });
+    // Without the public URL there is nothing to check the signature against.
+    expect(ping.verifyPing(request({ headers: headers("POST") }))).toEqual({ ok: false });
   });
 
   it("microsoftOneDrivePing answers validation before reading the body", () => {
