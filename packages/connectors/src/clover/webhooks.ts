@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { pingJson, type PingVerifier } from "@karatos/core";
 import { CLOVER_ID } from "./client.js";
 
 /**
@@ -122,4 +123,27 @@ export class CloverWebhookDeduper {
     }
     return out;
   }
+}
+
+/**
+ * Clover's pings to the instance's webhook route. X-Clover-Auth must match
+ * the app's auth code; then a notification listing a change for this
+ * merchant, inside the replay window and not seen before, prompts an early
+ * incremental sync. Clover's one-off verification POST carries no auth code,
+ * so it is answered 401 like any other unauthenticated request: the code is
+ * never shown or logged (see docs/webhooks.md).
+ */
+export function cloverPing(options: { authCode: string; merchantId: string; appId?: string }): PingVerifier {
+  const deduper = new CloverWebhookDeduper();
+  return {
+    verifyPing(request) {
+      if (!verifyCloverWebhook(options.authCode, request.header("x-clover-auth")).ok) return { ok: false };
+      const changes = cloverWebhookChanges(pingJson(request.raw), {
+        merchantId: options.merchantId,
+        now: request.now.getTime(),
+        ...(options.appId !== undefined ? { appId: options.appId } : {}),
+      });
+      return { ok: true, sync: deduper.fresh(changes).length > 0 };
+    },
+  };
 }

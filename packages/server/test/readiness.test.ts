@@ -402,6 +402,42 @@ describe("readiness: a fully ready instance", () => {
     expect(support.checks.find((c) => c.id === "connector.shopify.webhooks")).toMatchObject({ status: "warn", reason: "a webhook setting is set but another it needs isn't" });
   });
 
+  it("says, for each notification-only connector, whether its pings are set up, and why Google and Plaid's aren't taken", async () => {
+    const { memory, options } = await readyInstance();
+    const enabledIntegrations = ["shopify", "xero", "quickbooks", "gusto", "plaid", "google_workspace"];
+    const report = byId(
+      await readReadiness(
+        sources(memory, {
+          ...options,
+          enabledIntegrations,
+          setup: {
+            settings: ALL_SET,
+            webhooks: {
+              xero: { names: [], set: [], route: { status: "receiving", ping: true } },
+              quickbooks: { names: [], set: [], route: { status: "missing", missing: ["QUICKBOOKS_WEBHOOK_VERIFIER_TOKEN"], ping: true } },
+              gusto: { names: ["GUSTO_WEBHOOK_VERIFICATION_TOKEN"], set: ["GUSTO_WEBHOOK_VERIFICATION_TOKEN"], route: { status: "missing", missing: ["GUSTO_COMPANY_UUID"], ping: true } },
+              plaid: { names: [], set: [] },
+            },
+          },
+        }),
+      ),
+    );
+    expect(report["connector.xero.webhooks"]).toMatchObject({
+      status: "pass",
+      reason: "xero's pings are taken at /v1/webhooks/xero, each checked against its signature, and prompt an early incremental sync; the scheduled sync still reads every change",
+      nextStep: null,
+    });
+    expect(report["connector.quickbooks.webhooks"]).toMatchObject({
+      status: "not_applicable",
+      reason: "quickbooks's pings aren't set up (QUICKBOOKS_WEBHOOK_VERIFIER_TOKEN isn't set); the scheduled sync reads every change",
+      nextStep: "to have quickbooks's pings prompt an early sync, set QUICKBOOKS_WEBHOOK_VERIFIER_TOKEN and register PUBLIC_BASE_URL/v1/webhooks/quickbooks with quickbooks",
+    });
+    // A ping setting set while another is missing warns, as for any webhook.
+    expect(report["connector.gusto.webhooks"]).toMatchObject({ status: "warn" });
+    expect(report["connector.plaid.webhooks"]).toMatchObject({ status: "not_applicable", reason: expect.stringContaining("the instance doesn't take plaid's pings: Plaid's check needs a key fetched from Plaid"), nextStep: null });
+    expect(report["connector.google_workspace.webhooks"]).toMatchObject({ status: "not_applicable", reason: expect.stringContaining("push channels, which opening is a write") });
+  });
+
   it("knows which connectors send no webhooks, and when no department is on", async () => {
     const { memory, options } = await readyInstance();
     const report = byId(await readReadiness(sources(memory, { ...options, enabledIntegrations: ["shopify", "inventory_pos"], departments: [] })));

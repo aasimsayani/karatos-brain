@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { pingJson, type PingVerifier } from "@karatos/core";
 import { QUICKBOOKS_ENTITIES, type QuickBooksEntity } from "./normalize.js";
 
 /**
@@ -52,4 +53,18 @@ export function quickBooksWebhookChanges(body: unknown, realmId: string): QuickB
     if (!entity || typeof event.intuitentityid !== "string" || !/^[A-Za-z0-9-]{1,40}$/.test(event.intuitentityid)) return [];
     return [{ entity, id: event.intuitentityid, operation: match![2]!, time: typeof event.time === "string" ? event.time : undefined }];
   });
+}
+
+/**
+ * QuickBooks' pings to the instance's webhook route: a notification signed
+ * with the verifier token prompts an early incremental sync when it lists a
+ * change for this company to an entity the connector reads.
+ */
+export function quickBooksPing(options: { verifierToken: string; realmId: string }): PingVerifier {
+  return {
+    verifyPing(request) {
+      if (!verifyQuickBooksWebhook(options.verifierToken, request.raw, request.header("intuit-signature")).ok) return { ok: false };
+      return { ok: true, sync: quickBooksWebhookChanges(pingJson(request.raw), options.realmId).length > 0 };
+    },
+  };
 }

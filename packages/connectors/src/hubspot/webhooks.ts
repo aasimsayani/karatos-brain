@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { type PingVerifier } from "@karatos/core";
 import type { HubSpotObject } from "./client.js";
 
 /**
@@ -84,4 +85,24 @@ export function hubSpotWebhookChanges(body: unknown, portalId: number): HubSpotC
     const time = typeof event.occurredAt === "number" && Number.isFinite(event.occurredAt) ? new Date(event.occurredAt).toISOString() : undefined;
     return [{ object, id, change, time }];
   });
+}
+
+/**
+ * HubSpot's pings to the instance's webhook route, checked with the v3
+ * signature over POST, the public URL HubSpot called, the raw body and the
+ * timestamp. A verified ping prompts an early incremental sync. Without a
+ * public URL nothing can be checked, so the ping is turned down.
+ */
+export function hubSpotPing(options: { clientSecret: string }): PingVerifier {
+  return {
+    verifyPing(request) {
+      if (request.publicUrl === undefined) return { ok: false };
+      const check = verifyHubSpotWebhook(
+        options.clientSecret,
+        { method: request.method, uri: request.publicUrl, body: request.raw, signature: request.header("x-hubspot-signature-v3"), timestamp: request.header("x-hubspot-request-timestamp") },
+        request.now.getTime(),
+      );
+      return check.ok ? { ok: true, sync: true } : { ok: false };
+    },
+  };
 }

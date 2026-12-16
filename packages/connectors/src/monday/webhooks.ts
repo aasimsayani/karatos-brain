@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { pingJson, type PingVerifier } from "@karatos/core";
 
 /**
  * monday.com webhooks. A delivery names the board, item and kind of change,
@@ -104,4 +105,23 @@ export function mondayWebhookChanges(body: unknown): MondayChange[] {
   if (!type || !boardId) return [];
   const time = typeof event.triggerTime === "string" && !Number.isNaN(Date.parse(event.triggerTime)) ? new Date(event.triggerTime).toISOString() : undefined;
   return [{ type, boardId, itemId: idOf(event.pulseId), time }];
+}
+
+/**
+ * monday.com's pings to the instance's webhook route. The challenge sent
+ * when a webhook is created is echoed back as JSON; it runs nothing. Any
+ * other delivery must carry the JWT signed with the app's Signing Secret,
+ * and prompts an early incremental sync when it names a board change.
+ */
+export function mondayPing(options: { signingSecret: string }): PingVerifier {
+  return {
+    verifyPing(request) {
+      const body = pingJson(request.raw);
+      const challenge = mondayWebhookChallenge(body);
+      if (challenge) return { ok: true, answer: { status: 200, json: challenge } };
+      const check = verifyMondayWebhook(options.signingSecret, request.header("authorization"), { nowSeconds: Math.floor(request.now.getTime() / 1000) });
+      if (!check.ok) return { ok: false };
+      return { ok: true, sync: mondayWebhookChanges(body).length > 0 };
+    },
+  };
 }

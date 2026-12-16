@@ -26,9 +26,10 @@ import {
   type AttentiveConnector,
   type MetaConnector,
 } from "@karatos/connectors";
-import { DeadLetteredError, type BrainPipeline, type Connector, type MemoryStore } from "@karatos/core";
+import { DeadLetteredError, type BrainPipeline, type Connector, type MemoryStore, type PingAnswer } from "@karatos/core";
 import { missing, setting, type ConnectorStore, type Env } from "./connector-factory.js";
 import { FACTORIES } from "./connectors/index.js";
+import { PING_ADAPTERS, type PingOutcome } from "./pings.js";
 
 /**
  * The instance's inbound webhook route: POST /v1/webhooks/<integration id>.
@@ -49,6 +50,12 @@ import { FACTORIES } from "./connectors/index.js";
  * the scheduled sync reads the same records. Only when even the dead letter
  * can't be written is the answer 500, so the vendor tries again later.
  *
+ * Vendors whose webhooks only say "something changed" (pings) are taken at
+ * the same route: the connector's own check verifies the ping, the answer is
+ * sent at once, and the sync runner is asked for an early incremental sync of
+ * that connector, coalesced and capped (see pings.ts). Nothing from a ping's
+ * body is stored.
+ *
  * The route only receives: it never calls a vendor and performs no write.
  * Handshakes (Meta's verification GET, Slack's url_verification) are
  * answered only by the connector's own code. Logs carry the integration id,
@@ -56,6 +63,8 @@ import { FACTORIES } from "./connectors/index.js";
  */
 
 export const WEBHOOK_PATH_PREFIX = "/v1/webhooks/";
+/** The largest body read for a ping: 256 KiB. A ping names changes; it carries no records. */
+export const PING_MAX_BODY_BYTES = 262_144;
 /** The largest body read for an integration that doesn't declare its own cap: 1 MiB. */
 export const WEBHOOK_MAX_BODY_BYTES = 1_048_576;
 /** Deliveries one integration may make each minute before the route answers 429. Vendors retry those. */
@@ -72,15 +81,14 @@ export interface WebhookDelivery {
   header(name: string): string | undefined;
   /** The full public URL the vendor sent to: PUBLIC_BASE_URL followed by the request's path and query. Undefined without PUBLIC_BASE_URL. */
   publicUrl: string | undefined;
+  /** The request's query string, decoded. */
+  query: URLSearchParams;
+  method: string;
   now: Date;
 }
 
-/** An answer written by a connector's own handshake code. */
-export interface WebhookAnswer {
-  status: number;
-  /** Sent as text/plain. */
-  text: string;
-}
+/** An answer written by a connector's own handshake code: text is sent as text/plain, json as application/json. */
+export type WebhookAnswer = PingAnswer;
 
 export type WebhookCheck =
   /** The signature (or token) didn't check out. Answered 401, without saying why. */
@@ -89,6 +97,8 @@ export type WebhookCheck =
   | { ok: true; answer: WebhookAnswer }
   /** A verified delivery the connector's replay guard has already seen. Answered 200; nothing is processed. */
   | { ok: true; replay: true }
+  /** A verified ping. When `ping` is true, an early sync of the integration is asked for; nothing from the body is kept. */
+  | { ok: true; ping: boolean }
   /** A verified delivery. `events` parses it and runs the connector's own code; a throw is dead-lettered. */
   | { ok: true; events: () => unknown[] };
 
@@ -301,6 +311,34 @@ export const WEBHOOK_ADAPTERS: Readonly<Record<string, WebhookAdapter>> = {
 /** Integration ids the route can take deliveries for. */
 export const WEBHOOK_INTEGRATIONS = Object.keys(WEBHOOK_ADAPTERS);
 
+/** A ping adapter as the route sees it: a receiver that checks pings and keeps no connector. */
+function pingWebhookAdapter(id: string): WebhookAdapter {
+  const adapter = PING_ADAPTERS[id]!;
+  return {
+    needs: (env) => adapter.needs(env),
+    make: async (env) => {
+      const verifier = adapter.verifier(env);
+      return {
+        source: id,
+        maxBytes: PING_MAX_BODY_BYTES,
+        ...(verifier.pingChallenge ? { challenge: (query: URLSearchParams) => verifier.pingChallenge!(query) } : {}),
+        receive: (d) => {
+          const check = verifier.verifyPing({ method: d.method, raw: d.raw, header: d.header, query: d.query, publicUrl: d.publicUrl, now: d.now });
+          if (!check.ok) return { ok: false };
+          return "answer" in check ? { ok: true, answer: check.answer } : { ok: true, ping: check.sync };
+        },
+      };
+    },
+  };
+}
+
+/** The adapter for an integration id, data webhooks first, then pings. */
+function adapterFor(id: string): WebhookAdapter | undefined {
+  if (Object.hasOwn(WEBHOOK_ADAPTERS, id)) return WEBHOOK_ADAPTERS[id]!;
+  if (Object.hasOwn(PING_ADAPTERS, id)) return pingWebhookAdapter(id);
+  return undefined;
+}
+
 export interface SkippedWebhook {
   id: string;
   /** The settings it still needs, by name. */
@@ -312,6 +350,8 @@ export interface InstanceWebhooks {
   receivers: Readonly<Record<string, () => Promise<WebhookReceiver>>>;
   /** Turned-on integrations that could take webhooks but lack a setting, named, never with values. */
   skipped: SkippedWebhook[];
+  /** Which of the receivers take pings, which prompt an early sync, rather than data. */
+  pings: string[];
 }
 
 /**
@@ -323,14 +363,16 @@ export interface InstanceWebhooks {
 export function instanceWebhooks(enabled: readonly string[], env: Env, store?: ConnectorStore): InstanceWebhooks {
   const receivers: Record<string, () => Promise<WebhookReceiver>> = {};
   const skipped: SkippedWebhook[] = [];
+  const pings: string[] = [];
   for (const id of new Set(enabled)) {
-    const adapter = Object.hasOwn(WEBHOOK_ADAPTERS, id) ? WEBHOOK_ADAPTERS[id]! : undefined;
+    const adapter = adapterFor(id);
     if (!adapter) continue;
     const needs = adapter.needs(env);
     if (needs.length) {
       skipped.push({ id, missing: needs });
       continue;
     }
+    if (Object.hasOwn(PING_ADAPTERS, id)) pings.push(id);
     let made: Promise<WebhookReceiver> | null = null;
     receivers[id] = () => {
       made ??= adapter.make(env, store).catch((error: unknown) => {
@@ -340,7 +382,7 @@ export function instanceWebhooks(enabled: readonly string[], env: Env, store?: C
       return made;
     };
   }
-  return { receivers, skipped };
+  return { receivers, skipped, pings };
 }
 
 /** PUBLIC_BASE_URL as a base to put a path after: https, no query or fragment, no trailing slash. Throws on anything else. */
@@ -371,6 +413,11 @@ export interface BrainWebhookSettings {
   now?: () => Date;
   /** Receives each log line's fields. Defaults to console.log as JSON. */
   log?: (fields: Record<string, unknown>) => void;
+  /**
+   * Told of each verified ping that names a change, by integration id; the ping scheduler's ping(). It must not
+   * wait: the sync it asks for runs after the answer is sent. Without it a ping is answered and nothing runs.
+   */
+  onPing?: (id: string) => PingOutcome;
 }
 
 export interface BrainWebhookOptions extends BrainWebhookSettings {
@@ -418,6 +465,8 @@ async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
 }
 
 type Reply = { status: number; json?: unknown; text?: string; headers?: Record<string, string> };
+
+const answerReply = (answer: WebhookAnswer): Reply => (answer.text !== undefined ? { status: answer.status, text: answer.text } : { status: answer.status, json: answer.json });
 
 const NOT_FOUND: Reply = { status: 404, json: { error: "not found" } };
 
@@ -469,7 +518,7 @@ export function webhookHandler(options: BrainWebhookOptions) {
       }
       const answer = receiver.challenge(query);
       log({ integration: id, outcome: answer.status === 200 ? "handshake" : "handshake_rejected", status: answer.status });
-      return { status: answer.status, text: answer.text };
+      return answerReply(answer);
     }
 
     let raw: Buffer;
@@ -484,6 +533,8 @@ export function webhookHandler(options: BrainWebhookOptions) {
       raw,
       header: headerOf(req),
       publicUrl: options.publicBaseUrl === undefined ? undefined : `${options.publicBaseUrl}${req.url ?? path}`,
+      query,
+      method: req.method,
       now: at,
     };
     let check: WebhookCheck;
@@ -497,8 +548,21 @@ export function webhookHandler(options: BrainWebhookOptions) {
       return { status: 401, json: { error: "unauthorized" } };
     }
     if ("answer" in check) {
-      log({ integration: id, outcome: "handshake", status: check.answer.status });
-      return { status: check.answer.status, text: check.answer.text };
+      log({ integration: id, outcome: check.answer.status === 200 ? "handshake" : "handshake_rejected", status: check.answer.status });
+      return answerReply(check.answer);
+    }
+    if ("ping" in check) {
+      // Answered now; the early sync, if any, starts after the debounce window, never on this request.
+      let outcome: PingOutcome | "ignored" | "failed" = "ignored";
+      if (check.ping && options.onPing) {
+        try {
+          outcome = options.onPing(id);
+        } catch {
+          outcome = "failed";
+        }
+      }
+      log({ integration: id, outcome: `ping_${outcome}`, status: 200 });
+      return { status: 200, json: { received: true } };
     }
     if ("replay" in check) {
       log({ integration: id, outcome: "replay", status: 200, events: 0 });
@@ -570,6 +634,12 @@ export function sendWebhookReply(res: ServerResponse, reply: Reply, securityHead
 export interface WebhookRouteStatus {
   receiving: string[];
   skipped: SkippedWebhook[];
+  /** Integrations, receiving or skipped, whose webhooks are pings that prompt an early sync. */
+  pings?: string[];
 }
 
-export const webhookRouteStatus = (webhooks: InstanceWebhooks): WebhookRouteStatus => ({ receiving: Object.keys(webhooks.receivers), skipped: webhooks.skipped });
+export const webhookRouteStatus = (webhooks: InstanceWebhooks): WebhookRouteStatus => ({
+  receiving: Object.keys(webhooks.receivers),
+  skipped: webhooks.skipped,
+  pings: [...webhooks.pings, ...webhooks.skipped.filter((s) => Object.hasOwn(PING_ADAPTERS, s.id)).map((s) => s.id)],
+});

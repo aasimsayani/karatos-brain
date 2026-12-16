@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { type PingVerifier } from "@karatos/core";
 
 /**
  * Affirm webhooks. Affirm sets them up itself, on request through its
@@ -60,4 +61,19 @@ export function verifyAffirmWebhook(
   const t = Number(timestamp);
   if (Math.abs(nowSeconds - t) > toleranceSeconds) return { ok: false, reason: "stale" };
   return { ok: true, timestamp: t };
+}
+
+/**
+ * Affirm's pings to the instance's webhook route. A delivery signed with the
+ * endpoint's secret and inside the tolerance prompts an early incremental
+ * sync; nothing from the body is read. Either header name Affirm's docs use
+ * is checked; when both arrive, the first is.
+ */
+export function affirmPing(options: { signingSecret: string }): PingVerifier {
+  return {
+    verifyPing(request) {
+      const header = request.header(AFFIRM_SIGNATURE_HEADERS[0]) ?? request.header(AFFIRM_SIGNATURE_HEADERS[1]);
+      return verifyAffirmWebhook(options.signingSecret, request.raw, header, Math.floor(request.now.getTime() / 1000)).ok ? { ok: true, sync: true } : { ok: false };
+    },
+  };
 }

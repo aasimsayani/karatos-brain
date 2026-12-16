@@ -36,6 +36,56 @@ export interface Connector {
   verify?(period: VerifyPeriod): Promise<VerifySource[]>;
 }
 
+/**
+ * One "something changed" ping from a vendor whose webhooks carry no record,
+ * as the instance's webhook route hands it to the connector's own check. A
+ * ping is never data: a verified one only prompts an early incremental sync.
+ */
+export interface PingRequest {
+  /** GET or POST. */
+  method: string;
+  /** The body exactly as received, never parsed or re-encoded. */
+  raw: Buffer;
+  /** A request header by lowercase name, or undefined when it is absent or repeated. */
+  header(name: string): string | undefined;
+  /** The request's query string, decoded. */
+  query: URLSearchParams;
+  /** The full public URL the vendor sent to, from PUBLIC_BASE_URL; undefined without it. */
+  publicUrl: string | undefined;
+  now: Date;
+}
+
+/** A handshake answer: plain text, or a JSON body. */
+export type PingAnswer = { status: number; text: string; json?: undefined } | { status: number; json: Record<string, unknown>; text?: undefined };
+
+export type PingCheck =
+  /** Not from the vendor, or not checkable. Answered 401 without saying why; nothing runs. */
+  | { ok: false }
+  /** A handshake, answered as the connector says; nothing runs. */
+  | { ok: true; answer: PingAnswer }
+  /** A verified ping. `sync` says whether it names something this instance reads, so an early sync is worth running. */
+  | { ok: true; sync: boolean };
+
+/**
+ * A connector's check of its vendor's pings. It runs on the request, so it
+ * must never call the vendor or do anything slow: only compare a signature
+ * or token from the instance's own settings, in constant time.
+ */
+export interface PingVerifier {
+  verifyPing(request: PingRequest): PingCheck;
+  /** Answers the vendor's GET check of the URL, when it has one. */
+  pingChallenge?(query: URLSearchParams): PingAnswer;
+}
+
+/** The body as JSON, or undefined when it isn't JSON. For pings, whose body is only read after the signature checks out. */
+export function pingJson(raw: Buffer): unknown {
+  try {
+    return JSON.parse(raw.toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
 export interface RunSyncOptions {
   connector: Connector;
   mode: "historical" | "incremental";

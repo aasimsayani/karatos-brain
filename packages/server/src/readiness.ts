@@ -7,6 +7,7 @@ import { HISTORICAL_COMPLETE, type SkippedIntegration, type SyncStatus } from ".
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, type ThresholdSettings } from "./thresholds.js";
 import { VERIFIABLE_SYSTEMS } from "./verify.js";
 import { WEBHOOK_PATH_PREFIX, type WebhookRouteStatus } from "./webhooks.js";
+import { PINGS_NOT_TAKEN } from "./pings.js";
 
 /**
  * Go-live readiness: one answer to "is this instance ready to go live, and if
@@ -70,7 +71,10 @@ export interface ReadinessWebhookSecrets {
    * For an integration the webhook route can take: whether it takes this one's deliveries (receiving) or still
    * needs settings (missing, with their names). Absent for integrations the route doesn't take.
    */
-  route?: { status: "receiving" } | { status: "missing"; missing: string[] };
+  route?: ({ status: "receiving" } | { status: "missing"; missing: string[] }) & {
+    /** The integration's webhooks are pings: they only say something changed and prompt an early sync. */
+    ping?: true;
+  };
 }
 
 /** What readiness learns about the settings at startup, from the manifest and the environment: names and statuses only. */
@@ -176,8 +180,9 @@ export function readinessSetup(
   const enabled = [...new Set(enabledIntegrations)];
   const webhooks: Record<string, ReadinessWebhookSecrets> = {};
   // What the webhook route takes, worked out at startup from the same settings.
-  for (const id of route.receiving) webhooks[id] = { names: [], set: [], route: { status: "receiving" } };
-  for (const { id, missing } of route.skipped) webhooks[id] = { names: [], set: [], route: { status: "missing", missing: [...missing] } };
+  const ping = (id: string) => (route.pings?.includes(id) ? { ping: true as const } : {});
+  for (const id of route.receiving) webhooks[id] = { names: [], set: [], route: { status: "receiving", ...ping(id) } };
+  for (const { id, missing } of route.skipped) webhooks[id] = { names: [], set: [], route: { status: "missing", missing: [...missing], ...ping(id) } };
   if (!manifest) return { settings: null, webhooks };
   const plan = planSecrets(manifest, { ...env }, { purposes: ["instance", "migrations"], integrations: enabled });
   const settings: ReadinessSetting[] = [];
@@ -340,7 +345,17 @@ function connectorChecks(f: ConnectorFacts, sources: ReadinessSources): Readines
   const spec = INTEGRATIONS.find((i) => i.id === id);
   const secrets = sources.setup.webhooks[id];
   const path = `${WEBHOOK_PATH_PREFIX}${id}`;
-  if (secrets?.route?.status === "receiving") {
+  const notTaken = Object.hasOwn(PINGS_NOT_TAKEN, id) ? PINGS_NOT_TAKEN[id] : undefined;
+  if (secrets?.route?.status === "receiving" && secrets.route.ping) {
+    checks.push(
+      check("connector", `connector.${id}.webhooks`, id, "pass", `${name}'s pings are taken at ${path}, each checked against its signature, and prompt an early incremental sync; the scheduled sync still reads every change`, null),
+    );
+  } else if (secrets?.route?.status === "missing" && secrets.route.ping && !secrets.set.length) {
+    const needs = list(secrets.route.missing);
+    checks.push(
+      check("connector", `connector.${id}.webhooks`, id, "not_applicable", `${name}'s pings aren't set up (${needs} isn't set); the scheduled sync reads every change`, `to have ${name}'s pings prompt an early sync, set ${needs} and register PUBLIC_BASE_URL${path} with ${name}`),
+    );
+  } else if (secrets?.route?.status === "receiving") {
     checks.push(check("connector", `connector.${id}.webhooks`, id, "pass", `${name}'s webhooks are taken at ${path}, each checked against its signature`, null));
   } else if (secrets?.route?.status === "missing" && secrets.set.length) {
     const needs = list(secrets.route.missing);
@@ -350,6 +365,8 @@ function connectorChecks(f: ConnectorFacts, sources: ReadinessSources): Readines
   } else if (secrets?.route?.status === "missing") {
     const needs = list(secrets.route.missing);
     checks.push(check("connector", `connector.${id}.webhooks`, id, "not_applicable", `${name}'s webhooks aren't set up (${needs} isn't set); the scheduled sync reads every change`, `to take ${name}'s webhooks, set ${needs} and register PUBLIC_BASE_URL${path} with ${name}`));
+  } else if (notTaken !== undefined) {
+    checks.push(check("connector", `connector.${id}.webhooks`, id, "not_applicable", `the instance doesn't take ${name}'s pings: ${notTaken}; the scheduled sync reads every change`, null));
   } else if (!spec?.webhooks) {
     checks.push(check("connector", `connector.${id}.webhooks`, id, "not_applicable", `${name} doesn't send webhooks KaratOS uses; the scheduled sync reads every change`, null));
   } else if (!secrets?.names.length) {
@@ -622,7 +639,7 @@ export const SUPPORT_READINESS_PHRASES: Readonly<Record<string, Phrases>> = {
   "connector.*.import": { pass: "historical import finished", fail: "historical import hasn't finished", not_applicable: "isn't syncing, so no import" },
   "connector.*.sync": { pass: "synced recently", warn: "no recent sync", fail: "last sync failed", not_applicable: "isn't syncing" },
   "connector.*.dead_letters": DEAD_LETTER_PHRASES,
-  "connector.*.webhooks": { pass: "webhooks are taken, each checked against its signature", warn: "a webhook setting is set but another it needs isn't", not_applicable: "webhooks aren't used; the scheduled sync reads every change" },
+  "connector.*.webhooks": { pass: "webhooks or pings are taken, each checked against its signature", warn: "a webhook setting is set but another it needs isn't", not_applicable: "webhooks aren't used; the scheduled sync reads every change" },
   dead_letters: DEAD_LETTER_PHRASES,
   departments: { pass: "departments turned on have the data their rules need", fail: "no department turned on has the data its rules need" },
   "department.*": { pass: "has the data its rules need and the rules ran", warn: "lacks data, or the rules haven't run over it yet", fail: "has none of the data its rules need", not_applicable: "has no known data needs" },

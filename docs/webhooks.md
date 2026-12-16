@@ -8,7 +8,7 @@ POST PUBLIC_BASE_URL/v1/webhooks/<integration>
 
 `<integration>` is the integration's id from the [catalog](integrations.md), such as `shopify` or `square`. The scheduled sync still reads every change, so a webhook only makes a change arrive sooner; nothing is lost while webhooks are off.
 
-The route only receives. It never calls a vendor and performs no write: a delivery is checked, turned into events by the connector's own code and stored. The code is [`packages/server/src/webhooks.ts`](../packages/server/src/webhooks.ts).
+The route only receives. It never calls a vendor and performs no write: a delivery is checked, turned into events by the connector's own code and stored. Vendors whose webhooks only say that something changed (pings) are taken at the same route: a verified ping asks for an early incremental sync of that connector, as [Pings](#pings) describes. The code is [`packages/server/src/webhooks.ts`](../packages/server/src/webhooks.ts).
 
 ## Setting it up
 
@@ -16,7 +16,7 @@ The route only receives. It never calls a vendor and performs no write: a delive
 2. Set `PUBLIC_BASE_URL` to that address as vendors see it, such as `https://brain.example.test`. It must be https, with no query or fragment; a path is kept, for an instance served under one (`https://example.test/brain`). The instance never works the address out from the request's `Host` or `X-Forwarded-*` headers.
 3. Turn the integration on (`ENABLED_INTEGRATIONS`) and set its settings and its webhook secret, listed below.
 4. Restart the instance (or run `scripts/install.sh` again), then register `PUBLIC_BASE_URL/v1/webhooks/<integration>` with the vendor, as below.
-5. Check `GET /v1/readiness`: `connector.<id>.webhooks` passes once the route takes that integration's deliveries, and warns when one webhook setting is set but another it needs isn't. The startup log names each turned-on integration whose webhooks are off and what they still need, never a value.
+5. Check `GET /v1/readiness`: `connector.<id>.webhooks` passes once the route takes that integration's deliveries (or, for a notification-only connector, its pings), and warns when one webhook setting is set but another it needs isn't. The startup log names each turned-on integration whose webhooks are off and what they still need, never a value.
 
 ## What each vendor needs
 
@@ -47,17 +47,17 @@ Only the connector's own code answers a vendor's handshake:
 - **Meta** checks the URL with a `GET` carrying `hub.mode=subscribe`, `hub.challenge` and `hub.verify_token`. The connector's `webhookChallenge` compares the token with `WHATSAPP_VERIFY_TOKEN` in constant time; a match is answered 200 with the challenge as plain text, anything else 403.
 - **Slack** sends a signed `url_verification` when the Request URL is saved. The signature is checked first, then `slackUrlVerification` gives the challenge, answered 200 as plain text.
 
-No other connector defines one, and `GET` on their paths is answered 405.
+The ping handshakes (Dropbox, Microsoft Graph, monday.com, Mailchimp and Xero's intent-to-receive) are listed under [Pings](#pings). No other connector defines one, and `GET` on their paths is answered 405.
 
 ## What the route answers
 
 | Status | When |
 | --- | --- |
-| 200 `{"received": true}` | A verified delivery, stored (a duplicate, or one the connector's replay guard has seen, is stored once); or one that failed after it was verified and was dead-lettered |
+| 200 `{"received": true}` | A verified ping, whether or not it asks for an early sync; or a verified delivery, stored (a duplicate, or one the connector's replay guard has seen, is stored once); or one that failed after it was verified and was dead-lettered |
 | 401 `{"error": "unauthorized"}` | The signature is missing, malformed, wrong or stale. The body never says which |
 | 403 `forbidden` | Meta's verification `GET` with the wrong token |
 | 404 `{"error": "not found"}` | An unknown id, or an integration that isn't turned on or lacks a setting its webhook needs. The same answer as any path that doesn't exist, and the body isn't read |
-| 405 | A method other than `POST` (or `GET` for Meta) |
+| 405 | A method other than `POST` (or `GET` for Meta, Dropbox and Mailchimp) |
 | 413 `{"error": "request body too large"}` | A body over the integration's cap, checked from `Content-Length` and again while reading |
 | 429 `{"error": "too many requests"}` | More than `WEBHOOK_RATE_LIMIT_PER_MINUTE` deliveries (default 600) for that integration in the current minute. `Retry-After: 60`; vendors retry |
 | 500 | Only when a dead letter can't be written either, so the vendor tries again later |
@@ -79,13 +79,57 @@ The answer comes once the events are stored, within the few seconds vendors allo
 
 ## Logs
 
-One JSON line per delivery to a turned-on integration: `{"msg":"webhook","integration":"shopify","outcome":"accepted","status":200,"events":3,"ingested":2,"duplicates":1,"deadLettered":0}`. Outcomes are `accepted`, `replay`, `rejected`, `handshake`, `handshake_rejected`, `too_large`, `rate_limited`, `method_not_allowed`, `dead_lettered`, `unavailable` and `failed`. A line never holds a header, a body, a signature, a secret or an address. A request for an unknown id isn't logged.
+One JSON line per delivery to a turned-on integration: `{"msg":"webhook","integration":"shopify","outcome":"accepted","status":200,"events":3,"ingested":2,"duplicates":1,"deadLettered":0}`. Outcomes are `accepted`, `replay`, `rejected`, `handshake`, `handshake_rejected`, `too_large`, `rate_limited`, `method_not_allowed`, `dead_lettered`, `unavailable` and `failed`, and for pings `ping_scheduled`, `ping_coalesced`, `ping_capped`, `ping_ignored` (verified, but names nothing this instance reads, or no scheduler) and `ping_failed`. The ping scheduler logs `{"msg":"ping","integration":"xero","outcome":"sync_started"}` when an early sync starts, or `not_scheduled` or `sync_failed` with the error class; the sync runner logs the sync itself as `sync xero incremental early: …`. A line never holds a header, a body, a signature, a secret or an address. A request for an unknown id isn't logged.
 
-## Webhooks the route doesn't take
+## Pings
 
-These connectors check their vendor's signature, but their deliveries only say that something changed, without the record: a prompt to sync. Acting on one would mean calling the vendor from the route, which receives only, so the scheduled sync reads those changes instead: Affirm, Authorize.Net, BigCommerce, Clover, Dropbox, Google Drive and Calendar, Gusto, HubSpot, Mailchimp, monday.com, OneDrive and SharePoint, QuickBooks and Xero. Plaid's check also needs a key fetched from Plaid. Their readiness check says the instance doesn't take their webhooks.
+Some vendors' webhooks only say that something changed, without the record. For these the route checks the ping with the connector's own verifier (a small `<vendor>Ping` export next to the connector's webhook code), answers 200 at once, and asks the sync runner for an early incremental sync of that connector. Nothing from a ping's body is stored, and the request never waits for the sync.
 
-To take a new connector's webhooks, give it `handleWebhook` and add a small adapter to `WEBHOOK_ADAPTERS` in `packages/server/src/webhooks.ts` that hands the raw body and headers to the connector's verifier. The route test in `packages/server/test/webhooks.test.ts` fails until the new connector has a signed delivery there.
+The early sync is the same read-only incremental sync the schedule runs, built from the same settings, under the same per-connector lock in [`packages/server/src/sync.ts`](../packages/server/src/sync.ts): two syncs of one connector never overlap. A ping that arrives while the connector is already syncing (on its schedule or early) adds one more run after that one, because the running sync may have read past the change. A round that reaches a connector already syncing waits for that run instead of starting another. An early sync never runs the historical import: until that has finished once, a ping leaves the connector to its round.
+
+Pings are coalesced and capped, in [`packages/server/src/pings.ts`](../packages/server/src/pings.ts):
+
+- The first ping for a connector opens a window of `WEBHOOK_PING_DEBOUNCE_SECONDS` (default 60). Pings inside it join it (`ping_coalesced`). When it ends, one early sync starts.
+- A connector gets at most `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` (default 6) early syncs in any hour. A ping past that is answered 200 and logged `ping_capped`; the scheduled sync reads the change.
+- A verified ping that names nothing this instance reads (another company, store or tenant, a duplicate, an event type the connector doesn't read, Xero's intent-to-receive check) is answered 200 and logged `ping_ignored`.
+
+The usual per-integration rate limit (`WEBHOOK_RATE_LIMIT_PER_MINUTE`) applies first. A ping's body is read up to 256 KiB.
+
+| Integration | URL to register | Ping setting | Checked with | Handshake |
+| --- | --- | --- | --- | --- |
+| [Affirm](integrations/affirm.md) | `/v1/webhooks/affirm` | `AFFIRM_WEBHOOK_SECRET` | `Affirm-Signature` (or `X-Affirm-Signature`): `t=` and `v0=` HMAC-SHA512 of `<t>.<body>`, five minutes' tolerance | None; Affirm sets webhooks up itself on request |
+| [Authorize.Net](integrations/authorize_net.md) | `/v1/webhooks/authorize_net` | `AUTHORIZE_NET_SIGNATURE_KEY` | `X-ANET-Signature`: `sha512=` HMAC-SHA512 of the body | None |
+| [BigCommerce](integrations/bigcommerce.md) | `/v1/webhooks/bigcommerce` | `BIGCOMMERCE_WEBHOOK_SECRET` | The `x-karatos-webhook-secret` custom header set when the webhook is created; replays and other stores are dropped | None |
+| [Clover](integrations/clover.md) | `/v1/webhooks/clover` | `CLOVER_WEBHOOK_AUTH_CODE` | `X-Clover-Auth`, the app's auth code; replays and other merchants are dropped | Clover's verification POST: see below |
+| [Dropbox](integrations/dropbox.md) | `/v1/webhooks/dropbox` | `DROPBOX_APP_SECRET` (the sync's own) | `X-Dropbox-Signature`: hex HMAC-SHA256 of the body | `GET ?challenge=` echoed as plain text |
+| [Gusto](integrations/gusto.md) | `/v1/webhooks/gusto` | `GUSTO_WEBHOOK_VERIFICATION_TOKEN` | `X-Gusto-Signature`: HMAC-SHA256 of the body; other companies are dropped | Gusto's verification token: see below |
+| [HubSpot](integrations/hubspot.md) | `/v1/webhooks/hubspot`, exactly | `HUBSPOT_WEBHOOK_SECRET`, and `PUBLIC_BASE_URL` | `X-HubSpot-Signature-v3` over method, public URL, body and `X-HubSpot-Request-Timestamp`, five minutes' tolerance | None |
+| [Mailchimp](integrations/mailchimp.md) | `/v1/webhooks/mailchimp?key=<MAILCHIMP_WEBHOOK_SECRET>` | `MAILCHIMP_WEBHOOK_SECRET`; optionally `MAILCHIMP_WEBHOOK_SIGNING_SECRET` | The URL's `key`; with signing on, also `X-Mailchimp-Signature`: `t=` and `v1=` HMAC-SHA256 of `<t>.<body>`, five minutes' tolerance | A `GET` with the right key is answered 200 |
+| [monday.com](integrations/monday.md) | `/v1/webhooks/monday` | `MONDAY_WEBHOOK_SIGNING_SECRET` | The `Authorization` JWT, HS256 with the app's Signing Secret, unexpired | The creation challenge, echoed as JSON |
+| [OneDrive and SharePoint](integrations/microsoft_onedrive.md) | `/v1/webhooks/microsoft_onedrive` | `MICROSOFT_GRAPH_CLIENT_STATE` | The `clientState` in the notification, in constant time (Graph doesn't sign) | `POST ?validationToken=` echoed as plain text |
+| [QuickBooks](integrations/quickbooks.md) | `/v1/webhooks/quickbooks` | `QUICKBOOKS_WEBHOOK_VERIFIER_TOKEN` | `intuit-signature`: base64 HMAC-SHA256 of the body; other companies are dropped | None |
+| [Xero](integrations/xero.md) | `/v1/webhooks/xero` | `XERO_WEBHOOK_KEY` | `x-xero-signature`: base64 HMAC-SHA256 of the body; other organisations are dropped | Intent to receive: 200 for its correctly signed delivery, 401 for the others |
+
+Each also needs the settings its scheduled sync needs: the route takes pings only for an integration the runner syncs. Every comparison is constant-time, and headers are read with `split` and loops or anchored character classes, never a backtracking pattern.
+
+Handshakes, as each vendor's docs describe them:
+
+- **Dropbox** checks the URL with a `GET` carrying `challenge`, echoed as `text/plain` with `X-Content-Type-Options: nosniff`; anything but a short token is answered 400. Unsigned, as Dropbox sends it; it runs nothing.
+- **Microsoft Graph** checks the URL with a `POST` carrying `validationToken`, answered 200 with the decoded token as `text/plain` within Graph's ten seconds; a token with control characters or `<` `>` is answered 400. It runs nothing.
+- **monday.com** posts `{"challenge": "..."}` when a webhook is created; the same JSON is echoed back. Any other body needs the JWT. A webhook made from a board's automation arrives unsigned and is answered 401, so make webhooks with the monday app's token.
+- **Mailchimp**: a `GET` carrying the right `key` is answered 200 `ok`, anything else 401. Mailchimp's guide doesn't describe a `GET` check, so this only covers one if it is sent.
+- **Xero**'s intent-to-receive sends correctly and wrongly signed deliveries and expects 200 and 401: the route answers exactly that, and its own deliveries list no events, so they run nothing.
+- **Clover** posts a one-off `verificationCode` when the URL is saved, before the auth code exists. It carries no `X-Clover-Auth`, so the route answers it 401, and it never shows or logs a body. To verify the URL, have Clover send the code while the URL points at a receiver the owner controls and reads directly, paste the code in, then point the URL at the instance.
+- **Gusto** posts the subscription's `verification_token` to the URL when the subscription is made, and that token is the signing key. The route never shows or logs a body, so capture it the same way, on a receiver the owner controls, put it straight into the host's secret store as `GUSTO_WEBHOOK_VERIFICATION_TOKEN`, verify the subscription, and then point it at the instance.
+
+### Not taken
+
+- **Google Drive and Calendar** push notifications come only on channels the instance opens with `changes.watch` or `events.watch`, which are writes kept behind the write gate. With them off no channel exists, and a notification can't be checked against one, so the route doesn't take them.
+- **Plaid**'s `Plaid-Verification` JWT is checked with a key fetched from Plaid by the JWT's key id, and the route never calls a vendor, so it doesn't take Plaid's webhooks.
+
+Both rely on the scheduled sync, and readiness says so.
+
+To take a new connector's pings, export a `<vendor>Ping` from its webhook code that returns a `PingVerifier` (in `@karatos/core`), and add it to `PING_ADAPTERS` in `packages/server/src/pings.ts`. The test in `packages/server/test/pings.test.ts` fails until the new connector has a signed ping there. A connector whose deliveries carry the record itself goes in `WEBHOOK_ADAPTERS` in `packages/server/src/webhooks.ts` instead; its test is `packages/server/test/webhooks.test.ts`.
 
 ## Settings
 
@@ -93,5 +137,7 @@ To take a new connector's webhooks, give it `handleWebhook` and add a small adap
 | --- | --- | --- |
 | `PUBLIC_BASE_URL` | unset | The https address vendors reach the instance at; the base of every webhook URL and of the URL Square signs |
 | `WEBHOOK_RATE_LIMIT_PER_MINUTE` | 600 | Deliveries each integration may make a minute before the route answers 429 |
+| `WEBHOOK_PING_DEBOUNCE_SECONDS` | 60 | How long a first ping waits for others to join it before its early sync starts, 1 to 3600 |
+| `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` | 6 | Early syncs pings may start for one connector each hour, 1 to 60 |
 
 Each vendor's signing secret is a secret: keep it in the host's secret store, as [secrets](secrets.md) says, and never paste it into a chat or an issue.
