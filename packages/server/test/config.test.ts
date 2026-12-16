@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { STORE_HOURS } from "@karatos/retail";
-import { instanceBenchSettings, instanceLimits, instanceProductionSettings, instanceRetailLimits, instanceSlackAgents, instanceStoreHours, loadInstanceConfig } from "../src/index.js";
+import { instanceBenchSettings, instanceLimits, instanceProductionSettings, instanceRetailLimits, instanceRuntimeAgents, instanceSlackAgents, instanceStoreHours, loadInstanceConfig } from "../src/index.js";
 
 const valid = {
   INSTANCE_NAME: "Fuse Jewelry",
@@ -563,6 +563,75 @@ describe("loadInstanceConfig: the Slack listener", () => {
       loadInstanceConfig({ ...base, ...ops, SLACK_AGENT_OPS_BOT_TOKEN: fakeUserToken });
     } catch (error) {
       expect((error as Error).message).not.toContain(fakeUserToken);
+    }
+  });
+});
+
+describe("loadInstanceConfig: the agent runtime", () => {
+  const base = { INSTANCE_NAME: "Example Jewelers", ORGANIZATION_ID: "example-jewelers", INSTANCE_API_KEY: "b".repeat(64), SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres" };
+  // Built at run time so the secrets scan never sees a token- or key-shaped literal; none is real.
+  const fakeBotToken = ["xoxb", "1234", "5678", "abcdef"].join("-");
+  const fakeModelKey = ["model", "key", "for", "tests", "only"].join("-");
+  const gpt = {
+    SLACK_AGENT_GPT_APP_ID: "A0GPTAPP01",
+    SLACK_AGENT_GPT_SIGNING_SECRET: "a".repeat(32),
+    SLACK_AGENT_GPT_API_KEY: "c".repeat(40),
+    SLACK_AGENT_GPT_BOT_TOKEN: fakeBotToken,
+    SLACK_AGENT_GPT_BOT_USER_ID: "U0GPTBOT01",
+  };
+  const model = { SLACK_AGENT_GPT_MODEL_PROVIDER: "openai", SLACK_AGENT_GPT_MODEL: "gpt-test", SLACK_AGENT_GPT_MODEL_API_KEY: fakeModelKey };
+  const grok = { SLACK_AGENT_GROK_APP_ID: "A0GROKAPP1", SLACK_AGENT_GROK_SIGNING_SECRET: "d".repeat(32), SLACK_AGENT_GROK_API_KEY: "e".repeat(40) };
+
+  it("is off by default, so nothing pays for a model call until it is turned on", () => {
+    const off = loadInstanceConfig({ ...base, ...gpt, ...model });
+    expect(off.AGENT_RUNTIME_ENABLED).toBe(false);
+    expect(instanceRuntimeAgents(off)).toEqual([]);
+    expect(off.AGENT_RUNTIME_MAX_STEPS).toBe(8);
+    expect(off.AGENT_RUNTIME_STEP_TIMEOUT_MINUTES).toBe(10);
+    expect(off.AGENT_RUNTIME_LEASE_SECONDS).toBe(180);
+    expect(off.SLACK_API_BASE_URL).toBe("https://slack.com/api");
+  });
+
+  it("names every set-up agent, and gives a model only to one whose model is set", async () => {
+    const calls: string[] = [];
+    const f = (async (url: string | URL) => {
+      calls.push(String(url));
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }));
+    }) as typeof fetch;
+    const on = loadInstanceConfig({
+      ...base,
+      ...gpt,
+      ...model,
+      ...grok,
+      SLACK_AGENT_GPT_NAME: "GPT Fuse Agent",
+      SLACK_AGENT_GPT_PERSONA: "Keep it short.",
+      SLACK_AGENT_GPT_MODEL_BASE_URL: "http://localhost:9999/v1",
+      AGENT_RUNTIME_ENABLED: "true",
+      AGENT_RUNTIME_MAX_STEPS: "5",
+      AGENT_RUNTIME_STEP_TIMEOUT_MINUTES: "3",
+    });
+    const agents = instanceRuntimeAgents(on, { fetch: f });
+    expect(agents.map(({ model: m, ...rest }) => ({ ...rest, model: typeof m }))).toEqual([
+      { agent: "gpt", name: "GPT Fuse Agent", role: expect.stringContaining("organizer"), persona: "Keep it short.", botToken: fakeBotToken, botUserId: "U0GPTBOT01", model: "function" },
+      { agent: "grok", name: "Grok agent", role: expect.stringContaining("commercial"), model: "undefined" },
+    ]);
+    expect(await agents[0]!.model!({ system: "s", user: "u", maxOutputTokens: 10, timeoutMs: 1000 })).toBe("ok");
+    expect(calls).toEqual(["http://localhost:9999/v1/chat/completions"]);
+    expect(on.AGENT_RUNTIME_MAX_STEPS).toBe(5);
+  });
+
+  it("refuses a half-set model, a model with no bot token, and a plain-http provider elsewhere than localhost", () => {
+    expect(() => loadInstanceConfig({ ...base, ...gpt, SLACK_AGENT_GPT_MODEL_PROVIDER: "openai" })).toThrow(/SLACK_AGENT_GPT_MODEL: needed.*SLACK_AGENT_GPT_MODEL_API_KEY: needed/);
+    expect(() => loadInstanceConfig({ ...base, ...grok, SLACK_AGENT_GROK_MODEL_PROVIDER: "xai", SLACK_AGENT_GROK_MODEL: "grok-4", SLACK_AGENT_GROK_MODEL_API_KEY: fakeModelKey })).toThrow(/SLACK_AGENT_GROK_BOT_TOKEN: needed/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_AGENT_OPS_MODEL: "claude" })).toThrow(/SLACK_AGENT_OPS_APP_ID: needed/);
+    expect(() => loadInstanceConfig({ ...base, ...gpt, ...model, SLACK_AGENT_GPT_MODEL_PROVIDER: "gemini" })).toThrow(/SLACK_AGENT_GPT_MODEL_PROVIDER/);
+    expect(() => loadInstanceConfig({ ...base, ...gpt, ...model, SLACK_AGENT_GPT_MODEL_BASE_URL: "http://example.test/v1" })).toThrow(/https, or http on localhost/);
+    expect(() => loadInstanceConfig({ ...base, SLACK_API_BASE_URL: "http://example.test/api" })).toThrow(/https, or http on localhost/);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_STEPS: "1" })).toThrow(/AGENT_RUNTIME_MAX_STEPS/);
+    try {
+      loadInstanceConfig({ ...base, ...grok, SLACK_AGENT_GROK_MODEL_PROVIDER: "xai", SLACK_AGENT_GROK_MODEL_API_KEY: fakeModelKey });
+    } catch (error) {
+      expect((error as Error).message).not.toContain(fakeModelKey);
     }
   });
 });

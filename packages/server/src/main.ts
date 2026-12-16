@@ -2,14 +2,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
+import { createApprovalService, createWorkService, DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
-import { instanceBenchSettings, instanceLimits, instanceSlackAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
+import { instanceBenchSettings, instanceLimits, instanceSlackAgents, instanceRuntimeAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
 import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
@@ -21,6 +21,9 @@ import { postgresDiagnostics } from "./support.js";
 import { createSyncRunner, scheduledConnectors } from "./sync.js";
 import { createVerifier } from "./verify.js";
 import { instanceWebhooks, webhookRouteStatus } from "./webhooks.js";
+import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
+import { slackWebApi } from "./slack-web.js";
+import { TASK_KIND_NAMES } from "./tasks.js";
 
 const startedAt = new Date();
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -169,6 +172,35 @@ console.log(
     : "slack listener off: no agent is set up",
 );
 
+// The agent runtime: agents answer @mentions and each other's handoffs themselves, in their own names. Off unless
+// AGENT_RUNTIME_ENABLED is true; each agent runs only once its model and bot token are set. See docs/agent-runtime.md.
+const collabStore = new PostgresCollabStore(pool);
+const runtimeAgents = instanceRuntimeAgents(config);
+const agentRuntime =
+  slackAgents.length && runtimeAgents.some((a) => a.model && a.botToken)
+    ? createAgentRuntime({
+        organizationId: config.ORGANIZATION_ID,
+        agents: runtimeAgents,
+        slackTasks: new PostgresSlackAgentStore(pool),
+        store: collabStore,
+        slack: slackWebApi({ baseUrl: config.SLACK_API_BASE_URL }),
+        requestApproval: agentApprovalRequester(
+          createWorkService({ store: workStore, memory, organizationId: config.ORGANIZATION_ID, kinds: TASK_KIND_NAMES }),
+          createApprovalService({ store: workStore, organizationId: config.ORGANIZATION_ID }),
+        ),
+        maxSteps: config.AGENT_RUNTIME_MAX_STEPS,
+        stepTimeoutMs: config.AGENT_RUNTIME_STEP_TIMEOUT_MINUTES * 60_000,
+        leaseSeconds: config.AGENT_RUNTIME_LEASE_SECONDS,
+      })
+    : null;
+console.log(
+  agentRuntime
+    ? `agent runtime on for ${agentRuntime.active.join(", ")}`
+    : config.AGENT_RUNTIME_ENABLED
+      ? "agent runtime off: no agent has both a model and a bot token"
+      : "agent runtime off (AGENT_RUNTIME_ENABLED is not true)",
+);
+
 const server = createServer(
   createBrainApp({
     pipeline,
@@ -207,9 +239,13 @@ const server = createServer(
             enabled: config.SLACK_LISTENER_ENABLED,
             ignoredUsers: config.SLACK_LISTENER_IGNORED_USER_IDS,
             ...(config.SLACK_LISTENER_TEAM_ID ? { teamId: config.SLACK_LISTENER_TEAM_ID } : {}),
+            // A queued mention wakes the runtime at once: no schedule, no poll.
+            ...(agentRuntime ? { onQueued: () => void agentRuntime.wake() } : {}),
           },
         }
       : {}),
+    // GET /v1/agents/conversations: what each Slack request became, its handoffs and pending approvals. Instance key only.
+    ...(agentRuntime ? { agentConversations: collabStore } : {}),
     // POST /v1/webhooks/<integration>: signed vendor deliveries into the same pipeline the sync feeds. Receives only.
     webhooks: {
       receivers: webhooks.receivers,
@@ -260,6 +296,8 @@ server.listen(config.PORT, () => {
 });
 sync.start();
 reasoning.start();
+// Picks up whatever was in flight before a restart, then sweeps for lost leases and stuck handoffs.
+agentRuntime?.start();
 void docSearch.sync().then(
   (r) => console.log(`documentation index: ${r.documents} documents, ${r.chunks} passages, ${r.embedded} embedded, ${r.removed} removed`),
   (error: unknown) => console.error(`documentation index sync failed: ${(error as Error).message}`),
@@ -284,6 +322,6 @@ const brief = createBriefRunner({
 brief.start();
 
 const shutdown = () =>
-  server.close(() => void Promise.all([sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
+  server.close(() => void Promise.all([agentRuntime?.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

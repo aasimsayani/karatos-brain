@@ -79,6 +79,8 @@ export interface BrainSlackAgentsOptions {
   postMessage?: (token: string, body: { channel: string; thread_ts: string; text: string }) => Promise<SlackPostResult>;
   /** Receives each audit line, for the log. Defaults to console.log as JSON. */
   log?: (fields: Record<string, unknown>) => void;
+  /** Called once a task is saved, so the agent runtime can start on it at once instead of waiting for a poll. Must not throw. */
+  onQueued?: (task: SlackAgentTask) => void;
 }
 
 export const SLACK_EVENTS_PATH = "/v1/slack/events";
@@ -275,6 +277,7 @@ export function slackAgentHandlers(organizationId: string, options: BrainSlackAg
       await audit("ignored", { agent: agent.agent, eventId, reason: "duplicate_message" }, at);
     } else {
       await audit("queued", { agent: agent.agent, eventId, taskId: saved.task.id, reason: saved.task.isFounderApproval ? "founder" : null }, at);
+      options.onQueued?.(saved.task);
     }
     return ack;
   }
