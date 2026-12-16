@@ -64,7 +64,7 @@ async function post(f: typeof fetch, url: string, headers: Record<string, string
 /** An AgentModel for one agent's provider, model and key. */
 export function agentModel(settings: AgentModelSettings): AgentModel {
   const f = settings.fetch ?? fetch;
-  const base = (settings.baseUrl ?? DEFAULT_BASE[settings.provider]).replace(/\/+$/, "");
+  const base = (settings.baseUrl ?? DEFAULT_BASE[settings.provider]).replace(/\/$/, "");
   if (settings.provider === "anthropic") {
     return async (req) => {
       const answer = (await post(

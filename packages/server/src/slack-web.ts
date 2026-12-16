@@ -20,7 +20,7 @@ export interface SlackWebApi {
 export const SLACK_API_BASE_URL = "https://slack.com/api";
 
 export function slackWebApi(options: { baseUrl?: string; fetch?: typeof fetch; timeoutMs?: number } = {}): SlackWebApi {
-  const base = (options.baseUrl ?? SLACK_API_BASE_URL).replace(/\/+$/, "");
+  const base = (options.baseUrl ?? SLACK_API_BASE_URL).replace(/\/$/, "");
   const f = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 10_000;
   const code = (value: unknown) => (typeof value === "string" ? value.replace(/[^a-z0-9_]/gi, "").slice(0, 60) : "unknown");
