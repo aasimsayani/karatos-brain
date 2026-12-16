@@ -10,6 +10,11 @@ export type { ConnectorFactory, ConnectorStore } from "./connector-factory.js";
  * runs its historical import until that finishes once, then incremental
  * syncs. Runs never overlap, one connector failing never stops the others,
  * and every connector stays read-only: nothing here performs a write.
+ *
+ * A vendor's ping can ask for one connector's incremental sync early
+ * (syncEarly). It runs the same read-only sync through the same per-connector
+ * lock, so two syncs of one connector never overlap: a round that reaches a
+ * connector already syncing waits for that run instead of starting another.
  */
 
 /** A connector the runner can build fresh for every run, so new folders, profiles and rotated keys are picked up. */
@@ -59,6 +64,8 @@ export interface SyncRunOutcome {
   report?: SyncReport;
   /** The error's name and message only; connector errors never carry credentials. */
   error?: string;
+  /** An early sync that didn't run because the historical import hasn't finished; the round runs that. */
+  skipped?: true;
 }
 
 /**
@@ -107,10 +114,28 @@ export function createSyncRunner(options: SyncRunnerOptions) {
   let running: Promise<SyncRunOutcome[]> | null = null;
   let stopped = true;
   const latest = new Map<string, SyncStatus>();
+  /** The run of each connector in progress: the lock that keeps two runs of one connector from overlapping. */
+  const inFlight = new Map<string, Promise<SyncRunOutcome>>();
+  /** Connectors an early sync was asked for while they were already syncing: one more incremental run follows. */
+  const again = new Set<string>();
 
-  async function runOne(scheduled: ScheduledConnector): Promise<SyncRunOutcome> {
+  /** Runs one connector, or joins its run already in progress. */
+  function runOne(scheduled: ScheduledConnector, early = false): Promise<SyncRunOutcome> {
+    const current = inFlight.get(scheduled.id);
+    if (current) return current;
+    const run = record(scheduled, early).finally(() => {
+      inFlight.delete(scheduled.id);
+      // A ping that came in during the run may name a change the run had already read past: read once more.
+      if (again.delete(scheduled.id) && !stopped) void runOne(scheduled, true);
+    });
+    inFlight.set(scheduled.id, run);
+    return run;
+  }
+
+  async function record(scheduled: ScheduledConnector, early: boolean): Promise<SyncRunOutcome> {
     const startedAt = now().toISOString();
-    const outcome = await attempt(scheduled);
+    const outcome = await attempt(scheduled, early);
+    if (outcome.skipped) return outcome;
     latest.set(scheduled.id, {
       id: outcome.id,
       mode: outcome.mode,
@@ -123,20 +148,24 @@ export function createSyncRunner(options: SyncRunnerOptions) {
     return outcome;
   }
 
-  async function attempt(scheduled: ScheduledConnector): Promise<SyncRunOutcome> {
+  async function attempt(scheduled: ScheduledConnector, early: boolean): Promise<SyncRunOutcome> {
     const { memory, organizationId } = options;
-    let mode: SyncRunOutcome["mode"] = "historical";
+    let mode: SyncRunOutcome["mode"] = early ? "incremental" : "historical";
     try {
       const connector = await scheduled.make();
       const done = await memory.getCheckpoint(organizationId, connector.source, HISTORICAL_COMPLETE);
+      if (early && !done) {
+        log(`sync ${scheduled.id} early: skipped, the historical import hasn't finished`);
+        return { id: scheduled.id, mode: "historical", skipped: true };
+      }
       mode = done ? "incremental" : "historical";
       const report = await sync({ connector, mode, pipeline: options.pipeline, memory, organizationId });
       if (mode === "historical") await memory.saveCheckpoint(organizationId, connector.source, HISTORICAL_COMPLETE, now().toISOString());
-      log(`sync ${scheduled.id} ${mode}: ${report.ingested} new, ${report.duplicates} duplicates, ${report.deadLettered} dead-lettered in ${report.batches} batches`);
+      log(`sync ${scheduled.id} ${mode}${early ? " early" : ""}: ${report.ingested} new, ${report.duplicates} duplicates, ${report.deadLettered} dead-lettered in ${report.batches} batches`);
       return { id: scheduled.id, mode, report };
     } catch (error) {
       const message = describeError(error);
-      log(`sync ${scheduled.id} ${mode} failed: ${message}`);
+      log(`sync ${scheduled.id} ${mode}${early ? " early" : ""} failed: ${message}`);
       return { id: scheduled.id, mode, error: message };
     }
   }
@@ -145,7 +174,12 @@ export function createSyncRunner(options: SyncRunnerOptions) {
   function runOnce(): Promise<SyncRunOutcome[]> {
     running ??= (async () => {
       const outcomes: SyncRunOutcome[] = [];
-      for (const scheduled of options.connectors) outcomes.push(await runOne(scheduled));
+      for (const scheduled of options.connectors) {
+        let outcome = await runOne(scheduled);
+        // Joined an early sync that stood aside for the historical import: run the import now.
+        if (outcome.skipped) outcome = await runOne(scheduled);
+        outcomes.push(outcome);
+      }
       try {
         options.afterRound?.(outcomes);
       } catch (error) {
@@ -174,6 +208,23 @@ export function createSyncRunner(options: SyncRunnerOptions) {
         return status ? [status] : [];
       });
     },
+    /**
+     * One connector's incremental sync now, ahead of its round, for a vendor's ping: the same read-only sync, under
+     * the same lock. While the connector is already syncing, one more run follows that one instead of overlapping
+     * it. Null when the runner is stopped or the id isn't scheduled; nothing runs then.
+     */
+    syncEarly(id: string): Promise<SyncRunOutcome> | null {
+      const scheduled = stopped ? undefined : options.connectors.find((c) => c.id === id);
+      if (!scheduled) return null;
+      const current = inFlight.get(id);
+      if (current) {
+        again.add(id);
+        return current;
+      }
+      return runOne(scheduled, true);
+    },
+    /** Whether a run of this connector is in progress. */
+    syncing: (id: string) => inFlight.has(id),
     /** Starts the first round right away, then one every interval after the previous round ends. */
     start(): void {
       if (!stopped || options.connectors.length === 0) return;
@@ -186,6 +237,7 @@ export function createSyncRunner(options: SyncRunnerOptions) {
       if (timer !== undefined) clearTimer(timer);
       timer = undefined;
       await running;
+      await Promise.all(inFlight.values());
     },
   };
 }

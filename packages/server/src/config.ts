@@ -47,6 +47,7 @@ import {
 } from "@karatos/retail";
 import { INSTANCE_DEPARTMENTS } from "./brain.js";
 import { DEFAULT_WEBHOOK_RATE_LIMIT, parsePublicBaseUrl } from "./webhooks.js";
+import { DEFAULT_PING_DEBOUNCE_SECONDS, DEFAULT_PING_MAX_SYNCS_PER_HOUR } from "./pings.js";
 import { READINESS_BACKUP_MAX_AGE_HOURS } from "./readiness.js";
 import type { SupportLimit } from "./support.js";
 
@@ -277,6 +278,13 @@ export const InstanceConfigSchema = z
   PUBLIC_BASE_URL: z.string().transform(readWith(parsePublicBaseUrl)).optional(),
   /** Deliveries each integration may make to /v1/webhooks/<integration> a minute before the route answers 429. */
   WEBHOOK_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(100_000).default(DEFAULT_WEBHOOK_RATE_LIMIT),
+  /**
+   * Seconds a vendor's ping ("something changed") waits for others to join it before the early sync it prompts
+   * starts, so a burst of pings makes one sync. See docs/webhooks.md#pings.
+   */
+  WEBHOOK_PING_DEBOUNCE_SECONDS: z.coerce.number().int().min(1).max(3600).default(DEFAULT_PING_DEBOUNCE_SECONDS),
+  /** Early syncs pings may start for one connector each hour; past it, the scheduled sync reads the change. */
+  WEBHOOK_PING_MAX_SYNCS_PER_HOUR: z.coerce.number().int().min(1).max(60).default(DEFAULT_PING_MAX_SYNCS_PER_HOUR),
   /** Optional https address the daily brief is posted to. Off when unset. A secret: such addresses carry tokens. */
   BRIEF_WEBHOOK_URL: z.url({ protocol: /^https$/ }).optional(),
   /**

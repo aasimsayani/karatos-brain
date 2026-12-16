@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { pingJson, type PingVerifier } from "@karatos/core";
 
 /**
  * BigCommerce webhooks. A notification names what changed (a scope such as
@@ -133,4 +134,23 @@ export class BigCommerceWebhookDeduper {
     this.seen.set(change.hash, now);
     return true;
   }
+}
+
+/**
+ * BigCommerce's pings to the instance's webhook route. The shared secret
+ * header must match; then a notification for this store, for a scope the
+ * connector reads, inside the replay window and not seen before prompts an
+ * early incremental sync. A duplicate or another store's notification is
+ * answered 200 and runs nothing.
+ */
+export function bigCommercePing(options: { secret: string; storeHash: string }): PingVerifier {
+  const deduper = new BigCommerceWebhookDeduper();
+  return {
+    verifyPing(request) {
+      if (!verifyBigCommerceWebhook(options.secret, request.header(BIGCOMMERCE_WEBHOOK_HEADER)).ok) return { ok: false };
+      const now = request.now.getTime();
+      const change = bigCommerceWebhookChange(pingJson(request.raw), { storeHash: options.storeHash, now });
+      return { ok: true, sync: change !== null && deduper.first(change, now) };
+    },
+  };
 }

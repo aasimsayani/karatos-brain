@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { pingJson, type PingVerifier } from "@karatos/core";
 
 /**
  * Authorize.net webhooks. A delivery carries only some of a transaction's
@@ -56,4 +57,19 @@ export function authorizeNetWebhookChange(body: unknown): AuthorizeNetChange | n
   const id = n?.payload?.id;
   if (!eventType || n?.payload?.entityName !== "transaction" || typeof id !== "string" || !/^\d{1,20}$/.test(id)) return null;
   return { eventType, transactionId: id, time: typeof n.eventDate === "string" ? n.eventDate : undefined };
+}
+
+/**
+ * Authorize.net's pings to the instance's webhook route: a delivery signed
+ * with the Signature Key prompts an early incremental sync when it names a
+ * payment event the connector reads. Any other signed delivery is answered
+ * 200 and runs nothing.
+ */
+export function authorizeNetPing(options: { signatureKey: string }): PingVerifier {
+  return {
+    verifyPing(request) {
+      if (!verifyAuthorizeNetWebhook(options.signatureKey, request.raw, request.header("x-anet-signature")).ok) return { ok: false };
+      return { ok: true, sync: authorizeNetWebhookChange(pingJson(request.raw)) !== null };
+    },
+  };
 }

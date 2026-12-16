@@ -21,6 +21,7 @@ import { postgresDiagnostics } from "./support.js";
 import { createSyncRunner, scheduledConnectors } from "./sync.js";
 import { createVerifier } from "./verify.js";
 import { instanceWebhooks, webhookRouteStatus } from "./webhooks.js";
+import { createPingScheduler } from "./pings.js";
 import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
@@ -153,6 +154,13 @@ const sync = createSyncRunner({
 const webhooks = instanceWebhooks(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID });
 for (const { id, missing } of webhooks.skipped) console.log(`webhooks for ${id} off: missing ${missing.join(", ")}`);
 if (Object.keys(webhooks.receivers).length) console.log(`webhooks taken for ${Object.keys(webhooks.receivers).join(", ")}`);
+// Pings (webhooks that only say "something changed") ask for an early incremental sync of their connector: coalesced
+// over WEBHOOK_PING_DEBOUNCE_SECONDS, capped per hour, run by the same runner under the same lock. See docs/webhooks.md#pings.
+const pings = createPingScheduler({
+  syncEarly: (id) => sync.syncEarly(id),
+  debounceMs: config.WEBHOOK_PING_DEBOUNCE_SECONDS * 1000,
+  maxPerHour: config.WEBHOOK_PING_MAX_SYNCS_PER_HOUR,
+});
 
 // What the daily brief knows about syncing: which connectors run, how each last went, which are turned on but not
 // syncing, and when reasoning last refreshed the findings.
@@ -250,6 +258,7 @@ const server = createServer(
     webhooks: {
       receivers: webhooks.receivers,
       rateLimitPerMinute: config.WEBHOOK_RATE_LIMIT_PER_MINUTE,
+      onPing: (id) => pings.ping(id),
       ...(config.PUBLIC_BASE_URL ? { publicBaseUrl: config.PUBLIC_BASE_URL } : {}),
     },
     // GET /v1/docs/search, and "how do I" questions to /v1/ask. Searches what is indexed, even while a sync runs.
@@ -321,7 +330,10 @@ const brief = createBriefRunner({
 });
 brief.start();
 
-const shutdown = () =>
+const shutdown = () => {
+  // No early sync starts after shutdown begins; one already running is waited for by sync.stop().
+  pings.stop();
   server.close(() => void Promise.all([agentRuntime?.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
+};
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

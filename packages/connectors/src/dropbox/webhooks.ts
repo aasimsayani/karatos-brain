@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { type PingVerifier } from "@karatos/core";
 
 /**
  * Dropbox webhooks. When a webhook URI is added to the app, Dropbox checks
@@ -40,4 +41,23 @@ export function dropboxWebhookNames(body: unknown, accountId: string): boolean {
   const listFolder = typeof body === "object" && body !== null ? (body as { list_folder?: unknown }).list_folder : undefined;
   const accounts = typeof listFolder === "object" && listFolder !== null ? (listFolder as { accounts?: unknown }).accounts : undefined;
   return Array.isArray(accounts) && accounts.length <= 10_000 && accounts.includes(accountId);
+}
+
+/**
+ * Dropbox's pings to the instance's webhook route. The GET check echoes the
+ * challenge as plain text; a POST signed with the app secret prompts an
+ * early incremental sync. Which account changed isn't checked: that would
+ * mean asking Dropbox who the token belongs to from the request, and the
+ * signature already proves the ping is Dropbox's for this app.
+ */
+export function dropboxPing(options: { appSecret: string }): PingVerifier {
+  return {
+    pingChallenge(query) {
+      const answer = dropboxWebhookChallenge(query.get("challenge"));
+      return { status: answer.status, text: answer.body };
+    },
+    verifyPing(request) {
+      return verifyDropboxWebhook(options.appSecret, request.raw, request.header("x-dropbox-signature")).ok ? { ok: true, sync: true } : { ok: false };
+    },
+  };
 }

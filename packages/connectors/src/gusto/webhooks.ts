@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { pingJson, type PingVerifier } from "@karatos/core";
 
 /**
  * Gusto webhooks. A delivery names what changed but carries none of its
@@ -62,5 +63,20 @@ export function gustoWebhookEvent(body: unknown, companyUuid: string): GustoWebh
     entityId: e.entity_uuid.toLowerCase(),
     time: seconds === null ? undefined : new Date(seconds * 1000).toISOString(),
     syncPayrolls: e.entity_type === "Payroll" || e.event_type.startsWith("payroll."),
+  };
+}
+
+/**
+ * Gusto's pings to the instance's webhook route: a delivery signed with the
+ * subscription's verification_token prompts an early incremental sync when
+ * it is an event about this company. Any other signed delivery is answered
+ * 200 and runs nothing.
+ */
+export function gustoPing(options: { verificationToken: string; companyUuid: string }): PingVerifier {
+  return {
+    verifyPing(request) {
+      if (!verifyGustoWebhook(options.verificationToken, request.raw, request.header("x-gusto-signature")).ok) return { ok: false };
+      return { ok: true, sync: gustoWebhookEvent(pingJson(request.raw), options.companyUuid) !== null };
+    },
   };
 }

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { pingJson, type PingVerifier } from "@karatos/core";
 
 /**
  * Xero webhooks. A delivery names records that changed but carries none of
@@ -54,4 +55,21 @@ export function xeroWebhookChanges(body: unknown, tenantId: string): XeroChange[
     if (!category || !operation || typeof event.resourceId !== "string" || !GUID.test(event.resourceId)) return [];
     return [{ category, id: event.resourceId.toLowerCase(), operation, time: typeof event.eventDateUtc === "string" ? event.eventDateUtc : undefined }];
   });
+}
+
+/**
+ * Xero's pings to the instance's webhook route. Xero's intent-to-receive
+ * check sends correctly and wrongly signed deliveries and expects 200 for
+ * the first and 401 for the second, which is what a ping gets: a signed
+ * one is answered 200, and prompts an early incremental sync only when it
+ * lists a change for this organisation (the check's own deliveries list
+ * none).
+ */
+export function xeroPing(options: { webhookKey: string; tenantId: string }): PingVerifier {
+  return {
+    verifyPing(request) {
+      if (!verifyXeroWebhook(options.webhookKey, request.raw, request.header("x-xero-signature")).ok) return { ok: false };
+      return { ok: true, sync: xeroWebhookChanges(pingJson(request.raw), options.tenantId).length > 0 };
+    },
+  };
 }

@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { pingJson, type PingVerifier } from "@karatos/core";
 
 /**
  * Microsoft Graph change notifications for a drive. Making the subscription
@@ -44,4 +45,24 @@ export function microsoftWebhookPrompts(body: unknown, clientState: string): boo
     if (typeof given === "string" && timingSafeEqual(digest(given), expected)) match = true;
   }
   return match;
+}
+
+/**
+ * Microsoft Graph's pings to the instance's webhook route. Graph checks the
+ * URL with a POST carrying ?validationToken=, echoed back as plain text. A
+ * notification prompts an early incremental sync only when one of its
+ * entries carries the subscription's clientState; anything else is
+ * answered 401.
+ */
+export function microsoftOneDrivePing(options: { clientState: string }): PingVerifier {
+  return {
+    verifyPing(request) {
+      const token = request.query.get("validationToken");
+      if (token !== null) {
+        const answer = microsoftWebhookValidation(token);
+        return { ok: true, answer: { status: answer.status, text: answer.body } };
+      }
+      return microsoftWebhookPrompts(pingJson(request.raw), options.clientState) ? { ok: true, sync: true } : { ok: false };
+    },
+  };
 }
