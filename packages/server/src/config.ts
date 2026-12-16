@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { isSlackTeamId, parseSlackChannels, parseSlackMembers } from "./slack-commands.js";
 import { isSlackAppId, isSlackUserId, parseSlackUserIds, type SlackAgentSetting } from "./slack-events.js";
+import { AGENT_MODEL_PROVIDERS, agentModel, type AgentModelProvider } from "./agent-models.js";
+import type { RuntimeAgent } from "./agent-runtime.js";
+import { SLACK_API_BASE_URL } from "./slack-web.js";
 import { DEFAULT_CLAUDE_TOKEN_CAP, SLACK_AGENTS, type SlackAgent, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileContentSetting, parseFileSearchExclusions } from "@karatos/core";
 import {
   BENCH_METAL_LOSS_SHARE,
@@ -81,7 +84,7 @@ const API_KEY = z.string().min(32, "use at least 32 random characters, e.g. from
 
 /** The env prefix of an agent's Slack listener settings: SLACK_AGENT_KARATOS_, SLACK_AGENT_OPS_ and so on. */
 export const slackAgentPrefix = (agent: SlackAgent) => `SLACK_AGENT_${agent.toUpperCase()}_`;
-export const SLACK_AGENT_SETTINGS = ["APP_ID", "SIGNING_SECRET", "API_KEY", "BOT_TOKEN", "BOT_USER_ID"] as const;
+export const SLACK_AGENT_SETTINGS = ["APP_ID", "SIGNING_SECRET", "API_KEY", "BOT_TOKEN", "BOT_USER_ID", "MODEL_PROVIDER", "MODEL", "MODEL_API_KEY", "MODEL_BASE_URL", "NAME", "PERSONA"] as const;
 const SLACK_AGENT_REQUIRED = ["APP_ID", "SIGNING_SECRET", "API_KEY"] as const;
 
 /**
@@ -97,6 +100,13 @@ const slackAgentShape = Object.fromEntries(
       [`${p}API_KEY`, API_KEY.optional()],
       [`${p}BOT_TOKEN`, z.string().regex(/^xoxb-[A-Za-z0-9-]{10,250}$/, "a Slack bot token, starting xoxb-").optional()],
       [`${p}BOT_USER_ID`, z.string().refine(isSlackUserId, "a Slack user id, such as U012AB3CD").optional()],
+      // The agent runtime: the model this agent thinks with, and how it is named. See docs/agent-runtime.md.
+      [`${p}MODEL_PROVIDER`, z.enum(AGENT_MODEL_PROVIDERS).optional()],
+      [`${p}MODEL`, z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/, "a model id, such as gpt-5 or grok-4").optional()],
+      [`${p}MODEL_API_KEY`, z.string().min(20, "the provider's API key").max(500).optional()],
+      [`${p}MODEL_BASE_URL`, z.string().url().refine((v) => v.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1)(:|\/)/.test(v), "https, or http on localhost for a staging stand-in").optional()],
+      [`${p}NAME`, z.string().trim().min(1).max(60).optional()],
+      [`${p}PERSONA`, z.string().trim().min(1).max(2000).optional()],
     ];
   }),
 ) as Record<`SLACK_AGENT_${string}`, z.ZodOptional<z.ZodString>>;
@@ -295,6 +305,26 @@ export const InstanceConfigSchema = z
   /** Other bots' or apps' user ids, comma-separated, whose posts are never queued (each bot's posts already aren't). */
   SLACK_LISTENER_IGNORED_USER_IDS: z.string().default("").transform(readWith((v) => parseSlackUserIds(v, "SLACK_LISTENER_IGNORED_USER_IDS"))),
   ...slackAgentShape,
+  /**
+   * The agent runtime: agents answer @mentions and each other's handoffs by themselves, with their own models and bot
+   * tokens. Off by default, because each answer is a paid model call. See docs/agent-runtime.md.
+   */
+  AGENT_RUNTIME_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+  /** Steps one request may take in all, lead and summary included. */
+  AGENT_RUNTIME_MAX_STEPS: z.coerce.number().int().min(2).max(20).default(8),
+  /** Minutes a handoff may wait before it is reported blocked. */
+  AGENT_RUNTIME_STEP_TIMEOUT_MINUTES: z.coerce.number().int().min(1).max(240).default(10),
+  /** Seconds a step's lease lasts: after a crash, how long until another run takes the step over. */
+  AGENT_RUNTIME_LEASE_SECONDS: z.coerce.number().int().min(15).max(3600).default(180),
+  /** Slack's Web API, or a staging stand-in on localhost. */
+  SLACK_API_BASE_URL: z
+    .string()
+    .url()
+    .refine((v) => v.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1)(:|\/)/.test(v), "https, or http on localhost for a staging stand-in")
+    .default(SLACK_API_BASE_URL),
   })
   // An agent is set up whole or not at all: an app id without its secret or key couldn't be verified or reached.
   .superRefine((c, ctx) => {
@@ -309,6 +339,12 @@ export const InstanceConfigSchema = z
       if (key !== undefined) {
         if (keys.includes(key)) ctx.addIssue({ code: "custom", path: [`${p}API_KEY`], message: "must differ from INSTANCE_API_KEY, SUPPORT_API_KEY and every other agent's key" });
         keys.push(key);
+      }
+      // A model is set up whole: its provider, model id and key.
+      const model = ["MODEL_PROVIDER", "MODEL", "MODEL_API_KEY"] as const;
+      if (model.some((s) => env[`${p}${s}`] !== undefined)) {
+        for (const s of model) if (env[`${p}${s}`] === undefined) ctx.addIssue({ code: "custom", path: [`${p}${s}`], message: `needed once any of ${p}MODEL_PROVIDER, ${p}MODEL or ${p}MODEL_API_KEY is set` });
+        if (env[`${p}BOT_TOKEN`] === undefined) ctx.addIssue({ code: "custom", path: [`${p}BOT_TOKEN`], message: "needed for the agent runtime to post as this agent" });
       }
       const app = env[`${p}APP_ID`];
       if (app !== undefined) {
@@ -352,6 +388,40 @@ export function instanceSlackAgents(config: InstanceConfig): SlackAgentSetting[]
     const botToken = env[`${p}BOT_TOKEN`];
     const botUserId = env[`${p}BOT_USER_ID`];
     return [{ agent, appId, signingSecret, apiKey, ...(botToken ? { botToken } : {}), ...(botUserId ? { botUserId } : {}) }];
+  });
+}
+
+/** Default names and roles of the agent slots; SLACK_AGENT_<SLOT>_NAME renames one. */
+export const AGENT_SLOT_PROFILES: Record<SlackAgent, { name: string; role: string }> = {
+  karatos: { name: "KaratOS", role: "the engineering agent, which also tracks every request through to the end" },
+  ops: { name: "Ops agent", role: "the operations and admin agent: inventory, vendors, fulfilment, processes and systems" },
+  gpt: { name: "GPT agent", role: "the organizer and QA agent: it breaks requests down, hands out specialist work and checks the result" },
+  grok: { name: "Grok agent", role: "the commercial and growth agent: sales, marketing, pricing and demand" },
+};
+
+/**
+ * The agents the runtime knows: every set-up Slack agent, with its name, role and, when its model is set, its model.
+ * Empty while AGENT_RUNTIME_ENABLED is false. The model key is read here and handed only to the model client.
+ */
+export function instanceRuntimeAgents(config: InstanceConfig, options: { fetch?: typeof fetch } = {}): RuntimeAgent[] {
+  if (!config.AGENT_RUNTIME_ENABLED) return [];
+  const env = config as unknown as Record<string, string | undefined>;
+  return instanceSlackAgents(config).map((a) => {
+    const p = slackAgentPrefix(a.agent);
+    const provider = env[`${p}MODEL_PROVIDER`] as AgentModelProvider | undefined;
+    const model = env[`${p}MODEL`];
+    const apiKey = env[`${p}MODEL_API_KEY`];
+    const baseUrl = env[`${p}MODEL_BASE_URL`];
+    const persona = env[`${p}PERSONA`];
+    return {
+      agent: a.agent,
+      name: env[`${p}NAME`] ?? AGENT_SLOT_PROFILES[a.agent].name,
+      role: AGENT_SLOT_PROFILES[a.agent].role,
+      ...(persona ? { persona } : {}),
+      ...(a.botToken ? { botToken: a.botToken } : {}),
+      ...(a.botUserId ? { botUserId: a.botUserId } : {}),
+      ...(provider && model && apiKey ? { model: agentModel({ provider, model, apiKey, ...(baseUrl ? { baseUrl } : {}), ...(options.fetch ? { fetch: options.fetch } : {}) }) } : {}),
+    };
   });
 }
 

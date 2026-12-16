@@ -1,6 +1,6 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
-import { DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
+import { COLLAB_CONVERSATION_STATUSES, collabStepView, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
 import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
@@ -98,6 +98,13 @@ export interface BrainAppOptions {
    * answer 404. See docs/slack-agents.md.
    */
   slackAgents?: BrainSlackAgentsOptions;
+  /**
+   * The agents' conversations, for GET /v1/agents/conversations and
+   * /v1/agents/conversations/:id: what each Slack request became, its
+   * handoffs, their status and pending approvals. Instance key only, read
+   * only. Without it those routes answer 503. See docs/agent-runtime.md.
+   */
+  agentConversations?: CollabStore;
   /**
    * Vendors' webhooks at POST /v1/webhooks/<integration>, authenticated by
    * each vendor's own signature instead of the instance key, for turned-on
@@ -482,11 +489,41 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
         return [200, { entity }];
       },
     ],
+    [
+      "GET",
+      /^\/v1\/agents\/conversations$/,
+      async (_req, _params, url) => {
+        const store = conversationsStore(options);
+        const status = url.searchParams.get("status");
+        if (status !== null && !(COLLAB_CONVERSATION_STATUSES as readonly string[]).includes(status)) {
+          throw new HttpError(400, `status must be one of ${COLLAB_CONVERSATION_STATUSES.join(", ")}`);
+        }
+        const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 20) || 20, 1), 100);
+        const conversations = await store.listConversations(options.organizationId, status ? { status: status as CollabConversationStatus } : {}, limit);
+        return [200, { conversations }];
+      },
+    ],
+    [
+      "GET",
+      /^\/v1\/agents\/conversations\/([^/]+)$/,
+      async (_req, [id]) => {
+        const store = conversationsStore(options);
+        const conversation = await store.getConversation(options.organizationId, idFrom(id!));
+        if (!conversation) throw new HttpError(404, "conversation not found");
+        const steps = (await store.listSteps(options.organizationId, conversation.id)).map(collabStepView);
+        return [200, { conversation, steps, pendingApprovals: steps.flatMap((s) => (s.approvalId ? [s.approvalId] : [])) }];
+      },
+    ],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
   ];
 
   return table.map(([method, pattern, handler, access]) => ({ method, pattern, handler, access: access ?? "instance" }));
+}
+
+function conversationsStore(options: BrainAppOptions): CollabStore {
+  if (!options.agentConversations) throw new HttpError(503, "the agent runtime isn't set up on this instance");
+  return options.agentConversations;
 }
 
 /**

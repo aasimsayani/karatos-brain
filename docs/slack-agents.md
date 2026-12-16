@@ -13,6 +13,8 @@ The instance has four agent slots:
 
 A slot is on once its app id, signing secret and API key are set. Slots left empty stay off. With no slot set, `/v1/slack/events` and `/v1/slack/agent/…` answer 404.
 
+To have the instance run the agents itself, the moment they are mentioned, and let them hand work to each other, see [the agent runtime](agent-runtime.md).
+
 This is separate from [Slack commands and approvals](slack-commands.md), the founders' `/karatos` command app, and from the read-only Slack connector.
 
 ## What happens to one @mention

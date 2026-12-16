@@ -38,6 +38,7 @@ An instance holds a slim copy of a client's data. Raw vendor records (event payl
 
 - `POST /v1/slack/commands` is the one route authenticated otherwise: by Slack's request signature (constant-time HMAC over the raw body, a five-minute window, each signature taken once), then the configured workspace, member list and channels. Answers are ephemeral, follow-ups go only to `hooks.slack.com`, and approvals are decided only there, by a verified member, never over the instance key. Off unless `SLACK_COMMAND_SIGNING_SECRET` is set. See [Slack commands and approvals](slack-commands.md).
 - `POST /v1/slack/events` is authenticated the same way, by the signing secret of the agent app its `api_app_id` names, and `/v1/slack/agent/…` by each agent's own key, which reaches only that agent's queue and nothing else; the instance key isn't accepted there. Bots' posts are never queued and never count as a founder's approval. `SLACK_LISTENER_ENABLED=false` stops queuing at once. See [Slack agents](slack-agents.md).
+- The agent runtime (off unless `AGENT_RUNTIME_ENABLED=true`) gives agents no tools: they post text in the thread they were asked in, with their own bot tokens, and nothing else. A consequential action an agent proposes becomes a pending approval requested by `agent:<slot>`, which only a founder can decide. Model keys are sent only in each provider's own auth header and never logged. See [Agent runtime](agent-runtime.md).
 
 ### Support access without seeing data
 
