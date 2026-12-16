@@ -1,9 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
+import { loadMigrations, migrate, PostgresCollabStore, PostgresSlackAgentStore, type SqlClient } from "@karatos/store-postgres";
 import {
   BrainPipeline,
+  createApprovalService,
+  createWorkService,
+  InMemoryWorkStore,
   InMemoryCollabStore,
   InMemorySlackAgentStore,
   InMemoryStore,
@@ -11,7 +17,9 @@ import {
   type SlackAgent,
 } from "@karatos/core";
 import {
+  agentApprovalRequester,
   createAgentRuntime,
+  scrubBroadcasts,
   createBrainApp,
   parseAgentOutput,
   slackSignature,
@@ -147,6 +155,7 @@ async function start(setup: Setup = {}) {
     now: () => clock.now,
     log: (f) => void logs.push(f),
     sleep: async () => {},
+    allowedUsers: [FOUNDER],
     requestApproval: async (input) => {
       approvals.push(input);
       return `apr_${approvals.length}`;
@@ -173,7 +182,7 @@ async function start(setup: Setup = {}) {
   /** A person's (or a bot's) Slack message, delivered to an agent's app as Slack would, signed. */
   async function deliver(agent: SlackAgent, event: Record<string, unknown>) {
     const s = SETTINGS.find((a) => a.agent === agent)!;
-    const body = JSON.stringify({ type: "event_callback", api_app_id: s.appId, team_id: "T0TEAM01", event_id: `Ev0RUN${++ev}`, event, authorizations: [{ is_bot: true, user_id: s.botUserId }] });
+    const body = JSON.stringify({ type: "event_callback", api_app_id: s.appId, team_id: "T0TEAM01", event_id: `Ev0RUN${++ev}${randomBytes(4).toString("hex")}`, event, authorizations: [{ is_bot: true, user_id: s.botUserId }] });
     const ts = String(Math.floor(clock.now.getTime() / 1000));
     const response = await fetch(`${base}/v1/slack/events`, { method: "POST", headers: { "content-type": "application/json", "x-slack-request-timestamp": ts, "x-slack-signature": slackSignature(s.signingSecret, ts, body) }, body });
     return response.status;
@@ -454,4 +463,245 @@ describe("agent runtime", () => {
     await t.runtime.wake();
     expect(t.logs.some((l) => l.action === "drain_failed" && l.reason === "db down")).toBe(true);
   });
+});
+
+describe("agent runtime: who and what may start a request", () => {
+  it("refuses a mention from someone who isn't allowed, politely, without a model call", async () => {
+    const t = await start();
+    await t.deliver("gpt", { type: "app_mention", user: "U0STAFF001", channel: CHANNEL, ts: "1765899999.000300", text: `<@${BOT.gpt}> spend some money` });
+    await t.runtime.idle();
+    expect(t.calls).toEqual([]);
+    expect(t.slack.messages.map((m) => `${m.user}|${m.thread_ts}|${m.text}`)).toEqual([`${BOT.gpt}|1765899999.000300|Sorry, I only take requests from the founders here.`]);
+    expect(t.slack.reactions).toEqual([]);
+    expect(await t.store.listConversations(ORG, {}, 10)).toEqual([]);
+    expect((t.store as InMemoryCollabStore).audit).toEqual([expect.objectContaining({ action: "refused", agent: "gpt", reason: "not_allowed", stepId: null })]);
+    expect([...t.slackTasks.tasks.values()].map((x) => x.status)).toEqual(["completed"]);
+  });
+
+  it("ignores a mention in a channel it doesn't serve, saying nothing", async () => {
+    const t = await start({ runtime: { channels: ["C0OTHER001"] } });
+    await t.mentionGpt();
+    await t.runtime.idle();
+    expect(t.calls).toEqual([]);
+    expect(t.slack.messages).toEqual([]);
+    expect((t.store as InMemoryCollabStore).audit.map((a) => a.reason)).toEqual(["channel_not_served"]);
+  });
+
+  it("stops starting requests past the hourly cap, and starts again an hour later", async () => {
+    const t = await start({ runtime: { maxRequestsPerHour: 2 } });
+    for (const n of [1, 2, 3]) await t.mentionGpt(`question ${n}`, `1765899999.00040${n}`);
+    await t.runtime.idle();
+    expect((await t.store.listConversations(ORG, {}, 10)).length).toBe(2);
+    expect(t.slack.messages.find((m) => m.thread_ts === "1765899999.000403")!.text).toContain("I've taken 2 requests in the last hour");
+    t.clock.now = new Date(t.clock.now.getTime() + 3_600_001);
+    await t.mentionGpt("question 4", "1765899999.000404");
+    await t.runtime.idle();
+    expect((await t.store.listConversations(ORG, {}, 10)).length).toBe(3);
+  });
+
+  it("won't start without anyone allowed, or with a lease shorter than a model call", () => {
+    const base = { organizationId: ORG, agents: [], slackTasks: new InMemorySlackAgentStore(), store: new InMemoryCollabStore(), slack: fakeSlack().api };
+    expect(() => createAgentRuntime({ ...base, allowedUsers: [] })).toThrow(/at least one Slack user/);
+    expect(() => createAgentRuntime({ ...base, allowedUsers: [FOUNDER], leaseSeconds: 30, modelTimeoutMs: 60_000 })).toThrow(/longer than one model call/);
+    expect(() => createAgentRuntime({ ...base, allowedUsers: [FOUNDER], leaseSeconds: 30 })).not.toThrow();
+  });
+});
+
+describe("agent runtime: what agents may post", () => {
+  it("never lets an agent notify a whole channel or team", () => {
+    expect(scrubBroadcasts("hey <!channel> and <!here|here> and <!everyone> and <!subteam^S0TEAM01|@design> and <!subteam^S0TEAM02>")).toBe(
+      "hey @channel and @here and @everyone and @​design and @group",
+    );
+    expect(scrubBroadcasts("<@U0PERSON1> keeps a person's mention")).toBe("<@U0PERSON1> keeps a person's mention");
+  });
+
+  it("scrubs broadcasts from replies and handoffs, however the model was led to write them", async () => {
+    const t = await start({
+      script: {
+        gpt: (_r, kind) =>
+          kind === "lead"
+            ? JSON.stringify({ reply: "<!channel> urgent!", delegate: [{ agent: "grok", request: "tell <!everyone>" }] })
+            : JSON.stringify({ reply: "done <!here>" }),
+        grok: () => JSON.stringify({ reply: "ok <!subteam^S0TEAM01|@all-staff>" }),
+      },
+    });
+    await t.mentionGpt();
+    await t.runtime.idle();
+    expect(t.slack.messages.length).toBeGreaterThan(3);
+    for (const m of t.slack.messages) expect(m.text).not.toMatch(/<!/);
+    expect(t.slack.by("gpt")[0]!.text).toContain("@channel urgent!");
+  });
+});
+
+describe("agent runtime: leases and races", () => {
+  it("renews a step's lease before each model try, so a slow retry isn't taken over", async () => {
+    let tries = 0;
+    let other: AgentRuntime | null = null;
+    const slackTasks = new InMemorySlackAgentStore();
+    const store = new InMemoryCollabStore();
+    const slack = fakeSlack();
+    const t = await start({
+      slackTasks,
+      store,
+      slack,
+      runtime: { leaseSeconds: 60, modelTimeoutMs: 20_000, modelTries: 3 },
+      script: {
+        gpt: GPT_LEADS,
+        ops: OPS,
+        grok: async () => {
+          tries += 1;
+          // Each try takes 40 s of a 60 s lease; three of them would outlast it without renewals.
+          t.clock.now = new Date(t.clock.now.getTime() + 40_000);
+          await other!.wake();
+          if (tries < 3) throw new Error("slow and failing");
+          return GROK();
+        },
+      },
+    });
+    const second = await start({ slackTasks, store, slack, runtime: { leaseSeconds: 60, modelTimeoutMs: 20_000 }, script: { gpt: GPT_LEADS, ops: OPS, grok: GROK } });
+    second.clock.now = t.clock.now;
+    Object.defineProperty(second.clock, "now", { get: () => t.clock.now });
+    other = second.runtime;
+    await t.mentionGpt();
+    await t.runtime.idle();
+    await second.runtime.idle();
+    // The second runtime never got Grok's step while the first held it.
+    expect(second.calls.filter((c) => c.agent === "grok")).toEqual([]);
+    expect(slack.by("grok")).toHaveLength(1);
+    expect((await store.listConversations(ORG, {}, 1))[0]!.status).toBe("completed");
+  });
+
+  it("lets a run that stalled past its lease neither save nor post once another has taken over", async () => {
+    let stall: (() => void) | null = null;
+    const slackTasks = new InMemorySlackAgentStore();
+    const store = new InMemoryCollabStore();
+    const slack = fakeSlack();
+    const t = await start({
+      slackTasks,
+      store,
+      slack,
+      runtime: { leaseSeconds: 60, modelTimeoutMs: 20_000, modelTries: 1 },
+      script: {
+        gpt: GPT_LEADS,
+        ops: OPS,
+        grok: () =>
+          new Promise<string>((resolve) => {
+            stall = () => resolve(GROK());
+          }),
+      },
+    });
+    await t.mentionGpt();
+    await new Promise((r) => setTimeout(r, 20));
+    // The first run is stuck in Grok's model call. Its lease runs out, and a second instance takes the step over.
+    t.clock.now = new Date(t.clock.now.getTime() + 61_000);
+    const second = await start({ slackTasks, store, slack, runtime: { leaseSeconds: 60, modelTimeoutMs: 20_000 }, script: { gpt: GPT_LEADS, ops: OPS, grok: GROK } });
+    Object.defineProperty(second.clock, "now", { get: () => t.clock.now });
+    await second.runtime.wake();
+    expect(slack.by("grok")).toHaveLength(1);
+    // The stalled run wakes up: its lease is gone, so it neither saves its answer nor posts.
+    stall!();
+    await t.runtime.idle();
+    expect(slack.by("grok")).toHaveLength(1);
+    expect(t.logs.some((l) => l.action === "lease_lost")).toBe(true);
+    expect((await store.listConversations(ORG, {}, 1))[0]!.status).toBe("completed");
+  });
+
+  it("serves many requests from two instances on one store with each step done exactly once", async () => {
+    const slackTasks = new InMemorySlackAgentStore();
+    const store = new InMemoryCollabStore();
+    const slack = fakeSlack();
+    const a = await start({ slackTasks, store, slack });
+    const b = await start({ slackTasks, store, slack });
+    Object.defineProperty(b.clock, "now", { get: () => a.clock.now });
+    const n = 25;
+    await Promise.all(Array.from({ length: n }, (_, i) => (i % 2 ? a : b).mentionGpt(`question ${i}`, `1765899999.${String(500 + i).padStart(6, "0")}`)));
+    await Promise.all([a.runtime.wake(), b.runtime.wake()]);
+    await Promise.all([a.runtime.wake(), b.runtime.wake()]);
+    const conversations = await store.listConversations(ORG, {}, 100);
+    expect(conversations).toHaveLength(n);
+    expect(conversations.every((c) => c.status === "completed")).toBe(true);
+    // Four model calls and five posts per request, no more, across both instances.
+    expect(a.calls.length + b.calls.length).toBe(4 * n);
+    expect(slack.messages).toHaveLength(5 * n);
+    expect(slack.reactions).toHaveLength(n);
+    for (const c of conversations) expect(slack.messages.filter((m) => m.thread_ts === c.threadTs).map((m) => m.user)).toHaveLength(5);
+  });
+});
+
+describe("agent approvals", () => {
+  it("files one pending approval per ask, even when asked again after a crash, that no agent can decide", async () => {
+    const memory = new InMemoryStore();
+    const work = new InMemoryWorkStore();
+    const service = createWorkService({ store: work, memory, organizationId: ORG, kinds: ["brief"] });
+    const approvals = createApprovalService({ store: work, organizationId: ORG });
+    const ask = agentApprovalRequester(service, approvals);
+    const input = { scope: "shopify:update_price", summary: "Mark down", reason: "slow seller", requestedBy: "agent:gpt", conversationId: "conv_1" };
+    const first = await ask(input);
+    expect(await ask(input)).toBe(first);
+    expect(await ask({ ...input, reason: "another reason" })).not.toBe(first);
+    const saved = await approvals.get(first);
+    expect(saved).toMatchObject({ status: "pending", requestedBy: "agent:gpt", scope: "shopify:update_price", gate: "soft" });
+    await expect(approvals.decide(first, { approver: { name: "agent:gpt", role: "owner" }, decision: "approved" })).rejects.toThrow(/own request/);
+    expect((await approvals.decide(first, { approver: { name: "slack:U0FOUNDER1", role: "owner" }, decision: "approved" })).status).toBe("approved");
+    const hard = await ask({ ...input, scope: "access:grant_admin", conversationId: "conv_2" });
+    await expect(approvals.decide(hard, { approver: { name: "slack:U0COFOUNDR", role: "admin" }, decision: "approved" })).rejects.toThrow(/only an owner/);
+  });
+});
+
+describe("agent runtime on Postgres", () => {
+  it("two instances on one database answer a burst of requests, each step once, through a crash of one of them", async () => {
+    const db = new PGlite();
+    const client: SqlClient = {
+      async query<T>(text: string, params?: unknown[]) {
+        if (!params?.length) return { rows: ((await db.exec(text)).at(-1)?.rows ?? []) as T[] };
+        return { rows: (await db.query<T>(text, params)).rows };
+      },
+    };
+    await migrate(client, await loadMigrations(fileURLToPath(new URL("../../../supabase/migrations", import.meta.url))));
+    await client.query("insert into organizations (id, name) values ($1, 'Example Jewelers')", [ORG]);
+    const slackTasks = new PostgresSlackAgentStore(client) as unknown as InMemorySlackAgentStore;
+    const store = new PostgresCollabStore(client);
+    const slack = fakeSlack();
+    // The first instance dies in the middle of the first Grok answer it is asked for.
+    let killed = false;
+    const a = await start({
+      slackTasks,
+      store,
+      slack,
+      script: {
+        gpt: GPT_LEADS,
+        ops: OPS,
+        grok: async () => {
+          if (!killed) {
+            killed = true;
+            throw Object.assign(new Error("SIGKILL"), { fatal: true });
+          }
+          return GROK();
+        },
+      },
+      runtime: { modelTries: 1, maxAttempts: 3, leaseSeconds: 60, modelTimeoutMs: 20_000 },
+    });
+    const b = await start({ slackTasks, store, slack, runtime: { leaseSeconds: 60, modelTimeoutMs: 20_000 } });
+    Object.defineProperty(b.clock, "now", { get: () => a.clock.now });
+    const n = 8;
+    await Promise.all(Array.from({ length: n }, (_, i) => (i % 2 ? a : b).mentionGpt(`question ${i}`, `1765899999.${String(700 + i).padStart(6, "0")}`)));
+    await Promise.all([a.runtime.wake(), b.runtime.wake()]);
+    await Promise.all([a.runtime.wake(), b.runtime.wake()]);
+    const conversations = await store.listConversations(ORG, {}, 100);
+    expect(conversations).toHaveLength(n);
+    // One Grok answer failed once and was reported or retried; every request still finished, and nothing was posted twice.
+    expect(conversations.every((c) => c.status === "completed")).toBe(true);
+    for (const c of conversations) {
+      const steps = await store.listSteps(ORG, c.id);
+      expect(steps.map((s) => s.kind)).toEqual(["lead", "specialist", "specialist", "synthesis"]);
+      const posts = slack.messages.filter((m) => m.thread_ts === c.threadTs);
+      // Each agent at most once per step: lead, Grok (or KaratOS's blocker note), ops, summary, KaratOS's report.
+      expect(new Set(posts.map((m) => m.ts)).size).toBe(posts.length);
+      expect(posts.filter((m) => m.user === BOT.grok).length).toBeLessThanOrEqual(1);
+      expect(posts.filter((m) => m.user === BOT.ops)).toHaveLength(1);
+      expect(posts.filter((m) => m.user === BOT.gpt)).toHaveLength(2);
+    }
+    const { rows } = await client.query<{ n: number }>("select count(*)::int as n from agent_steps where status <> 'completed' and status <> 'blocked'");
+    expect(rows[0]!.n).toBe(0);
+  }, 60_000);
 });

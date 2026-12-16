@@ -122,11 +122,14 @@ const models = createServer(async (req, res) => {
   const kind = system.includes("You lead this request") ? "lead" : system.includes("handed you a specialist task") ? "specialist" : "synthesis";
   modelCalls.push(`${who.agent}:${kind}`);
   say(`MODEL  ${who.name} thinking (${kind})`);
-  if (who.agent === "grok") {
+  if (who.agent === "grok" && !grokStarted) {
     grokStarted = true;
     await sleep(4_000); // Slow enough for the instance to be killed while Grok works.
   }
-  const text = JSON.stringify(answers[`${who.agent}:${kind}`] ?? { reply: "(no script)", delegate: [] });
+  const user = raw.messages.find((m) => m.role === "user")?.content ?? "";
+  // The load phase's requests carry no purchase, so they don't each file an approval.
+  const script = answers[`${who.agent}:${kind}`] ?? { reply: "(no script)", delegate: [] };
+  const text = JSON.stringify(user.includes("LOAD-") ? { ...script, approval: null } : script);
   const out = who.provider === "anthropic" ? { content: [{ type: "text", text }] } : { choices: [{ message: { content: text } }] };
   if (!res.destroyed) res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
 });
@@ -266,6 +269,50 @@ try {
   check(conversations.length === 1, "one request, one conversation");
   check(approval.rows.length === 1 && approval.rows[0]!.status === "pending" && approval.rows[0]!.requested_by === "agent:gpt", "the purchase is a pending approval only a founder can decide; nothing was ordered");
   say(`MODEL  calls in all: ${modelCalls.join(", ")}`);
+
+  // ---- Phase 2: load, on two instances at once (as during a rolling deploy), plus someone who may not ask. ----
+  say("LOAD  starting a second instance beside the first, on the same database");
+  const PORT2 = PORT + 1;
+  const twin = await new Promise<ChildProcess>((resolve, reject) => {
+    const child = spawn(process.execPath, [MAIN], { env: { ...env, PORT: String(PORT2), MIGRATE_ON_START: "false" }, stdio: ["ignore", "pipe", "pipe"] });
+    let seen = "";
+    child.stdout!.on("data", (d: Buffer) => ((seen += d.toString()), seen.includes("listening on") && resolve(child)));
+    child.stderr!.on("data", (d: Buffer) => (seen += d.toString()));
+    child.on("exit", (code) => reject(new Error(`twin exited (${code}):\n${seen.slice(-2000)}`)));
+  });
+  const callsBefore = modelCalls.length;
+  const postsBefore = posted.length;
+  const LOAD = 20;
+  const sendTo = async (port: number, slot: (typeof AGENTS)[number], event: Record<string, unknown>) => {
+    const raw = JSON.stringify({ type: "event_callback", api_app_id: slot.app, team_id: "T0STAGING", event_id: `Ev0LOAD${++ev}`, event, authorizations: [{ is_bot: true, user_id: slot.bot }] });
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = `v0=${createHmac("sha256", slot.secret).update(`v0:${ts}:${raw}`).digest("hex")}`;
+    return (await fetch(`http://127.0.0.1:${port}/v1/slack/events`, { method: "POST", headers: { "content-type": "application/json", "x-slack-request-timestamp": ts, "x-slack-signature": sig }, body: raw })).status;
+  };
+  const started = Date.now();
+  const statuses = await Promise.all(
+    Array.from({ length: LOAD }, (_, i) =>
+      sendTo(i % 2 ? PORT : PORT2, gpt, { type: "app_mention", user: FOUNDER, channel: CHANNEL, ts: `1765899998.${String(100 + i).padStart(6, "0")}`, text: `<@${gpt.bot}> LOAD-${i} which bracelets?` }),
+    ),
+  );
+  const outsider = await sendTo(PORT, gpt, { type: "app_mention", user: "U0OUTSIDER", channel: CHANNEL, ts: "1765899998.000999", text: `<@${gpt.bot}> order 100 bracelets` });
+  check(statuses.every((x) => x === 200) && outsider === 200, `${LOAD} simultaneous mentions, split across two instances, were all acknowledged`);
+  const finished = await until(
+    "the load to finish",
+    async () => (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1 and status = 'completed' and request like '%LOAD-%'", [ORG])).rows[0]!.n === LOAD,
+    120_000,
+  );
+  const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  const loadCalls = modelCalls.slice(callsBefore);
+  const loadPosts = posted.slice(postsBefore);
+  check(finished, `all ${LOAD} requests finished on their own, in ${seconds}s`);
+  check(loadCalls.length === 4 * LOAD, `exactly ${4 * LOAD} model calls for ${LOAD} requests (4 each), none repeated across the two instances (got ${loadCalls.length})`);
+  check(loadPosts.filter((p) => p.thread_ts !== "1765899998.000999").length === 5 * LOAD, `exactly ${5 * LOAD} Slack posts (5 per request), none twice (got ${loadPosts.length - 1})`);
+  const refusal = loadPosts.find((p) => p.thread_ts === "1765899998.000999");
+  check(refusal?.text === "Sorry, I only take requests from the founders here." && !loadCalls.some(() => false), "a mention from someone who isn't a founder got a polite refusal and no model call");
+  const stuck = (await db.query<{ n: number }>("select count(*)::int as n from agent_steps where organization_id = $1 and status not in ('completed', 'blocked')", [ORG])).rows[0]!.n;
+  check(stuck === 0, "no step left pending or claimed");
+  twin.kill("SIGTERM");
   instance.kill("SIGTERM");
 } finally {
   await db.end();

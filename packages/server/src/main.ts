@@ -176,8 +176,9 @@ console.log(
 // AGENT_RUNTIME_ENABLED is true; each agent runs only once its model and bot token are set. See docs/agent-runtime.md.
 const collabStore = new PostgresCollabStore(pool);
 const runtimeAgents = instanceRuntimeAgents(config);
+const runtimeAllowed = config.AGENT_RUNTIME_ALLOWED_USER_IDS.length ? config.AGENT_RUNTIME_ALLOWED_USER_IDS : config.SLACK_FOUNDER_USER_IDS;
 const agentRuntime =
-  slackAgents.length && runtimeAgents.some((a) => a.model && a.botToken)
+  slackAgents.length && runtimeAgents.some((a) => a.model && a.botToken) && runtimeAllowed.length
     ? createAgentRuntime({
         organizationId: config.ORGANIZATION_ID,
         agents: runtimeAgents,
@@ -191,13 +192,18 @@ const agentRuntime =
         maxSteps: config.AGENT_RUNTIME_MAX_STEPS,
         stepTimeoutMs: config.AGENT_RUNTIME_STEP_TIMEOUT_MINUTES * 60_000,
         leaseSeconds: config.AGENT_RUNTIME_LEASE_SECONDS,
+        allowedUsers: runtimeAllowed,
+        channels: config.AGENT_RUNTIME_CHANNELS,
+        maxRequestsPerHour: config.AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR,
       })
     : null;
 console.log(
   agentRuntime
     ? `agent runtime on for ${agentRuntime.active.join(", ")}`
     : config.AGENT_RUNTIME_ENABLED
-      ? "agent runtime off: no agent has both a model and a bot token"
+      ? runtimeAllowed.length
+        ? "agent runtime off: no agent has both a model and a bot token"
+        : "agent runtime off: set SLACK_FOUNDER_USER_IDS (or AGENT_RUNTIME_ALLOWED_USER_IDS), so it knows who may start requests"
       : "agent runtime off (AGENT_RUNTIME_ENABLED is not true)",
 );
 
