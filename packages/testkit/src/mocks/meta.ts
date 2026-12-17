@@ -25,6 +25,12 @@ import { checkDocMock, docMockFetch, type DocMock, type DocMockFetch, type DocMo
  * - Errors are {error: {message, type, code, error_subcode, fbtrace_id}}:
  *   190 an invalid token, 200 a permission, 100 an invalid parameter, 613
  *   and 80006 too many calls.
+ * - Messenger and Instagram deliveries are {object: "page" | "instagram",
+ *   entry: [{id (the Page id or the Instagram account id), time, messaging:
+ *   [{sender: {id}, recipient: {id}, timestamp in milliseconds, message:
+ *   {mid, text, attachments, is_echo, is_deleted, is_unsupported}}]}]};
+ *   an echo's sender is the store's side (messenger-platform webhooks,
+ *   message-echoes, instagram-messaging webhooks).
  * - WhatsApp deliveries are {object: "whatsapp_business_account", entry:
  *   [{id, changes: [{field: "messages", value}]}]}, the value holding
  *   messaging_product, metadata {display_phone_number, phone_number_id},
@@ -45,6 +51,12 @@ export const META_REFERENCE_PAGES = {
   instagram: "https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/conversations-api",
   whatsappPayloads: "https://developers.secure.facebook.com/docs/whatsapp/cloud-api/webhooks/payload-examples",
   whatsappEndpoint: "https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/create-webhook-endpoint",
+  messengerWebhooks: "https://developers.facebook.com/documentation/business-messaging/messenger-platform/webhooks",
+  messengerWebhookEvents: "https://developers.facebook.com/documentation/business-messaging/messenger-platform/webhooks/webhook-events",
+  messengerMessages: "https://developers.facebook.com/docs/messenger-platform/reference/webhook-events/messages",
+  messengerEchoes: "https://developers.facebook.com/documentation/business-messaging/messenger-platform/webhooks/webhook-events/message-echoes",
+  messengerEdits: "https://developers.facebook.com/documentation/business-messaging/messenger-platform/webhooks/webhook-events/message-edits",
+  instagramWebhooks: "https://developers.facebook.com/documentation/business-messaging/instagram-messaging/webhooks",
 } as const;
 
 /** The store's Page, its Instagram account and its WhatsApp number's id in fixtures. */
@@ -98,6 +110,43 @@ export const instagramMessage = fixtureBuilder<MetaMockRecord>((n) => ({
   to: { data: [{ id: META_TEST_INSTAGRAM_ID, username: "test.jeweler" }] },
   message: `Do you have this in rose gold? ${synthetic.name(n)}`,
 }));
+
+/** Milliseconds as a Messenger or Instagram webhook stamps a message: `n` minutes into 2026, plus `ms` within that second. */
+export const metaWebhookTimestamp = (n: number, ms = 0) => Date.parse(synthetic.isoTime(n)) + ms;
+
+/**
+ * Customer `n`'s Messenger message to the Page as a webhook `messaging` item (the messages webhook
+ * reference: sender PSID, recipient Page id, timestamp in milliseconds, message.mid and text): the same
+ * message metaMessage(n) reads by sync, delivered part way through its second.
+ */
+export const messengerWebhookMessage = fixtureBuilder<MetaMockRecord>((n) => ({
+  sender: { id: metaCustomerId(n) },
+  recipient: { id: META_TEST_PAGE_ID },
+  timestamp: metaWebhookTimestamp(n, 478),
+  message: { mid: `m_test${String(n).padStart(6, "0")}`, text: `Is my ring ready yet? This is ${synthetic.name(n)}.` },
+}));
+
+/** The Page's reply to customer `n` as a message_echoes item (sender the Page, recipient the PSID, is_echo): the same message metaReply(n) reads by sync. */
+export const messengerWebhookEcho = fixtureBuilder<MetaMockRecord>((n) => ({
+  sender: { id: META_TEST_PAGE_ID },
+  recipient: { id: metaCustomerId(n) },
+  timestamp: metaWebhookTimestamp(n, 627),
+  message: { is_echo: true, app_id: 1000000009, mid: `m_reply${String(n).padStart(6, "0")}`, text: "Yes, it is ready to pick up." },
+}));
+
+/** Instagram customer `n`'s message to the store's account as a webhook item (sender IGSID, recipient IGID): the same message instagramMessage(n) reads by sync. */
+export const instagramWebhookMessage = fixtureBuilder<MetaMockRecord>((n) => ({
+  sender: { id: instagramCustomerId(n) },
+  recipient: { id: META_TEST_INSTAGRAM_ID },
+  timestamp: metaWebhookTimestamp(n, 15),
+  message: { mid: `aWdfdGVzdF${String(n).padStart(6, "0")}`, text: `Do you have this in rose gold? ${synthetic.name(n)}` },
+}));
+
+/** One Messenger (`page`) or Instagram (`instagram`) webhook delivery: an entry for the Page or account with its messaging items. */
+export function metaWebhookDelivery(object: "page" | "instagram", messaging: unknown[], id: string = object === "page" ? META_TEST_PAGE_ID : META_TEST_INSTAGRAM_ID): MetaMockRecord {
+  const times = messaging.map((m) => (typeof m === "object" && m !== null && typeof (m as MetaMockRecord).timestamp === "number" ? ((m as MetaMockRecord).timestamp as number) : 0));
+  return { object, entry: [{ id, time: Math.max(0, ...times) + 100, messaging }] };
+}
 
 /** A conversation in the mock: its platform and messages, and its updated time, the newest message's unless given. */
 export interface MetaMockConversation {
@@ -250,6 +299,9 @@ export function metaDocMock(data: MetaMockData): MetaMock {
       "A conversation's messages field lists its message ids newest first, all of them on one page",
       "Graph errors come with HTTP 400, an unreadable older message as code 100, and too many calls as code 80006",
       "An Instagram message's from.id is the Instagram account's id when the store sent it",
+      "A Messenger or Instagram webhook's message.mid is the id the conversation lists for the same message, and its sender and recipient ids are the from and to ids Graph gives",
+      "A webhook's timestamp falls in the same second as the message's created_time",
+      "Graph's message attachments hold the media and files a webhook lists, not stickers, shares, reels or story mentions",
     ],
     routes: [
       { method: "GET", path: "/{page_id}/conversations", documentedAt: META_DOC_PAGES.conversations, respond: conversations },

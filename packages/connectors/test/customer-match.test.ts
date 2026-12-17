@@ -406,7 +406,7 @@ describe("customers waiting on a reply, from the connectors' own records", () =>
     await b.send("meta", [
       metaMessageEvent(
         { id: "m_dev1", created_time: at(OPEN, 60).replace(".000Z", "+0000"), from: { id: "ig-dev-1" }, to: { data: [{ id: "ig-store-1" }] }, message: "Do you resize?" },
-        { channel: "instagram", businessId: "ig-store-1", refs, conversationRef: refs.node("instagram", "conversation", "c1"), receivedAt: RECEIVED },
+        { channel: "instagram", businessId: "ig-store-1", refs, receivedAt: RECEIVED },
       ).event,
     ]);
 

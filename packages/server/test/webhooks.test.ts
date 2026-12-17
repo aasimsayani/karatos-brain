@@ -8,6 +8,10 @@ import { signFormWebhook } from "@karatos/connectors";
 import {
   attentiveDelivery,
   attentiveSignature,
+  instagramWebhookMessage,
+  messengerWebhookEcho,
+  messengerWebhookMessage,
+  metaWebhookDelivery,
   squarePayment,
   whatsappDelivery,
   whatsappMessage,
@@ -259,7 +263,7 @@ let server: Server | undefined;
 let logs: string[] = [];
 
 beforeEach(() => {
-  for (const builder of [squarePayment, whatsappMessage, wixContact, wooOrder]) builder.reset();
+  for (const builder of [squarePayment, whatsappMessage, wixContact, wooOrder, messengerWebhookMessage, messengerWebhookEcho, instagramWebhookMessage]) builder.reset();
   outbound.length = 0;
   logs = [];
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -599,6 +603,52 @@ describe("the webhook route", () => {
     // The handshake is only for a turned-on, set-up Meta.
     server!.close();
     expect((await (await start([], c.env)).get(query(c.env.WHATSAPP_VERIFY_TOKEN!))).status).toBe(404);
+  });
+
+  it("takes signed Messenger and Instagram deliveries for the store's Page and account, once, and only while their channel is on", async () => {
+    const c = caseOf("meta");
+    vi.setSystemTime(c.at);
+    const signed = (value: unknown, key = c.env.META_APP_SECRET!) => {
+      const body = JSON.stringify(value);
+      return { body, headers: { "x-hub-signature-256": `sha256=${hmac(key, body).toString("hex")}` } };
+    };
+    const page = signed(metaWebhookDelivery("page", [messengerWebhookMessage.one(), messengerWebhookEcho.one()]));
+    const instagram = signed(metaWebhookDelivery("instagram", [instagramWebhookMessage.one()]));
+    const app = await start(["meta"], c.env);
+    // Unsigned, signed with another secret, or changed after signing: 401, nothing stored.
+    for (const bad of [{ body: page.body, headers: {} }, signed(JSON.parse(page.body), "ef".repeat(16)), { ...page, body: page.body.replace("Is my", "Is mine") }, { body: instagram.body, headers: { "x-hub-signature-256": "sha256=zz" } }]) {
+      const res = await app.post("meta", bad);
+      expect(res.status).toBe(401);
+      expect(await res.text()).toBe('{"error":"unauthorized"}');
+    }
+    expect(await storedEvents(app.memory)).toEqual([]);
+    for (const delivery of [page, instagram, page, instagram]) expect((await app.post("meta", delivery)).status).toBe(200);
+    const stored = await storedEvents(app.memory);
+    expect(stored.map((e) => [e.payload.channel, e.payload.direction])).toEqual([["messenger", "inbound"], ["messenger", "outbound"], ["instagram", "inbound"]]);
+    expect(stored.every((e) => e.source === "meta" && e.type === "communication.message_logged")).toBe(true);
+    expect(JSON.stringify(stored)).not.toMatch(/ring ready|rose gold|m_test|aWdfdGVzdF|7100000001|6500000001/);
+    // Another Page's delivery, signed by the same app, is taken but gives nothing.
+    expect((await app.post("meta", signed(metaWebhookDelivery("page", [messengerWebhookMessage.one()], "1000000002")))).status).toBe(200);
+    expect(await storedEvents(app.memory)).toHaveLength(3);
+    // A message for the Page that doesn't read is dead-lettered; a body that isn't JSON too, by its size and hash only.
+    expect((await app.post("meta", signed(metaWebhookDelivery("page", [{ sender: { id: "7100000009" }, recipient: { id: c.env.META_PAGE_ID }, message: { text: "where is it" } }])))).status).toBe(200);
+    const notJson = "object=page&text=Is+my+ring+ready";
+    expect((await app.post("meta", { body: notJson, headers: { "x-hub-signature-256": `sha256=${hmac(c.env.META_APP_SECRET!, notJson).toString("hex")}` } })).status).toBe(200);
+    const letters = app.memory.deadLetters as DeadLetter[];
+    expect(letters).toHaveLength(2);
+    expect(letters[1]).toMatchObject({ source: "meta", reason: "webhook_processing_failed", raw: { integration: "meta", bytes: notJson.length, sha256: createHash("sha256").update(notJson).digest("hex") } });
+    expect(JSON.stringify(letters)).not.toMatch(/ring\+ready|where is it|7100000009/);
+    expect(await storedEvents(app.memory)).toHaveLength(3);
+    server!.close();
+    // With Instagram off, its deliveries are taken and dropped; Messenger's still count.
+    messengerWebhookMessage.reset();
+    const messengerOnly = await start(["meta"], { ...c.env, META_CHANNELS: "messenger" });
+    expect((await messengerOnly.post("meta", instagram)).status).toBe(200);
+    expect(await storedEvents(messengerOnly.memory)).toEqual([]);
+    expect((await messengerOnly.post("meta", page)).status).toBe(200);
+    expect(await storedEvents(messengerOnly.memory)).toHaveLength(2);
+    expect(outbound).toEqual([]);
+    expect(logs.join("\n")).not.toMatch(/ring|sha256=|abcdabcd/);
   });
 
   it("takes Typeform deliveries beside website forms once Typeform is set up, each checked with its own secret", async () => {

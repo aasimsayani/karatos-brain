@@ -77,6 +77,13 @@ export function metaRefs(customerKey: string) {
   return {
     /** A conversation or message, as `meta:<channel>:<kind>:<digest>`. */
     node: (channel: MetaChannel, kind: "conversation" | "message", id: string) => `meta:${channel}:${kind}:${mac(`karatos:meta:v1:${channel}:${kind}:${id}`)}`,
+    /**
+     * A Messenger or Instagram conversation, as `meta:<channel>:conversation:<digest>`, by the store's
+     * Page or account and the customer's scoped id. A Page or account has one conversation with each
+     * person, and a webhook names the two sides but not Graph's conversation id, so the sync and the
+     * webhook both key the conversation this way.
+     */
+    thread: (channel: MetaPlatform, businessId: string, scopedId: string) => `meta:${channel}:conversation:${mac(`karatos:meta:thread:v1:${channel}:${businessId}:${scopedId}`)}`,
     /** A Messenger or Instagram customer, by the id scoped to the Page or account. */
     person: (channel: MetaPlatform, scopedId: string) => `${META_CUSTOMER_PREFIX}${mac(`karatos:customer:v1:meta:${channel}:${scopedId}`)}`,
     /** A WhatsApp customer, by number: the same reference forms, Quo and Klaviyo make. */
@@ -107,16 +114,23 @@ export interface MetaMessageContext {
   /** The store's side: the Page id for Messenger, the Instagram account id for Instagram. */
   businessId: string;
   refs: MetaRefs;
-  /** The conversation's reference, from metaRefs().node. */
-  conversationRef: string;
   receivedAt: string;
 }
 
 /** A Messenger or Instagram message read with META_MESSAGE_FIELDS. */
 export function metaMessageEvent(raw: unknown, ctx: MetaMessageContext): MetaRead {
+  return messageRead(raw, raw, ctx, []);
+}
+
+/**
+ * One message in Graph's shape (`m`), from what was read or delivered (`raw`, digested only for a dead
+ * letter's key), with any problems the caller already found. The sync and the webhook both come here, so
+ * the same message gives the same event and key whichever way it arrived.
+ */
+function messageRead(m0: unknown, raw: unknown, ctx: MetaMessageContext, found: string[]): MetaRead {
   const problems: string[] = [];
-  const m = isObject(raw) ? raw : {};
-  if (!isObject(raw)) problems.push("message is not an object");
+  const m = isObject(m0) ? m0 : {};
+  if (!isObject(m0)) problems.push("message is not an object");
   const id = typeof m.id === "string" && META_NODE_ID.test(m.id) ? m.id : undefined;
   if (!id) problems.push("message has no id that reads");
   const sentAt = metaTime(m.created_time);
@@ -129,13 +143,16 @@ export function metaMessageEvent(raw: unknown, ctx: MetaMessageContext): MetaRea
   const customers = outbound ? to.map((r) => (isObject(r) ? r.id : undefined)) : [from];
   const ids = customers.filter((c): c is string => typeof c === "string" && SCOPED_ID.test(c) && c !== ctx.businessId).slice(0, MAX_CUSTOMERS);
   if (from && outbound && ids.length === 0) problems.push("outgoing message has no recipient that reads");
+  problems.push(...found);
+  // The conversation is the store's with the customer: one per person, so the first, sorted, names it.
+  const customer = [...ids].sort()[0];
   const attachments = isObject(m.attachments) && Array.isArray(m.attachments.data) ? m.attachments.data.length : Array.isArray(m.attachments) ? m.attachments.length : 0;
   const messageRef = id ? ctx.refs.node(ctx.channel, "message", id) : undefined;
   const payload = defined({
     system: SYSTEMS[ctx.channel],
     channel: ctx.channel,
     messageId: messageRef,
-    conversationId: ctx.conversationRef,
+    conversationId: customer === undefined ? undefined : ctx.refs.thread(ctx.channel, ctx.businessId, customer),
     customerRefs: [...new Set(ids.map((c) => ctx.refs.person(ctx.channel, c)))].sort(),
     storeAccountId: ctx.businessId,
     direction: outbound ? "outbound" : "inbound",
@@ -147,6 +164,93 @@ export function metaMessageEvent(raw: unknown, ctx: MetaMessageContext): MetaRea
     sentAt,
   });
   return read(ctx.channel, raw, problems, messageRef, sentAt, payload, ctx.receivedAt);
+}
+
+/**
+ * The attachment types a webhook gives that Graph's message lists under `attachments`: media and files.
+ * Stickers (a type of their own, or an image carrying sticker_id), shares, posts, reels, story mentions,
+ * templates and fallbacks are other fields of Graph's message, which the sync doesn't count either.
+ */
+export const META_WEBHOOK_MEDIA: ReadonlySet<string> = new Set(["audio", "file", "image", "video"]);
+/** The latest time a Date can hold, in milliseconds. */
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+/**
+ * A Messenger or Instagram webhook's `timestamp`, milliseconds since the epoch, as an ISO time in whole
+ * seconds: Graph writes a message's created_time to the second, so the webhook's time is cut to match it.
+ */
+export function metaWebhookTime(value: unknown): string | undefined {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0 || value > MAX_DATE_MS) return undefined;
+  return new Date(value - (value % 1000)).toISOString();
+}
+
+const scopedId = (v: unknown) => (isObject(v) && typeof v.id === "string" && SCOPED_ID.test(v.id) ? v.id : undefined);
+
+/**
+ * One `messaging` item of a verified Messenger (`object: "page"`) or Instagram (`object: "instagram"`)
+ * webhook delivery, for the store's own Page or account. Null when it isn't a message the sync would read:
+ * a read receipt, reaction, postback, referral or edit (these carry no `message`), or an echo the store's
+ * account sent to itself.
+ *
+ * A message is put into Graph's shape and read exactly as the sync reads one (metaMessageEvent's rules), so
+ * the same message, by webhook or by sync, is one event with one key: the time is cut to whole seconds, the
+ * customer is the sender, or the recipient of an echo (`is_echo`, the store's own message: outbound, as the
+ * sync marks a message from the Page or account), and only media and files are counted as attachments.
+ *
+ * A customer's deleted (unsent) message (`is_deleted`) is an inbound event marked deleted, keyed on the
+ * same message, so a question taken back is no longer waiting for an answer.
+ */
+export function metaWebhookMessageEvent(item: unknown, ctx: MetaMessageContext): MetaRead | null {
+  if (!isObject(item) || !Object.hasOwn(item, "message")) return null;
+  const msg = isObject(item.message) ? item.message : {};
+  const sender = scopedId(item.sender);
+  const recipient = scopedId(item.recipient);
+  const echo = msg.is_echo === true;
+  if (echo && recipient === ctx.businessId) return null;
+  const found: string[] = [];
+  if (!isObject(item.message)) found.push("message is not an object");
+  if (echo ? sender !== ctx.businessId : recipient !== ctx.businessId) found.push(echo ? "echo was not sent by the store's account" : "message was not sent to the store's account");
+  if (!echo && sender !== undefined && sender === ctx.businessId) found.push("message from the store's account is not marked as an echo");
+  const at = metaWebhookTime(item.timestamp);
+  if (msg.is_deleted === true) {
+    if (echo) return null;
+    return deletedRead(item, msg, sender, at, ctx, found);
+  }
+  const media = (Array.isArray(msg.attachments) ? msg.attachments : []).filter((a) => isObject(a) && typeof a.type === "string" && META_WEBHOOK_MEDIA.has(a.type) && !(isObject(a.payload) && Object.hasOwn(a.payload, "sticker_id")));
+  const graph = defined({
+    id: msg.mid,
+    created_time: at,
+    from: sender === undefined ? undefined : { id: sender },
+    to: recipient === undefined ? undefined : { data: [{ id: recipient }] },
+    message: msg.text,
+    attachments: { data: media },
+    is_unsupported: msg.is_unsupported,
+  });
+  return messageRead(graph, item, ctx, found);
+}
+
+/** A customer's message taken back: who, which message and when, marked deleted. */
+function deletedRead(item: Record<string, unknown>, msg: Record<string, unknown>, sender: string | undefined, at: string | undefined, ctx: MetaMessageContext, found: string[]): MetaRead {
+  const problems: string[] = [];
+  const id = typeof msg.mid === "string" && META_NODE_ID.test(msg.mid) ? msg.mid : undefined;
+  if (!id) problems.push("message has no id that reads");
+  if (!at) problems.push("message has no time that reads");
+  if (!sender) problems.push("message has no sender that reads");
+  problems.push(...found);
+  const messageRef = id ? ctx.refs.node(ctx.channel, "message", id) : undefined;
+  const payload = defined({
+    system: SYSTEMS[ctx.channel],
+    channel: ctx.channel,
+    messageId: messageRef,
+    conversationId: sender ? ctx.refs.thread(ctx.channel, ctx.businessId, sender) : undefined,
+    customerRefs: sender ? [ctx.refs.person(ctx.channel, sender)] : [],
+    storeAccountId: ctx.businessId,
+    direction: "inbound",
+    status: "deleted",
+    deleted: true,
+    deletedAt: at,
+  });
+  return read(ctx.channel, item, problems, messageRef, at, payload, ctx.receivedAt);
 }
 
 /** A conversation the list gave that can't be read: no id or no updated time. Dead-lettered, as it can't be followed. */
