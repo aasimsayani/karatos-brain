@@ -1,0 +1,25 @@
+# Added by scripts/install.sh --offline. Postgres and the instance sit on a Docker network with no route out
+# (internal: true): no internet, no DNS for outside names. Docker publishes no port from such a network, so a small
+# gateway on both it and an ordinary network takes the published port and forwards it to the instance. It only listens.
+# Needs Docker Compose 2.24 or later for !reset. See docs/deployment/offline.md.
+services:
+  postgres:
+    networks: [private]
+  instance:
+    networks: [private]
+    ports: !reset []
+  gateway:
+    image: ${KARATOS_IMAGE:-karatos-brain:self-hosted}
+    restart: unless-stopped
+    command: ["node", "packages/server/dist/offline-gateway.js"]
+    environment:
+      GATEWAY_TARGET: instance:8080
+    networks: [private, front]
+    ports:
+      - "${KARATOS_BIND:-127.0.0.1}:${KARATOS_PORT:-8080}:8080"
+    depends_on: [instance]
+
+networks:
+  private:
+    internal: true
+  front: {}

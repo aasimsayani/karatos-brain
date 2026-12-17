@@ -127,9 +127,19 @@ jobs:
           persist-credentials: false
       - run: scripts/install-test.sh
 
+  offline-mode:
+    # Offline mode from a fresh checkout: synthetic statements read from a local folder, finance's cash check, and
+    # proof that nothing in the stack can reach the internet. See docs/deployment/offline.md.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/offline-test.sh
+
   publish-image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, instance-smoke-test, self-hosted-install]
+    needs: [check, instance-smoke-test, self-hosted-install, offline-mode]
     runs-on: ubuntu-latest
     permissions:
       contents: read

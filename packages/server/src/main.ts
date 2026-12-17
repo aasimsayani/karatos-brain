@@ -25,11 +25,17 @@ import { createPingScheduler } from "./pings.js";
 import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
+import { installEgressGuard } from "./offline.js";
 
 const startedAt = new Date();
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 
 const config = loadInstanceConfig(process.env);
+// Offline mode turns down every connection off this machine before anything else opens one. See docs/deployment/offline.md.
+if (config.OFFLINE_MODE) {
+  installEgressGuard();
+  console.log(`offline mode: on. Reading only ${config.ENABLED_INTEGRATIONS.join(", ") || "no integrations"}; outbound connections are limited to this machine and its private network`);
+}
 const migrationsDir = process.env.MIGRATIONS_DIR ?? fileURLToPath(new URL("../../../supabase/migrations", import.meta.url));
 // The repository's docs, shipped in the image beside the migrations, for documentation search.
 const docsDir = process.env.DOCS_DIR ?? fileURLToPath(new URL("../../../docs", import.meta.url));

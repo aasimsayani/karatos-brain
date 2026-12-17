@@ -25,6 +25,8 @@ The installer:
 4. Starts Postgres, waits for it to be ready, then starts the instance, which applies every migration in `supabase/migrations` in order before it serves.
 5. Waits for `GET /healthz` to answer, then prints where the instance is, where its keys are and what to do next. If the instance doesn't come up, it prints the instance's log, which names the setting that's wrong.
 
+To keep everything on this machine, with no route to the internet and statements read from a local folder, add `--offline --imports <folder>`; see [offline mode](offline.md).
+
 `--name` and `--org` set `INSTANCE_NAME` and `ORGANIZATION_ID` the first time only; the organization id is stamped on every row and never changes after that. `--port` (default 8080) is the port on this machine. The instance listens only on `127.0.0.1`, so nothing else can reach it until you put [HTTPS](#https) in front.
 
 Running `scripts/install.sh` again is safe. It never changes a value already in an env file, adds only what is missing, keeps the database, and restarts only what changed. Run it again after any edit to `instance.env`.
