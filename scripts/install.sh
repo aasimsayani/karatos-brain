@@ -2,6 +2,10 @@
 # One-command self-hosted install: Postgres with pgvector and one Brain A instance, on Docker Compose.
 #
 #   scripts/install.sh [install] [--name "Store Name"] [--org store-id] [--port 8080]
+#                                [--imports /path/to/folder] [--offline | --online]
+#     --imports   share a folder of exports (bank statements, POS files) with the instance, read-only, at /imports
+#     --offline   cut the instance off from the internet and refuse any setting that would send data out;
+#                 --online undoes it. Both are remembered. See docs/deployment/offline.md
 #   scripts/install.sh upgrade   back up, pull the new code (or image), rebuild, apply new migrations;
 #                                --no-pull builds the checkout as it is
 #   scripts/install.sh backup    dump Postgres to deploy/self-hosted/backups/, read it back and record it for readiness
@@ -24,8 +28,13 @@ fail() {
   printf 'error: %s\n' "$*" >&2
   exit 1
 }
-usage() { sed -n '2,13p' "$ROOT/scripts/install.sh" | sed 's/^# \{0,1\}//'; }
-compose() { docker compose --project-directory "$DIR" -f "$DIR/compose.yaml" --env-file "$SETTINGS" "$@"; }
+usage() { sed -n '2,17p' "$ROOT/scripts/install.sh" | sed 's/^# \{0,1\}//'; }
+compose() {
+  local files=(-f "$DIR/compose.yaml")
+  [ -z "$(setting KARATOS_IMPORTS)" ] || files+=(-f "$DIR/compose.imports.yaml")
+  [ "$(setting KARATOS_OFFLINE)" != true ] || files+=(-f "$DIR/compose.offline.yaml")
+  docker compose --project-directory "$DIR" "${files[@]}" --env-file "$SETTINGS" "$@"
+}
 
 prerequisites() {
   command -v docker >/dev/null 2>&1 || fail "Docker isn't installed. Install Docker Engine or Docker Desktop: https://docs.docker.com/get-docker/"
@@ -36,6 +45,12 @@ prerequisites() {
     2.* | [3-9].* | [1-9][0-9].*) ;;
     *) fail "Docker Compose $version is too old; install v2 or later: https://docs.docker.com/compose/install/" ;;
   esac
+  # Offline mode's compose file takes the instance's published port away with !reset, new in Compose 2.24.
+  if [ "$offline" = true ] || { [ -z "$offline" ] && [ "$(setting KARATOS_OFFLINE)" = true ]; }; then
+    case "${version#v}" in
+      2.[0-9].* | 2.1[0-9].* | 2.2[0-3].*) fail "offline mode needs Docker Compose 2.24 or later; you have $version. Update Docker Desktop or Compose: https://docs.docker.com/compose/install/" ;;
+    esac
+  fi
 }
 
 setting() { if [ -f "$SETTINGS" ]; then sed -n "s/^$1=//p" "$SETTINGS" | tail -n 1; fi; }
@@ -56,6 +71,21 @@ settings() {
   [ -n "$(setting KARATOS_BIND)" ] || set_setting KARATOS_BIND 127.0.0.1
   if [ -n "$port" ]; then set_setting KARATOS_PORT "$port"; elif [ -z "$(setting KARATOS_PORT)" ]; then set_setting KARATOS_PORT 8080; fi
   if [ -n "${KARATOS_IMAGE:-}" ]; then set_setting KARATOS_IMAGE "$KARATOS_IMAGE"; elif [ -z "$(setting KARATOS_IMAGE)" ]; then set_setting KARATOS_IMAGE "$LOCAL_IMAGE"; fi
+  if [ -n "$offline" ]; then set_setting KARATOS_OFFLINE "$offline"; fi
+  if [ -n "$imports" ]; then
+    mkdir -p "$imports" || fail "couldn't make the imports folder $imports"
+    imports=$(cd "$imports" && pwd)
+    case "$imports" in "$ROOT" | "$ROOT"/*) fail "keep the imports folder outside this git checkout, so statements can never be committed" ;; esac
+    chmod 700 "$imports"
+    mkdir -p "$imports/bank"
+    chmod 700 "$imports/bank"
+    set_setting KARATOS_IMPORTS "$imports"
+  fi
+  # The instance reads the imports folder as the installing user, so it can stay readable by that user alone.
+  if [ -n "$(setting KARATOS_IMPORTS)" ]; then
+    set_setting KARATOS_UID "$(id -u)"
+    set_setting KARATOS_GID "$(id -g)"
+  fi
   IMAGE=$(setting KARATOS_IMAGE)
   PORT=$(setting KARATOS_PORT)
   # The env files must exist before Compose reads compose.yaml; the image fills them in below.
@@ -85,6 +115,37 @@ write_env() {
   docker run --rm --network none --user "$user" -v "$DIR:/self-host" "$IMAGE" \
     node packages/server/dist/self-host-env.js "${args[@]}" || fail "couldn't write the env files; nothing was started"
   chmod 600 "$DIR/instance.env" "$DIR/postgres.env"
+  local_settings
+}
+
+# Sets one setting in instance.env: uncomments its placeholder line or adds it. Without "force", a value already
+# there is kept. Never prints the value.
+env_set() {
+  local key=$1 value=$2 force=${3:-} file="$DIR/instance.env" temporary
+  if grep -q "^$key=." "$file" && [ "$force" != force ]; then return 0; fi
+  temporary="$file.tmp"
+  (
+    umask 077
+    if grep -q "^$key=" "$file"; then
+      awk -v k="$key" -v v="$value" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$file" >"$temporary"
+    elif grep -q "^# *$key=" "$file"; then
+      awk -v k="$key" -v v="$value" 'done != 1 && $0 ~ "^# *" k "=" { print k "=" v; done = 1; next } { print }' "$file" >"$temporary"
+    else
+      cp "$file" "$temporary"
+      printf '%s=%s\n' "$key" "$value" >>"$temporary"
+    fi
+  )
+  mv "$temporary" "$file"
+  chmod 600 "$file"
+}
+
+# What --imports and --offline mean inside the instance: where the bank statements are, and OFFLINE_MODE itself.
+local_settings() {
+  if [ -n "$(setting KARATOS_IMPORTS)" ]; then
+    env_set BANK_STATEMENTS_IMPORT_DIR /imports/bank
+    if ! grep -q "^ENABLED_INTEGRATIONS=." "$DIR/instance.env"; then env_set ENABLED_INTEGRATIONS bank_statements; fi
+  fi
+  if [ "$(setting KARATOS_OFFLINE)" = true ]; then env_set OFFLINE_MODE true force; elif grep -q "^OFFLINE_MODE=" "$DIR/instance.env"; then env_set OFFLINE_MODE false force; fi
 }
 
 wait_healthy() {
@@ -118,6 +179,13 @@ start() {
   wait_healthy
   say ""
   say "Brain A is running at http://127.0.0.1:$PORT (GET /healthz needs no key). Database: $(migrations) migrations applied."
+  if [ "$(setting KARATOS_OFFLINE)" = true ]; then
+    say "Offline mode is on: the instance has no route to the internet and refuses any setting that would send data out."
+  fi
+  if [ -n "$(setting KARATOS_IMPORTS)" ]; then
+    say "Imports: $(setting KARATOS_IMPORTS), read-only inside the instance at /imports."
+    say "  Put bank and card exports (CSV or PDF) in bank/<account>, e.g. bank/checking-1234 or bank/card-5678."
+  fi
   say "Keys are in $DIR/instance.env, readable only by you, and never shown here:"
   say "  INSTANCE_API_KEY  for your agents and connectors, sent as: Authorization: Bearer <key>"
   say "  SUPPORT_API_KEY   for whoever supports the instance: health, setup and sync status only"
@@ -214,7 +282,7 @@ main() {
       fail "unknown command: $1"
       ;;
   esac
-  name="" org="" port="" pull=1
+  name="" org="" port="" pull=1 offline="" imports=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --name | --org | --port)
@@ -225,6 +293,15 @@ main() {
       --no-pull)
         pull=""
         shift
+        ;;
+      --offline | --online)
+        if [ "$1" = --offline ]; then offline=true; else offline=false; fi
+        shift
+        ;;
+      --imports)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "--imports needs a folder"
+        imports=$2
+        shift 2
         ;;
       *) fail "unknown option: $1" ;;
     esac

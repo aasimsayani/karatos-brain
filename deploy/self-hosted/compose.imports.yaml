@@ -1,0 +1,11 @@
+# Added by scripts/install.sh when --imports names a folder: that folder, read-only, at /imports in the instance.
+# The file connectors then read /imports/<subfolder>, e.g. BANK_STATEMENTS_IMPORT_DIR=/imports/bank.
+# The instance runs as the installing user, so it can read a folder only that user can.
+services:
+  instance:
+    user: "${KARATOS_UID:-1000}:${KARATOS_GID:-1000}"
+    volumes:
+      - type: bind
+        source: ${KARATOS_IMPORTS:?set KARATOS_IMPORTS in settings.env}
+        target: /imports
+        read_only: true

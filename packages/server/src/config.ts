@@ -4,6 +4,7 @@ import { isSlackAppId, isSlackUserId, parseSlackUserIds, type SlackAgentSetting 
 import { AGENT_MODEL_PROVIDERS, agentModel, type AgentModelProvider } from "./agent-models.js";
 import type { RuntimeAgent } from "./agent-runtime.js";
 import { SLACK_API_BASE_URL } from "./slack-web.js";
+import { offlineProblems } from "./offline.js";
 import { DEFAULT_CLAUDE_TOKEN_CAP, SLACK_AGENTS, type SlackAgent, DEFAULT_CLAUDE_TIMEOUT_MS, DEFAULT_FEEDBACK_POLICY, DEFAULT_RAW_RETENTION_DAYS, MAX_CLAUDE_TOKEN_CAP, MIN_CLAUDE_TOKEN_CAP, INTEGRATIONS, MAX_FEEDBACK_COOLDOWN_DAYS, invalidWriteEntries, MAX_RAW_RETENTION_DAYS, MIN_RAW_RETENTION_DAYS, parseFileContentSetting, parseFileSearchExclusions } from "@karatos/core";
 import {
   BENCH_METAL_LOSS_SHARE,
@@ -129,6 +130,14 @@ export const InstanceConfigSchema = z
   MIGRATE_ON_START: z
     .enum(["true", "false"])
     .default("true")
+    .transform((v) => v === "true"),
+  /**
+   * Offline mode: the instance reads only folders on this machine and opens no connection off it. Settings that
+   * would reach a vendor, a model or Slack stop it from starting. See docs/deployment/offline.md.
+   */
+  OFFLINE_MODE: z
+    .enum(["true", "false"])
+    .default("false")
     .transform((v) => v === "true"),
   /** Comma-separated ids of the source-of-truth docs reasoning must consult. */
   DOC_REGISTRY_IDS: commaList,
@@ -523,5 +532,7 @@ export function loadInstanceConfig(env: Record<string, string | undefined>): Ins
     const problems = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid instance configuration: ${problems}`);
   }
+  const offline = offlineProblems(cleaned);
+  if (offline.length) throw new Error(`Invalid instance configuration for offline mode: ${offline.join("; ")}`);
   return result.data;
 }
