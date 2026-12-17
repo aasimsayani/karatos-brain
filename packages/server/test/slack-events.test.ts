@@ -189,6 +189,13 @@ describe("POST /v1/slack/events", () => {
     expect(JSON.stringify(s.store.audit) + JSON.stringify(s.logs)).not.toContain("shipped");
   });
 
+  it("takes a NUL character out of a signed delivery instead of failing it, so Slack doesn't retry for ever", async () => {
+    const s = await start();
+    const answer = await s.deliver("ops", s.mention("ops", { text: "<@U0OPSBOT01> what\u0000 shipped?" }));
+    expect(answer.status).toBe(200);
+    expect([...s.store.tasks.values()][0]!.text).toBe("<@U0OPSBOT01> what shipped?");
+  });
+
   it("uses the message's own ts as the thread when it isn't in one", async () => {
     const s = await start();
     await s.deliver("karatos", s.mention("karatos"));

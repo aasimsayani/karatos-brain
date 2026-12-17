@@ -12,7 +12,7 @@ import {
   type SlackAgentTaskStatus,
   type SlackListenerAction,
 } from "@karatos/core";
-import { authorized, HttpError, idFrom, issuesOf } from "./http.js";
+import { authorized, HttpError, idFrom, issuesOf, parseJsonWithoutNul } from "./http.js";
 import { readRaw, verifySlackSignature } from "./slack-commands.js";
 
 /**
@@ -149,7 +149,7 @@ async function readOptionalJson(req: IncomingMessage): Promise<unknown> {
   const raw = await readRaw(req, SLACK_AGENT_MAX_BODY_BYTES);
   if (!raw.trim()) return {};
   try {
-    return JSON.parse(raw);
+    return parseJsonWithoutNul(raw);
   } catch {
     throw new HttpError(400, "request body must be JSON");
   }
@@ -199,7 +199,7 @@ export function slackAgentHandlers(organizationId: string, options: BrainSlackAg
     const at = now();
     let body: Record<string, unknown> | null = null;
     try {
-      const value: unknown = JSON.parse(raw);
+      const value: unknown = parseJsonWithoutNul(raw);
       if (typeof value === "object" && value !== null && !Array.isArray(value)) body = value as Record<string, unknown>;
     } catch {
       body = null;

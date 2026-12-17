@@ -87,6 +87,15 @@ export interface AgentRuntimeOptions {
   maxOutputTokens?: number;
   /** How often the sweep runs. Default 15 s. */
   sweepMs?: number;
+  /**
+   * Slack user ids who may start a request. A mention from anyone else gets a short refusal from the agent and costs
+   * no model call. Must not be empty: the runtime refuses to start without it.
+   */
+  allowedUsers: readonly string[];
+  /** Channel ids the runtime serves. Empty or unset: every channel the bots are in. A mention elsewhere is ignored. */
+  channels?: readonly string[];
+  /** Requests the runtime starts in any hour, across all agents. Past it, the agent says so and nothing is spent. Default 30. */
+  maxRequestsPerHour?: number;
   /** Waits between tries; tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -121,8 +130,18 @@ export function parseAgentOutput(text: string): CollabOutput {
   return { reply: text.trim(), delegate: [], approval: null };
 }
 
+/**
+ * Turns Slack's broadcast mentions (<!channel>, <!here>, <!everyone>, user-group mentions) into plain text, so
+ * nothing an agent writes, or is tricked into writing, can notify a whole channel or team.
+ */
+export function scrubBroadcasts(text: string): string {
+  return text.replace(/<!(channel|here|everyone)(?:\|[^>]{0,100})?>/gi, "@$1").replace(/<!subteam\^[A-Z0-9]{1,30}(?:\|([^>]{0,100}))?>/gi, (_m, label: string | undefined) => (label ? label.replace(/^@?/, "@\u200b") : "@group"));
+}
+
 const MAX_REPLY = 12_000;
 const MAX_REQUEST = 4_000;
+
+class LeaseLost extends Error {}
 const APPROVAL_SCOPE = /^[a-z][a-z0-9_]{0,63}:[a-z][a-z0-9_]{0,63}$/;
 
 export function createAgentRuntime(options: AgentRuntimeOptions) {
@@ -137,8 +156,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const leaseSeconds = options.leaseSeconds ?? 180;
   const maxAttempts = options.maxAttempts ?? 3;
   const modelTries = options.modelTries ?? 3;
-  const modelTimeoutMs = options.modelTimeoutMs ?? 60_000;
+  const modelTimeoutMs = options.modelTimeoutMs ?? Math.min(60_000, (leaseSeconds * 1000) / 2);
   const maxOutputTokens = options.maxOutputTokens ?? 1_500;
+  const allowed = new Set(options.allowedUsers);
+  if (!allowed.size) throw new Error("the agent runtime needs at least one Slack user who may start requests (SLACK_FOUNDER_USER_IDS or AGENT_RUNTIME_ALLOWED_USER_IDS)");
+  const channels = new Set(options.channels ?? []);
+  const maxRequestsPerHour = options.maxRequestsPerHour ?? 30;
+  // A step's lease must outlast its slowest model call, retries included, or another run would take it over mid-call.
+  if (leaseSeconds * 1000 <= modelTimeoutMs + 5_000) throw new Error("the step lease must be longer than one model call's time-out");
   const byAgent = new Map(options.agents.map((a) => [a.agent, a]));
   const active = options.agents.filter((a) => a.model && a.botToken).map((a) => a.agent);
   const tracker = byAgent.get("karatos")?.botToken ? byAgent.get("karatos")! : null;
@@ -163,7 +188,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   async function notice(conversation: CollabConversation, fallback: SlackAgent, text: string) {
     const token = tracker?.botToken ?? profile(fallback).botToken;
     if (!token) return;
-    const posted = await options.slack.postMessage(token, { channel: conversation.channel, thread_ts: conversation.threadTs, text });
+    const posted = await options.slack.postMessage(token, { channel: conversation.channel, thread_ts: conversation.threadTs, text: scrubBroadcasts(text) });
     if (!posted.ok) log({ action: "notice_failed", conversationId: conversation.id, reason: posted.error });
   }
 
@@ -183,9 +208,31 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     return started;
   }
 
+  /** Why a mention isn't taken, or null when it is. */
+  async function refusal(task: SlackAgentTask): Promise<{ reason: string; reply: string | null } | null> {
+    if (channels.size && !channels.has(task.channel)) return { reason: "channel_not_served", reply: null };
+    if (!allowed.has(task.author)) return { reason: "not_allowed", reply: "Sorry, I only take requests from the founders here." };
+    const since = new Date(now().getTime() - 3_600_000).toISOString();
+    if ((await options.store.countConversationsSince(org, since)) >= maxRequestsPerHour) {
+      return { reason: "hourly_cap", reply: `I've taken ${maxRequestsPerHour} requests in the last hour, the most I'm allowed, so I haven't started this one. Please ask again in a little while.` };
+    }
+    return null;
+  }
+
   async function startFromTask(task: SlackAgentTask, slackLeaseId: string) {
     const id = collabConversationId(task.id);
     const at = now().toISOString();
+    const refused = (await options.store.getConversation(org, id)) ? null : await refusal(task);
+    if (refused) {
+      // Recorded under the id the conversation would have had; no conversation, no model call.
+      const audited = { organizationId: org, at, action: "refused" as const, conversationId: id, stepId: null, agent: task.agent, reason: refused.reason };
+      log({ action: "refused", conversationId: id, agent: task.agent, reason: refused.reason });
+      await options.store.appendCollabAudit(audited);
+      const token = profile(task.agent).botToken;
+      if (refused.reply && token) await options.slack.postMessage(token, { channel: task.channel, thread_ts: task.threadTs, text: refused.reply });
+      await options.slackTasks.completeSlackTask(org, task.agent, task.id, slackLeaseId, now().toISOString(), null);
+      return;
+    }
     const conversation: CollabConversation = {
       id,
       organizationId: org,
@@ -291,6 +338,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     return parts.join("\n");
   }
 
+  /** Extends the step's lease from now; false when another run holds it, so this one must stop. */
+  async function renew(step: CollabStep): Promise<boolean> {
+    const expiresAt = new Date(now().getTime() + leaseSeconds * 1000).toISOString();
+    return (await options.store.renewStep(org, step.id, step.leaseId!, expiresAt)) !== null;
+  }
+
   async function think(step: CollabStep, conversation: CollabConversation, steps: CollabStep[]): Promise<CollabOutput> {
     const model = profile(step.agent).model!;
     const used = steps.length;
@@ -298,6 +351,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     const request = { system: systemPrompt(step, conversation, handoffsLeft), user: await userPrompt(step, conversation, steps), maxOutputTokens, timeoutMs: modelTimeoutMs };
     let last = "unknown";
     for (let i = 0; i < modelTries; i++) {
+      if (!(await renew(step))) throw new LeaseLost();
       try {
         const output = parseAgentOutput(await model(request));
         if (!output.reply) throw new AgentModelError("empty answer");
@@ -307,7 +361,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
           handoffsLeft > 0
             ? output.delegate.filter((d) => d.agent !== step.agent && !seen.has(d.agent) && seen.add(d.agent)).slice(0, handoffsLeft).map((d) => ({ agent: d.agent, request: d.request.trim().slice(0, MAX_REQUEST) }))
             : [];
-        output.reply = output.reply.slice(0, MAX_REPLY);
+        output.reply = scrubBroadcasts(output.reply).slice(0, MAX_REPLY);
+        output.delegate = output.delegate.map((d) => ({ ...d, request: scrubBroadcasts(d.request) }));
         if (output.approval && !APPROVAL_SCOPE.test(output.approval.scope)) output.approval = { ...output.approval, scope: "agent:action" };
         return output;
       } catch (error) {
@@ -319,7 +374,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   }
 
   function replyText(step: CollabStep, output: CollabOutput): string {
-    const lines = [output.reply];
+    const lines = [scrubBroadcasts(output.reply)];
     if (output.delegate.length) lines.push("", ...output.delegate.map((d) => `→ ${mention(d.agent)}: ${d.request}`));
     if (output.approval) {
       lines.push(
@@ -329,7 +384,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
           : `:lock: This needs a founder's approval (${output.approval.scope}). Nothing has been done.`,
       );
     }
-    return lines.join("\n");
+    return scrubBroadcasts(lines.join("\n"));
   }
 
   async function block(conversation: CollabConversation, step: CollabStep, leaseId: string | null, reason: string) {
@@ -355,10 +410,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       try {
         output = await think(step, conversation, steps);
       } catch (error) {
+        if (error instanceof LeaseLost) return log({ action: "lease_lost", conversationId: conversation.id, stepId: step.id });
         return block(conversation, step, leaseId, `its model didn't answer (${(error as Error).message})`);
       }
       const saved = await options.store.saveOutput(org, step.id, leaseId, output);
-      if (!saved) return; // The lease was lost; whoever holds it now carries on.
+      // The lease was lost while the model answered; whoever holds the step now carries on.
+      if (!saved) return log({ action: "lease_lost", conversationId: conversation.id, stepId: step.id });
       step = saved;
       await audit("answered", conversation.id, step, output.delegate.length ? `hands off to ${output.delegate.map((d) => d.agent).join(", ")}` : null);
     }
@@ -375,6 +432,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     }
 
     if (!step.replyTs) {
+      // Only the run holding the step posts, so a run that stalled past its lease can't post beside its successor.
+      if (!(await renew(step))) return log({ action: "lease_lost", conversationId: conversation.id, stepId: step.id });
       const posted = await options.slack.postMessage(me.botToken!, { channel: conversation.channel, thread_ts: conversation.threadTs, text: replyText(step, output) });
       if (!posted.ok || !posted.ts) {
         if (step.attempts >= maxAttempts) return block(conversation, step, leaseId, `Slack refused its reply (${posted.error ?? "unknown"})`);
@@ -564,6 +623,9 @@ export function agentApprovalRequester(work: WorkService, approvals: ApprovalSer
   return async ({ scope, summary, reason, requestedBy, conversationId }) => {
     const { record: session } = await work.createSession({ subject: `Agent approval: ${scope}`.slice(0, 300), actor: requestedBy, idempotencyKey: `agent-approval-${conversationId}` });
     const dataVersion = `agent:${createHash("sha256").update(`${conversationId}\n${scope}\n${reason}`).digest("hex").slice(0, 32)}`;
+    // A run that died after asking but before saving the id asks again: hand back the same request, not a second one.
+    const existing = (await approvals.list({ sessionId: session.id }, 200)).find((a) => a.scope === scope && a.dataVersion === dataVersion && a.requestedBy === requestedBy);
+    if (existing) return existing.id;
     const approval = await approvals.request({
       sessionId: session.id,
       scope,

@@ -589,6 +589,14 @@ describe("loadInstanceConfig: the agent runtime", () => {
     expect(off.AGENT_RUNTIME_MAX_STEPS).toBe(8);
     expect(off.AGENT_RUNTIME_STEP_TIMEOUT_MINUTES).toBe(10);
     expect(off.AGENT_RUNTIME_LEASE_SECONDS).toBe(180);
+    expect(off.AGENT_RUNTIME_ALLOWED_USER_IDS).toEqual([]);
+    expect(off.AGENT_RUNTIME_CHANNELS).toEqual([]);
+    expect(off.AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR).toBe(30);
+    const on = loadInstanceConfig({ ...base, AGENT_RUNTIME_ALLOWED_USER_IDS: "U0FOUNDER1,U0FOUNDER2", AGENT_RUNTIME_CHANNELS: "C0COUNCIL1", AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR: "5" });
+    expect([on.AGENT_RUNTIME_ALLOWED_USER_IDS, on.AGENT_RUNTIME_CHANNELS, on.AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR]).toEqual([["U0FOUNDER1", "U0FOUNDER2"], ["C0COUNCIL1"], 5]);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_ALLOWED_USER_IDS: "aasim" })).toThrow(/AGENT_RUNTIME_ALLOWED_USER_IDS/);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR: "0" })).toThrow(/AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR/);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_LEASE_SECONDS: "15" })).toThrow(/AGENT_RUNTIME_LEASE_SECONDS/);
     expect(off.SLACK_API_BASE_URL).toBe("https://slack.com/api");
   });
 

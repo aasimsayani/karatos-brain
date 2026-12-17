@@ -281,6 +281,9 @@ function respond(res: ServerResponse, answer: Promise<[number, unknown]>): void 
     .then(([status, body]) => send(res, status, body))
     .catch((error: unknown) => {
       if (error instanceof HttpError) {
+        // The rest of a too-large body is still on the wire, so the
+        // connection can't carry another request: say so, and close it.
+        if (error.status === 413) res.setHeader("connection", "close");
         send(res, error.status, { error: error.message, ...(error.details ? { details: error.details } : {}) });
       } else if (error instanceof DeadLetteredError) {
         send(res, 400, {

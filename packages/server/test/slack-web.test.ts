@@ -50,3 +50,22 @@ describe("Slack Web API client", () => {
     expect(await gone.addReaction(TOKEN, { channel: "C1", timestamp: "1.0", name: "eyes" })).toEqual({ ok: false, error: "unreachable" });
   });
 });
+
+describe("Slack Web API client: rate limits", () => {
+  it("waits out a short Retry-After once, and gives up on a long one or a second 429", async () => {
+    const waits: number[] = [];
+    const queue: Response[] = [];
+    const f = (async () => queue.shift()!) as unknown as typeof fetch;
+    const slack = slackWebApi({ fetch: f, sleep: async (ms) => void waits.push(ms) });
+    const limited = (after: string | null) => new Response("", { status: 429, headers: after === null ? {} : { "retry-after": after } });
+    queue.push(limited("2"), new Response(JSON.stringify({ ok: true, ts: "1.5" })));
+    expect(await slack.postMessage(TOKEN, { channel: "C1", thread_ts: "1.0", text: "x" })).toEqual({ ok: true, ts: "1.5" });
+    queue.push(limited("120"));
+    expect(await slack.postMessage(TOKEN, { channel: "C1", thread_ts: "1.0", text: "x" })).toEqual({ ok: false, error: "http_429" });
+    queue.push(limited(null), limited("1"));
+    expect(await slack.addReaction(TOKEN, { channel: "C1", timestamp: "1.0", name: "eyes" })).toEqual({ ok: false, error: "http_429" });
+    queue.push(limited("soon"));
+    expect(await slack.postMessage(TOKEN, { channel: "C1", thread_ts: "1.0", text: "x" })).toEqual({ ok: false, error: "http_429" });
+    expect(waits).toEqual([2000, 1000]);
+  });
+});

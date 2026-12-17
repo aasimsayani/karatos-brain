@@ -95,6 +95,10 @@ The key only limits what the API shows. Anyone with access to the database (the 
 
 Every PR's mutation check now includes security mutations alongside the functional ones. Typical cases: remove an auth or signature check, loosen a key comparison, drop a security header or a CSP directive, widen an allowlist, trust a client-supplied address, let a write past the `WriteGate` or any `SafeWriter` check, or log a secret. Each must make a test fail. A surviving security mutation is fixed before the PR is opened.
 
+## The running-system check
+
+Unit tests run each piece against stand-ins. `npm run build && SYSTEM_CHECK_DB_URL=postgresql://… npm run system:check` runs the built server on a real Postgres and attacks it from outside: wrong, missing and support keys on every route; forged, stale and replayed Slack and vendor signatures; members outside the list, self-approval and hard gates; malformed, oversized, deeply nested and NUL-carrying bodies and ids; a fuzz of every route with hostile ids and bodies; a SIGKILL mid-work and a restart; a 300-request burst; and a scan of the server's log for keys and secrets. It exits non-zero on any failure, 5xx or dropped connection. Point it at a database you can throw away: it writes test data there.
+
 ## Reporting
 
 See [SECURITY.md](../SECURITY.md).

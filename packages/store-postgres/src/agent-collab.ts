@@ -208,6 +208,15 @@ export class PostgresCollabStore implements CollabStore {
     return rows[0] ? toStep(rows[0]) : null;
   }
 
+  renewStep(org: string, stepId: string, leaseId: string, expiresAt: string) {
+    return this.held(org, stepId, leaseId, "lease_expires_at = $4::timestamptz", expiresAt);
+  }
+
+  async countConversationsSince(org: string, since: string): Promise<number> {
+    const { rows } = await this.db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1 and created_at >= $2::timestamptz", [org, since]);
+    return Number(rows[0]?.n ?? 0);
+  }
+
   saveOutput(org: string, stepId: string, leaseId: string, output: CollabOutput) {
     return this.held(org, stepId, leaseId, "output = coalesce(output, $4::jsonb)", JSON.stringify(output));
   }

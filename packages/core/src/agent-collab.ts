@@ -33,7 +33,7 @@ export type CollabStepStatus = (typeof COLLAB_STEP_STATUSES)[number];
 export const COLLAB_CONVERSATION_STATUSES = ["working", "waiting", "completed", "blocked"] as const;
 export type CollabConversationStatus = (typeof COLLAB_CONVERSATION_STATUSES)[number];
 
-export const COLLAB_AUDIT_ACTIONS = ["started", "claimed", "answered", "posted", "handed_off", "approval_requested", "completed", "blocked", "finished"] as const;
+export const COLLAB_AUDIT_ACTIONS = ["started", "refused", "claimed", "answered", "posted", "handed_off", "approval_requested", "completed", "blocked", "finished"] as const;
 export type CollabAuditAction = (typeof COLLAB_AUDIT_ACTIONS)[number];
 
 /** What one agent said in one step. */
@@ -121,6 +121,10 @@ export interface CollabStore {
   insertSteps(steps: readonly CollabStep[]): Promise<void>;
   /** Claims the oldest claimable step (pending, or claimed with its lease run out) of one of these agents. */
   claimStep(organizationId: string, agents: readonly SlackAgent[], lease: CollabLease): Promise<CollabStep | null>;
+  /** Extends a held lease to expiresAt. Null when leaseId no longer holds the step. */
+  renewStep(organizationId: string, stepId: string, leaseId: string, expiresAt: string): Promise<CollabStep | null>;
+  /** How many conversations were started at or after `since`: the runtime's hourly cap. */
+  countConversationsSince(organizationId: string, since: string): Promise<number>;
   /** Keeps the model's output on a step whose lease is still leaseId. Null when the lease isn't held. */
   saveOutput(organizationId: string, stepId: string, leaseId: string, output: CollabOutput): Promise<CollabStep | null>;
   saveApproval(organizationId: string, stepId: string, leaseId: string, approvalId: string): Promise<CollabStep | null>;
@@ -222,6 +226,14 @@ export class InMemoryCollabStore implements CollabStore {
     const next = change(found);
     this.steps.set(this.key(org, stepId), next);
     return structuredClone(next);
+  }
+
+  async renewStep(org: string, stepId: string, leaseId: string, expiresAt: string) {
+    return this.held(org, stepId, leaseId, (s) => ({ ...s, leaseExpiresAt: expiresAt }));
+  }
+
+  async countConversationsSince(org: string, since: string) {
+    return [...this.conversations.values()].filter((c) => c.organizationId === org && Date.parse(c.createdAt) >= Date.parse(since)).length;
   }
 
   async saveOutput(org: string, stepId: string, leaseId: string, output: CollabOutput) {

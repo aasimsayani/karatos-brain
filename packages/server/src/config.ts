@@ -325,8 +325,14 @@ export const InstanceConfigSchema = z
   AGENT_RUNTIME_MAX_STEPS: z.coerce.number().int().min(2).max(20).default(8),
   /** Minutes a handoff may wait before it is reported blocked. */
   AGENT_RUNTIME_STEP_TIMEOUT_MINUTES: z.coerce.number().int().min(1).max(240).default(10),
+  /** Who may start a request on the agent runtime, comma-separated Slack user ids. Empty: the founders. */
+  AGENT_RUNTIME_ALLOWED_USER_IDS: z.string().default("").transform(readWith((v) => parseSlackUserIds(v, "AGENT_RUNTIME_ALLOWED_USER_IDS"))),
+  /** The channels the agent runtime serves, comma-separated ids. Empty: every channel the bots are in. */
+  AGENT_RUNTIME_CHANNELS: z.string().default("").transform(readWith(parseSlackChannels)),
+  /** Requests the agent runtime starts in any hour, across all agents: a ceiling on model spend. */
+  AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR: z.coerce.number().int().min(1).max(1000).default(30),
   /** Seconds a step's lease lasts: after a crash, how long until another run takes the step over. */
-  AGENT_RUNTIME_LEASE_SECONDS: z.coerce.number().int().min(15).max(3600).default(180),
+  AGENT_RUNTIME_LEASE_SECONDS: z.coerce.number().int().min(20).max(3600).default(180),
   /** Slack's Web API, or a staging stand-in on localhost. */
   SLACK_API_BASE_URL: z
     .string()

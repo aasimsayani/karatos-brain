@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { parseJsonWithoutNul } from "./http.js";
 import {
   ATTENTIVE_WEBHOOK_MAX_BYTES,
   checkCustomerRefKey,
@@ -120,14 +121,14 @@ export interface WebhookAdapter {
   make(env: Env, store?: ConnectorStore): Promise<WebhookReceiver>;
 }
 
-const parse = (raw: Buffer): unknown => JSON.parse(raw.toString("utf8"));
+const parse = (raw: Buffer): unknown => parseJsonWithoutNul(raw.toString("utf8"));
 /** The body as JSON, or as text when it isn't JSON (WooCommerce's ping is form-encoded). */
 const parseOrText = (raw: Buffer): unknown => {
   const text = raw.toString("utf8");
   try {
-    return JSON.parse(text);
+    return parseJsonWithoutNul(text);
   } catch {
-    return text;
+    return text.replaceAll("\0", "");
   }
 };
 const unique = (names: readonly string[]) => [...new Set(names)];

@@ -141,16 +141,32 @@ describe.each(stores)("agent collaboration store (%s)", (_name, make) => {
     expect(await store.listConversations(OTHER, {}, 10)).toEqual([]);
   });
 
+  it("renews only a held lease, and counts conversations by start time", async () => {
+    const { store } = await make();
+    await store.startConversation(conversation(), step());
+    await store.startConversation(conversation({ id: "conv_stask_2", rootTaskId: "stask_2", createdAt: later(120), updatedAt: later(120) }), step({ id: "conv_stask_2.lead", conversationId: "conv_stask_2", createdAt: later(120) }));
+    expect(await store.countConversationsSince(ORG, AT)).toBe(2);
+    expect(await store.countConversationsSince(ORG, later(60))).toBe(1);
+    expect(await store.countConversationsSince(OTHER, AT)).toBe(0);
+    const claimed = (await store.claimStep(ORG, ["gpt"], lease("l1")))!;
+    expect((await store.renewStep(ORG, claimed.id, "l1", later(300)))!.leaseExpiresAt).toBe(later(300));
+    expect(await store.renewStep(ORG, claimed.id, "nope", later(400))).toBeNull();
+    // Renewed: still held after the first lease would have run out.
+    expect(await store.claimStep(ORG, ["gpt"], lease("l2", later(200)))).toMatchObject({ id: "conv_stask_2.lead" });
+  });
+
   it("keeps an audit log", async () => {
     const { store, client } = await make();
     await store.startConversation(conversation(), step());
     await store.appendCollabAudit({ organizationId: ORG, at: AT, action: "started", conversationId: "conv_stask_1", stepId: "conv_stask_1.lead", agent: "gpt", reason: "founder" });
+    await store.appendCollabAudit({ organizationId: ORG, at: AT, action: "refused", conversationId: "conv_stask_9", stepId: null, agent: "gpt", reason: "not_allowed" });
     if (client) {
-      const { rows } = await client.query<{ action: string }>("select action from agent_collab_audit");
-      expect(rows).toEqual([{ action: "started" }]);
+      const { rows } = await client.query<{ action: string }>("select action from agent_collab_audit order by id");
+      expect(rows).toEqual([{ action: "started" }, { action: "refused" }]);
+      await expect(client.query("insert into agent_collab_audit (organization_id, at, action, conversation_id) values ($1, now(), 'nonsense', 'c')", [ORG])).rejects.toThrow();
       await expect(client.query("update agent_collab_audit set reason = 'x'")).rejects.toThrow();
     } else {
-      expect((store as InMemoryCollabStore).audit).toHaveLength(1);
+      expect((store as InMemoryCollabStore).audit).toHaveLength(2);
     }
   });
 });
