@@ -56,7 +56,7 @@ describe("offlineProblems", () => {
     for (const name of ["quickbooks, stripe reach their vendors", "CLAUDE_REASONER", "ANTHROPIC_API_KEY", "BRIEF_WEBHOOK_URL", "PUBLIC_BASE_URL", "ENABLED_WRITES", "SLACK_BOT_TOKEN", "SLACK_COMMAND_SIGNING_SECRET", "SLACK_AGENT_OPS_APP_ID", "FILE_CONTENT_FETCH", "SUPABASE_DB_URL"]) {
       expect(text).toContain(name);
     }
-    expect(text).not.toMatch(/sk-ant|xoxb|pass@|hooks\.example|supabase\.co/);
+    for (const value of ["sk-ant", "xoxb", "pass@", "hooks.example.com", "supabase.co"]) expect(text).not.toContain(value);
     expect(offlineProblems({ ...valid, ENABLED_INTEGRATIONS: "plaid" })[0]).toContain("plaid reaches its vendor");
   });
 
@@ -94,8 +94,8 @@ describe("installEgressGuard", () => {
   it("turns down fetch to a public host before any lookup", async () => {
     guard();
     await expect(fetch("https://api.anthropic.com/v1/messages")).rejects.toBeInstanceOf(OfflineEgressError);
-    await expect(fetch(new URL("https://example.com/"))).rejects.toThrow(/example\.com was turned down/);
-    await expect(fetch(new Request("https://hooks.slack.com/x"))).rejects.toThrow(/hooks\.slack\.com/);
+    await expect(fetch(new URL("https://example.com/"))).rejects.toThrow("offline mode: a connection to example.com was turned down");
+    await expect(fetch(new Request("https://hooks.slack.com/x"))).rejects.toThrow("a connection to hooks.slack.com was turned down");
     expect(lines).toEqual([
       "offline mode: blocked an outbound connection to api.anthropic.com",
       "offline mode: blocked an outbound connection to example.com",
