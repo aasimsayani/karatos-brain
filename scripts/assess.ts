@@ -51,9 +51,11 @@ const SEGMENTS: readonly BusinessSegment[] = ["retail", "wholesale", "manufactur
 const VALUED = new Set(["--systems", "--file", "--url", "--html", "--business", "--segment", "--out"]);
 
 export function splitSystems(text: string): string[] {
+  // Comments run to the end of their line, so they go before a line is split on commas.
   return text
-    .split(/[,\n;]/)
-    .map((s) => s.replace(/#.*$/, "").trim())
+    .split("\n")
+    .flatMap((line) => line.replace(/#.*$/, "").split(/[,;]/))
+    .map((s) => s.trim())
     .filter(Boolean);
 }
 

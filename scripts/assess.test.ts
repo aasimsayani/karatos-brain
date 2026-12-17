@@ -38,6 +38,8 @@ describe("arguments", () => {
 
   it("reads one system per line, skipping comments", () => {
     expect(splitSystems("Shopify\n# the POS\nSquare  # in store\n\n")).toEqual(["Shopify", "Square"]);
+    // A comma inside a comment never makes a system of its own.
+    expect(splitSystems("# as of Dec 17, 2026, from notes\nShopify # site, bullion and essentials\nEtsy, Stripe")).toEqual(["Shopify", "Etsy", "Stripe"]);
   });
 });
 
