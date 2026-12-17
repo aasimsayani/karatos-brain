@@ -409,10 +409,15 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const fonts = Object.fromEntries(
     (existsSync(fontDir) ? readdirSync(fontDir) : []).filter((f) => f.endsWith(".woff2")).map((f) => [f, readFileSync(new URL(f, fontDir))]),
   );
-  const integrations = new URL("./dist/integrations/index.html", import.meta.url);
+  // Every page the build wrote, by path; the home page is served from html above.
+  const pages: Record<string, string> = {};
+  for (const path of ["/integrations/", "/check/"]) {
+    const file = new URL(`./dist${path}index.html`, import.meta.url);
+    if (existsSync(file)) pages[path] = readFileSync(file, "utf8");
+  }
   const handler = createSiteHandler({
     html,
-    pages: existsSync(integrations) ? { "/integrations/": readFileSync(integrations, "utf8") } : {},
+    pages,
     fonts,
     token: process.env.INQUIRY_GITHUB_TOKEN,
     repo: process.env.INQUIRY_REPO,

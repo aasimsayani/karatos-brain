@@ -25,6 +25,8 @@ export const SYSTEM_DETAILS: Readonly<Record<string, SystemDetail>> = {
   etsy: { about: "Etsy orders, refunds, listings and stock." },
   ebay: { about: "eBay orders, often estate and pre-owned pieces." },
   amazon: { about: "Amazon orders, fees and refunds, and the stock in Amazon's warehouses.", company: "Amazon" },
+  chatgpt_ads: { about: "Spend, clicks and results from ads shown in ChatGPT.", company: "OpenAI" },
+  metricool: { about: "Scheduled and published social posts with their reach and engagement." },
   tiktok_shop: { about: "Orders, products and returns from TikTok's in-app shop.", company: "TikTok" },
   faire: { about: "Wholesale orders from independent boutiques through the Faire marketplace." },
   nuorder: { about: "B2B wholesale orders, line sheets and buyers." },

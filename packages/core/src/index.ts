@@ -32,3 +32,4 @@ export * from "./approvals.js";
 export * from "./slack-agents.js";
 export * from "./agent-collab.js";
 export * from "./dashboards.js";
+export * from "./stack-assessment.js";

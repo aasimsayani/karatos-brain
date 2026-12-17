@@ -1,6 +1,6 @@
 # KaratOS website
 
-The public site lives in [`site/`](../site). `site/build.ts` renders two static pages: the home page, and an integrations page at `/integrations/` (`INTEGRATIONS_PATH`) with what each connection is worth, the full directory and the partner section. The integration directory and department list are generated from `packages/core/src/integrations.ts` and `@karatos/retail`, so the site always matches the catalog. Built connectors show a "Connector built" label and their `capabilities`, the plain-language list of what a business gets once that system is connected. Tests in `site/test` check every integration and department appears and that no client is named.
+The public site lives in [`site/`](../site). `site/build.ts` renders three static pages: the home page, a "Check your systems" page at `/check/`, and an integrations page at `/integrations/` (`INTEGRATIONS_PATH`) with what each connection is worth, the full directory and the partner section. The integration directory and department list are generated from `packages/core/src/integrations.ts` and `@karatos/retail`, so the site always matches the catalog. Built connectors show a "Connector built" label and their `capabilities`, the plain-language list of what a business gets once that system is connected. Tests in `site/test` check every integration and department appears and that no client is named.
 
 ## Reading order
 
@@ -17,6 +17,10 @@ The directory groups every system by category (the catalog domain), with the cat
 Every card carries one plain sentence on what KaratOS reads from the system, and the company behind it when that company makes several systems on the map ("By Google"). A Details panel adds how it connects, how much history is imported, whether updates arrive live, how it is tested, the departments it feeds, who uses it and what stage it is at. The sentence and company live in `SYSTEM_DETAILS` in [`site/directory.ts`](../site/directory.ts); the rest comes from the catalog. A test fails when a system joins the catalog without an entry, so every new system arrives with its details.
 
 "Newest connectors" shows the eight most recently built connectors on the integrations page, and the four newest (`HOME_NEWEST`) on the home page. The day each connector landed on `main` lives in `CONNECTED_ON` in the same file, and a test fails until a newly built connector has one, so each release shows what it added. The hero's figures (connectors built and systems mapped) and the Partners section's three stages (on the map, building now, built) are counted from the catalog.
+
+## Check your systems
+
+`/check/` (`CHECK_PATH`, rendered from [`site/check.ts`](../site/check.ts)) lets a store owner type the systems they run and see which ones KaratOS reads on day one, which plays work and what to add. It is the website's side of the [stack assessment](stack-assessment.md): the build embeds the catalog, aliases and plays as a small table in the page's one inline script, which answers in the browser and sends nothing. The list is kept in the address (`?systems=`), so a check can be shared. A test runs the script against `assessStack` on hand-picked and 300 random stacks. The home page's integrations section and the integrations page link to it; the nav stays at seven links.
 
 ## Partners
 
