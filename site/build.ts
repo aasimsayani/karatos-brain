@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { INTEGRATIONS, selfServeIntegrations, type IntegrationSpec } from "../packages/core/src/index.js";
 import { RETAIL_DEPARTMENTS } from "../packages/retail/src/index.js";
+import { CHECK_CSS, CHECK_PATH, checkData, checkScript, renderCheckMain } from "./check.js";
 import { CONNECTED_ON, SYSTEM_DETAILS } from "./directory.js";
 
 export const REPORT_URL =
@@ -650,7 +651,7 @@ section{padding:var(--section) 0;border-top:1px solid var(--line);scroll-margin-
 footer{padding:var(--space-5) 0;color:var(--muted);font-size:14px;border-top:1px solid var(--line)}
 footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--space-2)}
 .page-head{padding-top:var(--section);padding-bottom:var(--space-5)}
-.page-head .lede{max-width:60ch}`;
+.page-head .lede{max-width:60ch}${CHECK_CSS}`;
 
 /** Filters the connector directory on the integrations page. */
 const DIRECTORY_SCRIPT = `(function(){
@@ -788,7 +789,12 @@ export function renderIntegrationsPage(): string {
   return renderSitePages().integrations;
 }
 
-export function renderSitePages(plays: readonly Play[] = PLAYS): { home: string; integrations: string } {
+/** The "Check your systems" page. */
+export function renderCheckPage(): string {
+  return renderSitePages().check;
+}
+
+export function renderSitePages(plays: readonly Play[] = PLAYS): { home: string; integrations: string; check: string } {
   const selfServe = new Set(buildingNow().map((i) => i.id));
   const departments = [
     ...RETAIL_DEPARTMENTS.map((d) => ({ id: d.id, name: d.name, purpose: d.purpose, planned: false })),
@@ -1067,7 +1073,7 @@ ${deptCards}
 ${newestHome}
     </ul>
   </div>
-  <div class="actions"><a class="btn primary" href="${INTEGRATIONS_PATH}">See all ${dataSources.length} systems</a><a class="btn ghost" href="${INTEGRATIONS_PATH}#partners">For partners</a></div>
+  <div class="actions"><a class="btn primary" href="${INTEGRATIONS_PATH}">See all ${dataSources.length} systems</a><a class="btn ghost" href="${CHECK_PATH}">Check your systems</a><a class="btn ghost" href="${INTEGRATIONS_PATH}#partners">For partners</a></div>
 </div></section>`,
     script: HOME_SCRIPT,
   });
@@ -1082,7 +1088,7 @@ ${newestHome}
   <span class="eyebrow">Integrations</span>
   <h1>Every system KaratOS connects to.</h1>
   <p class="lede">${builtCount} connectors built and ${dataSources.length} systems mapped, grouped by what they do. Every connection is read-only until you turn writing back on.</p>
-  <div class="actions"><a class="btn primary" href="/#pilot">Join the holiday pilot</a><a class="btn ghost" href="/demo/">Try the live demo</a></div>
+  <div class="actions"><a class="btn primary" href="/#pilot">Join the holiday pilot</a><a class="btn ghost" href="${CHECK_PATH}">Check your systems</a></div>
 </div>
 
 <section id="value"><div class="wrap">
@@ -1141,7 +1147,18 @@ ${directory}
     script: DIRECTORY_SCRIPT,
   });
 
-  return { home, integrations };
+  const data = checkData(deptName);
+  const check = renderPage({
+    title: "Check your systems with KaratOS",
+    description: `Type the systems your jewelry business runs and see what KaratOS reads on day one, what it can do with them together, and what's worth adding. ${dataSources.length} systems mapped.`,
+    url: `${SITE_URL}${CHECK_PATH.slice(1)}`,
+    meta: "",
+    home: "/",
+    main: renderCheckMain(data, dataSources.length),
+    script: checkScript(data),
+  });
+
+  return { home, integrations, check };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -1152,6 +1169,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const integrations = new URL(`.${INTEGRATIONS_PATH}`, out);
   mkdirSync(integrations, { recursive: true });
   writeFileSync(new URL("index.html", integrations), pages.integrations);
+  const check = new URL(`.${CHECK_PATH}`, out);
+  mkdirSync(check, { recursive: true });
+  writeFileSync(new URL("index.html", check), pages.check);
   const fonts = new URL("fonts/", out);
   mkdirSync(fonts, { recursive: true });
   const require = createRequire(import.meta.url);

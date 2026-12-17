@@ -7,6 +7,7 @@ It reads the systems you already run, sees what none of them can see alone, and 
   <a href="https://karatos.app/demo/">Live demo</a> ·
   <a href="https://karatos.app/">Website</a> ·
   <a href="#holiday-pilot-november-2122-2026">Holiday pilot</a> ·
+  <a href="https://karatos.app/check/">Check your systems</a> ·
   <a href="docs/integrations.md">Integrations</a> ·
   <a href="docs/roadmap.md">Roadmap</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
@@ -157,6 +158,28 @@ A department turned on later reads everything already in memory, so it is useful
 
 </details>
 
+## Check a store's systems
+
+Every jeweler runs a different mix of systems, so the first question is always "what does KaratOS do with mine?". It answers that before the first call.
+
+- **On the website:** [karatos.app/check](https://karatos.app/check/). A store owner types what they run and sees which systems KaratOS reads on day one, which cross-system plays work, and what is worth adding. It runs in the browser; nothing typed is sent anywhere.
+- **For onboarding:** `npm run assess` takes the systems a store named, its storefront's address, or both. It reads the storefront's public home page for the tools it loads (39 fingerprints, such as Shopify, Klaviyo, the Meta and TikTok pixels and Afterpay) and the marketplaces it links to, then writes a report and a first `instance.env` with no secrets in it.
+
+```bash
+npm run assess -- --systems "Square, QuickBooks, Quo, Instagram" --url examplejewelers.com --out ./onboarding
+```
+
+The report sorts every system into one of seven tiers (ready, built and waiting on its first live check, through its exports, needs a partnership, to build, set aside, not on the map), lists each built connector's settings by name, works out which of 14 plays the stack can run now or once a connector lands, and orders the spin-up: system of record first, then money, then everything that explains it. Systems without a connector of their own come in through their exports on day one where a built file route can carry them. See [docs/stack-assessment.md](docs/stack-assessment.md).
+
+### Grown from a live store
+
+KaratOS is built alongside a working jewelry business, and what that store takes on shapes what comes next. Recent additions that came straight from it:
+
+- **Selling on more channels.** A store on its own site, Etsy, TikTok Shop and live shows needs each channel priced after its fees, so "price each channel after its fees" is now a play the assessment checks for, alongside live-selling recaps.
+- **New ad and content channels.** ChatGPT Ads and Metricool are on the map, so ads bought in ChatGPT can be judged by the sales they bring, like Google, Meta and TikTok ads.
+- **Working from Slack.** Owners ask KaratOS questions and approve its actions with `/karatos`, and agents answer @mentions and hand work to each other ([docs/slack-agents.md](docs/slack-agents.md)).
+- **Live updates.** Vendors' webhooks land at `/v1/webhooks/<integration>`, signed and replay-safe, and prompt an early sync ([docs/webhooks.md](docs/webhooks.md)).
+
 ## What's built
 
 **An honest note:** every integration below is built and tested against recorded vendor responses or mocks made from the vendor's own docs. None has run against a live client account yet. The first pilot stores will be the first live runs, and the trade systems that need a store's own account (IDEX, Nivoda, Stuller, GIA, RapNet) turn on with the first pilot that has one.
@@ -300,7 +323,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 
 **Roadmap:** 29 of 82 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
 
-**Integrations:** 107 of the 256 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
+**Integrations:** 107 of the 258 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
 
 | Milestone | What it gives a jeweler | Progress | Target |
 | --- | --- | --- | --- |
