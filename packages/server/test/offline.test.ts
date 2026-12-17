@@ -50,13 +50,13 @@ describe("offlineProblems", () => {
       SLACK_COMMAND_SIGNING_SECRET: "f".repeat(32),
       SLACK_AGENT_OPS_APP_ID: "A123",
       FILE_CONTENT_FETCH: "dropbox",
-      SUPABASE_DB_URL: "postgresql://u:secretpw@db.abc.supabase.co:5432/postgres",
+      SUPABASE_DB_URL: "postgresql://u:pass@db.abc.supabase.co:5432/postgres",
     });
     const text = problems.join("\n");
     for (const name of ["quickbooks, stripe reach their vendors", "CLAUDE_REASONER", "ANTHROPIC_API_KEY", "BRIEF_WEBHOOK_URL", "PUBLIC_BASE_URL", "ENABLED_WRITES", "SLACK_BOT_TOKEN", "SLACK_COMMAND_SIGNING_SECRET", "SLACK_AGENT_OPS_APP_ID", "FILE_CONTENT_FETCH", "SUPABASE_DB_URL"]) {
       expect(text).toContain(name);
     }
-    expect(text).not.toMatch(/sk-ant|xoxb|secretpw|hooks\.example|supabase\.co/);
+    expect(text).not.toMatch(/sk-ant|xoxb|pass@|hooks\.example|supabase\.co/);
     expect(offlineProblems({ ...valid, ENABLED_INTEGRATIONS: "plaid" })[0]).toContain("plaid reaches its vendor");
   });
 
