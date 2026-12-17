@@ -139,6 +139,13 @@ const FILLER = /\b(pos|app|software|system|platform|online|inc|llc|co|com|accoun
 
 const stripFiller = (key: string) => key.replace(FILLER, " ").replace(/\s+/g, " ").trim();
 
+const LEAD_WORDS = ["formerly ", "by ", "with "];
+function stripLead(part: string): string {
+  const trimmed = part.trim();
+  const lead = LEAD_WORDS.find((w) => trimmed.toLowerCase().startsWith(w));
+  return lead ? trimmed.slice(lead.length) : trimmed;
+}
+
 export interface SystemIndex {
   /** Normalized name to catalog id. */
   keys: ReadonlyMap<string, string>;
@@ -159,8 +166,10 @@ export function buildSystemIndex(specs: readonly IntegrationSpec[] = INTEGRATION
     add(spec.name, spec.id);
     const before = spec.name.split("(")[0]!;
     add(before, spec.id);
-    for (const inside of spec.name.matchAll(/\(([^)]*)\)/g)) {
-      for (const part of inside[1]!.split(/,| and /)) add(part.replace(/^\s*(formerly|by|with)\s+/i, ""), spec.id);
+    // The names inside each parenthesis, read without a regular expression so no name can make it slow.
+    for (const chunk of spec.name.split("(").slice(1)) {
+      const inside = chunk.split(")")[0]!;
+      for (const part of inside.split(",").flatMap((p) => p.split(" and "))) add(stripLead(part), spec.id);
     }
   }
   for (const [id, names] of Object.entries(aliases)) {
@@ -229,79 +238,119 @@ export interface StackFingerprint {
   name: string;
   /** "script": the site loads it, so the store runs it. "link": the site links to an account there, so it sells or posts there. */
   kind: "script" | "link";
-  pattern: RegExp;
+  /** Domains whose addresses on the page give it away; a subdomain of one counts. */
+  hosts?: readonly string[];
+  /** When the domain alone isn't enough: the address's path (and query) must start with one of these. */
+  paths?: readonly string[];
+  /** Paths that never count, such as a tracking pixel on a social network's domain. */
+  notPaths?: readonly string[];
+  /** Plain text in the page's own code that only this tool writes, matched case-sensitively. */
+  markers?: readonly string[];
 }
 
 /**
- * Tell-tale strings in a storefront's HTML. Only what a page loads or links
+ * Tell-tale signs in a storefront's HTML. Only what a page loads or links
  * to is used, never anything that needs a login, so a prospect's stack can be
- * read from their public home page before the first call.
+ * read from their public home page before the first call. Every address on
+ * the page is parsed and compared by host, so "shopify.com" inside some other
+ * domain or a query string never counts.
  */
 export const STACK_FINGERPRINTS: readonly StackFingerprint[] = [
-  { id: "shopify", name: "Shopify", kind: "script", pattern: /cdn\.shopify\.com|Shopify\.theme|myshopify\.com/i },
-  { id: "wix", name: "Wix", kind: "script", pattern: /static\.wixstatic\.com|static\.parastorage\.com|X-Wix-/i },
-  { id: "squarespace", name: "Squarespace Commerce", kind: "script", pattern: /static1\.squarespace\.com|assets\.squarespace\.com/i },
-  { id: "woocommerce", name: "WooCommerce", kind: "script", pattern: /wp-content\/plugins\/woocommerce|woocommerce-(?:page|cart|js)/i },
-  { id: "bigcommerce", name: "BigCommerce", kind: "script", pattern: /cdn\d*\.bigcommerce\.com|bigcommerce\.com\/s-/i },
-  { id: "adobe_commerce", name: "Adobe Commerce (Magento)", kind: "script", pattern: /Magento_[A-Z]|mage\/cookies|requirejs-config\.js/i },
-  { id: "punchmark", name: "Punchmark", kind: "script", pattern: /punchmark\.com|punchmarkcdn/i },
-  { id: "stripe", name: "Stripe", kind: "script", pattern: /js\.stripe\.com/i },
-  { id: "paypal", name: "PayPal", kind: "script", pattern: /paypal\.com\/sdk\/js|paypalobjects\.com/i },
-  { id: "affirm", name: "Affirm", kind: "script", pattern: /cdn1\.affirm\.com|affirm\.js/i },
-  { id: "afterpay", name: "Afterpay", kind: "script", pattern: /js\.afterpay\.com|static\.afterpay\.com|afterpay-placement/i },
-  { id: "klarna", name: "Klarna", kind: "script", pattern: /js\.klarna\.com|klarnaservices\.com|klarna-placement/i },
-  { id: "sezzle", name: "Sezzle", kind: "script", pattern: /widget\.sezzle\.com|sezzle-checkout/i },
-  { id: "klaviyo", name: "Klaviyo", kind: "script", pattern: /static\.klaviyo\.com|klaviyo\.com\/onsite/i },
-  { id: "attentive", name: "Attentive", kind: "script", pattern: /cdn\.attn\.tv|attentivemobile/i },
-  { id: "postscript", name: "Postscript", kind: "script", pattern: /sdk\.postscript\.io/i },
-  { id: "mailchimp", name: "Mailchimp", kind: "script", pattern: /chimpstatic\.com|list-manage\.com/i },
-  { id: "hubspot", name: "HubSpot", kind: "script", pattern: /js\.hs-scripts\.com|js\.hsforms\.net|js\.hs-analytics\.net/i },
-  { id: "yotpo", name: "Yotpo", kind: "script", pattern: /staticw2\.yotpo\.com|cdn-widgetsrepository\.yotpo\.com/i },
-  { id: "judgeme", name: "Judge.me", kind: "script", pattern: /judge\.me|judgeme/i },
-  { id: "smile_io", name: "Smile.io", kind: "script", pattern: /js\.smile\.io|cdn\.sweettooth\.io/i },
-  { id: "trustpilot", name: "Trustpilot", kind: "script", pattern: /widget\.trustpilot\.com/i },
-  { id: "birdeye", name: "Birdeye", kind: "script", pattern: /birdeye\.com\/embed|birdeye-widget/i },
-  { id: "podium", name: "Podium", kind: "script", pattern: /connect\.podium\.com|podium-website-widget/i },
-  { id: "gorgias", name: "Gorgias", kind: "script", pattern: /config\.gorgias\.chat|gorgias-chat/i },
-  { id: "zendesk", name: "Zendesk", kind: "script", pattern: /static\.zdassets\.com|zopim/i },
-  { id: "extend", name: "Extend product protection", kind: "script", pattern: /helloextend\.com|sdk\.helloextend/i },
-  { id: "calendly", name: "Calendly", kind: "script", pattern: /assets\.calendly\.com|calendly\.com\/[a-z0-9_-]+/i },
-  { id: "acuity", name: "Acuity Scheduling", kind: "script", pattern: /acuityscheduling\.com|as\.me\//i },
-  { id: "google_analytics", name: "Google Analytics 4", kind: "script", pattern: /googletagmanager\.com\/gtag\/js\?id=G-|gtag\(\s*['"]config['"]\s*,\s*['"]G-/i },
-  { id: "google_ads", name: "Google Ads", kind: "script", pattern: /googleadservices\.com|gtag\(\s*['"]config['"]\s*,\s*['"]AW-|\/gtag\/js\?id=AW-/i },
-  { id: "meta_ads", name: "Meta Ads (pixel)", kind: "script", pattern: /connect\.facebook\.net\/[^"']*fbevents\.js|fbq\(\s*['"]init/i },
-  { id: "tiktok_ads", name: "TikTok Ads (pixel)", kind: "script", pattern: /analytics\.tiktok\.com|ttq\.load\(/i },
-  { id: "pinterest", name: "Pinterest", kind: "script", pattern: /s\.pinimg\.com\/ct|pintrk\(/i },
-  { id: null, name: "Google Tag Manager", kind: "script", pattern: /googletagmanager\.com\/gtm\.js/i },
-  { id: null, name: "Lovable", kind: "script", pattern: /lovable\.app|gpteng\.co|lovable-tagger/i },
-  { id: null, name: "Microsoft Clarity", kind: "script", pattern: /clarity\.ms\/tag/i },
-  { id: "etsy", name: "Etsy", kind: "link", pattern: /etsy\.com\/(?:shop|[a-z]{2}\/shop)\//i },
-  { id: "ebay", name: "eBay", kind: "link", pattern: /ebay\.com\/(?:str|usr)\//i },
-  { id: "amazon", name: "Amazon", kind: "link", pattern: /amazon\.com\/(?:stores|shops)\//i },
-  { id: "tiktok", name: "TikTok", kind: "link", pattern: /tiktok\.com\/@[a-z0-9._]+/i },
-  { id: "tiktok_shop", name: "TikTok Shop", kind: "link", pattern: /shop\.tiktok\.com|tiktok\.com\/(?:view\/)?shop/i },
-  { id: "meta", name: "Instagram or Facebook", kind: "link", pattern: /instagram\.com\/[a-z0-9._]+|facebook\.com\/[a-z0-9.]+/i },
-  { id: "pinterest", name: "Pinterest", kind: "link", pattern: /pinterest\.com\/[a-z0-9_]+/i },
-  { id: "whatnot", name: "Whatnot", kind: "link", pattern: /whatnot\.com\/user\//i },
+  { id: "shopify", name: "Shopify", kind: "script", hosts: ["cdn.shopify.com", "myshopify.com"], markers: ["Shopify.theme"] },
+  { id: "wix", name: "Wix", kind: "script", hosts: ["static.wixstatic.com", "static.parastorage.com"] },
+  { id: "squarespace", name: "Squarespace Commerce", kind: "script", hosts: ["static1.squarespace.com", "assets.squarespace.com"] },
+  { id: "woocommerce", name: "WooCommerce", kind: "script", markers: ["wp-content/plugins/woocommerce", "woocommerce-cart", "woocommerce-page"] },
+  { id: "bigcommerce", name: "BigCommerce", kind: "script", hosts: ["bigcommerce.com"] },
+  { id: "adobe_commerce", name: "Adobe Commerce (Magento)", kind: "script", markers: ["Magento_Ui", "Magento_Theme", "mage/cookies"] },
+  { id: "punchmark", name: "Punchmark", kind: "script", hosts: ["punchmark.com", "punchmarkcdn.com"] },
+  { id: "stripe", name: "Stripe", kind: "script", hosts: ["js.stripe.com"] },
+  { id: "paypal", name: "PayPal", kind: "script", hosts: ["paypalobjects.com"], markers: ["paypal.com/sdk/js"] },
+  { id: "affirm", name: "Affirm", kind: "script", hosts: ["cdn1.affirm.com"] },
+  { id: "afterpay", name: "Afterpay", kind: "script", hosts: ["js.afterpay.com", "static.afterpay.com"], markers: ["afterpay-placement"] },
+  { id: "klarna", name: "Klarna", kind: "script", hosts: ["js.klarna.com", "klarnaservices.com"], markers: ["klarna-placement"] },
+  { id: "sezzle", name: "Sezzle", kind: "script", hosts: ["widget.sezzle.com"] },
+  { id: "klaviyo", name: "Klaviyo", kind: "script", hosts: ["static.klaviyo.com", "static-tracking.klaviyo.com"] },
+  { id: "attentive", name: "Attentive", kind: "script", hosts: ["cdn.attn.tv"] },
+  { id: "postscript", name: "Postscript", kind: "script", hosts: ["sdk.postscript.io"] },
+  { id: "mailchimp", name: "Mailchimp", kind: "script", hosts: ["chimpstatic.com", "list-manage.com"] },
+  { id: "hubspot", name: "HubSpot", kind: "script", hosts: ["js.hs-scripts.com", "js.hsforms.net", "js.hs-analytics.net"] },
+  { id: "yotpo", name: "Yotpo", kind: "script", hosts: ["staticw2.yotpo.com", "cdn-widgetsrepository.yotpo.com"] },
+  { id: "judgeme", name: "Judge.me", kind: "script", hosts: ["judge.me", "judgeme.imgix.net"] },
+  { id: "smile_io", name: "Smile.io", kind: "script", hosts: ["js.smile.io", "cdn.sweettooth.io"] },
+  { id: "trustpilot", name: "Trustpilot", kind: "script", hosts: ["widget.trustpilot.com"] },
+  { id: "birdeye", name: "Birdeye", kind: "script", hosts: ["birdeye.com"], paths: ["/embed"] },
+  { id: "podium", name: "Podium", kind: "script", hosts: ["connect.podium.com"] },
+  { id: "gorgias", name: "Gorgias", kind: "script", hosts: ["config.gorgias.chat"] },
+  { id: "zendesk", name: "Zendesk", kind: "script", hosts: ["static.zdassets.com"] },
+  { id: "extend", name: "Extend product protection", kind: "script", hosts: ["helloextend.com"] },
+  { id: "calendly", name: "Calendly", kind: "script", hosts: ["calendly.com"] },
+  { id: "acuity", name: "Acuity Scheduling", kind: "script", hosts: ["acuityscheduling.com"] },
+  { id: "google_analytics", name: "Google Analytics 4", kind: "script", hosts: ["googletagmanager.com"], paths: ["/gtag/js?id=G-"] },
+  { id: "google_ads", name: "Google Ads", kind: "script", hosts: ["googleadservices.com"], paths: [""], markers: ["'config', 'AW-", "\"config\", \"AW-", "'config','AW-"] },
+  { id: "meta_ads", name: "Meta Ads (pixel)", kind: "script", hosts: ["connect.facebook.net"], paths: ["/en_US/fbevents.js", "/signals/"], markers: ["fbq('init'", "fbq(\"init\""] },
+  { id: "tiktok_ads", name: "TikTok Ads (pixel)", kind: "script", hosts: ["analytics.tiktok.com"], markers: ["ttq.load("] },
+  { id: "pinterest", name: "Pinterest", kind: "script", hosts: ["s.pinimg.com"], paths: ["/ct/"], markers: ["pintrk("] },
+  { id: null, name: "Google Tag Manager", kind: "script", hosts: ["googletagmanager.com"], paths: ["/gtm.js"] },
+  { id: null, name: "Lovable", kind: "script", hosts: ["lovable.app", "gpteng.co"] },
+  { id: null, name: "Microsoft Clarity", kind: "script", hosts: ["clarity.ms"] },
+  { id: "etsy", name: "Etsy", kind: "link", hosts: ["etsy.com"], paths: ["/shop/"] },
+  { id: "ebay", name: "eBay", kind: "link", hosts: ["ebay.com"], paths: ["/str/", "/usr/"] },
+  { id: "amazon", name: "Amazon", kind: "link", hosts: ["amazon.com"], paths: ["/stores/", "/shops/"] },
+  { id: "tiktok_shop", name: "TikTok Shop", kind: "link", hosts: ["shop.tiktok.com"] },
+  { id: "tiktok", name: "TikTok", kind: "link", hosts: ["tiktok.com"], paths: ["/@"] },
+  { id: "meta", name: "Instagram or Facebook", kind: "link", hosts: ["instagram.com", "facebook.com"], paths: ["/"], notPaths: ["/tr", "/plugins/", "/sharer"] },
+  { id: "pinterest", name: "Pinterest", kind: "link", hosts: ["pinterest.com"], paths: ["/"] },
+  { id: "whatnot", name: "Whatnot", kind: "link", hosts: ["whatnot.com"], paths: ["/user/"] },
 ];
 
 export interface Detection {
   id: string | null;
   name: string;
   kind: "script" | "link";
-  /** The matched text, at most 80 characters, so a person can check it. */
+  /** The address or text that gave it away, at most 80 characters, so a person can check it. */
   evidence: string;
 }
 
+interface PageAddress {
+  host: string;
+  /** Path and query, as written. */
+  rest: string;
+}
+
+/** Every absolute or protocol-relative address on the page, split into host and the rest. Linear in the page's length. */
+export function pageAddresses(html: string): PageAddress[] {
+  const found: PageAddress[] = [];
+  let at = html.indexOf("//");
+  while (at >= 0) {
+    let end = at + 2;
+    while (end < html.length && !STOP.has(html[end]!)) end++;
+    const raw = html.slice(at + 2, end);
+    const slash = raw.search(/[/?#]/);
+    const host = (slash < 0 ? raw : raw.slice(0, slash)).toLowerCase().split(":")[0]!;
+    if (host.includes(".") && /^[a-z0-9.-]+$/.test(host)) found.push({ host, rest: slash < 0 ? "" : raw.slice(slash) });
+    at = html.indexOf("//", end > at + 2 ? end : at + 2);
+  }
+  return found;
+}
+
+const STOP = new Set([" ", "\t", "\n", "\r", '"', "'", "<", ">", "`", "\\", ")", "("]);
+
+const onHost = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
+
 /** What a storefront's HTML shows it runs or sells on. One detection per system, scripts before links. */
 export function detectStack(html: string, fingerprints: readonly StackFingerprint[] = STACK_FINGERPRINTS): Detection[] {
+  const addresses = pageAddresses(html);
   const found = new Map<string, Detection>();
   const ordered = [...fingerprints].sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "script" ? -1 : 1));
   for (const fp of ordered) {
     const key = fp.id ?? `unmapped:${fp.name}`;
     if (found.has(key)) continue;
-    const hit = fp.pattern.exec(html);
-    if (hit) found.set(key, { id: fp.id, name: fp.name, kind: fp.kind, evidence: hit[0].slice(0, 80) });
+    const address = fp.hosts
+      ? addresses.find((a) => fp.hosts!.some((h) => onHost(a.host, h)) && (!fp.paths || fp.paths.some((p) => a.rest.startsWith(p) && (p !== "/" || a.rest.length > 1))) && !fp.notPaths?.some((p) => a.rest.startsWith(p)))
+      : undefined;
+    const marker = address ? undefined : fp.markers?.find((m) => html.includes(m));
+    const evidence = address ? `${address.host}${address.rest}` : marker;
+    if (evidence !== undefined) found.set(key, { id: fp.id, name: fp.name, kind: fp.kind, evidence: evidence.slice(0, 80) });
   }
   return [...found.values()];
 }
@@ -623,7 +672,7 @@ export interface StackReportOptions {
   date: string;
 }
 
-const cell = (value: string) => value.replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
+const cell = (value: string) => value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\s+/g, " ").trim();
 
 /** The assessment as a Markdown report for the onboarding call and the client's instance repo. */
 export function renderStackReport(a: StackAssessment, o: StackReportOptions): string {

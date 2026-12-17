@@ -126,7 +126,7 @@ describe("reading a storefront", () => {
     const { stdout, stderr } = await run(process.execPath, ["--conditions=source", "--import", "tsx", "scripts/assess-cli.ts", "--file", list, "--url", `${base}/`, "--business", "Test Jewelers", "--out", out], { cwd: root });
     expect(stderr).toContain("wrote");
     expect(stdout).toContain("# Stack assessment: Test Jewelers");
-    expect(stdout).toContain("website (`cdn.shopify.com`)");
+    expect(stdout).toContain("website (`cdn.shopify.com/s/files/theme.js`)");
     expect(stdout).toContain("| Lovable | Not on the map |");
     expect(stdout).toMatch(/\| `CUSTOMER_REF_KEY` \| secret \| \S/);
     expect(readFileSync(join(out, "assessment.md"), "utf8")).toBe(stdout);

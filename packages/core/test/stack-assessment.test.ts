@@ -11,6 +11,7 @@ import {
   matchSystem,
   normalizeSystemName,
   organizationIdFor,
+  pageAddresses,
   readinessTier,
   renderStackReport,
   type IntegrationSpec,
@@ -112,9 +113,29 @@ describe("reading a storefront", () => {
   it("finds the tools it loads and the channels it links to, once each, with evidence", () => {
     const found = detectStack(page);
     expect(found.map((d) => d.id)).toEqual(["shopify", "klaviyo", "meta_ads", "tiktok_ads", null, "etsy", "meta"]);
-    expect(found.find((d) => d.id === "shopify")).toEqual({ id: "shopify", name: "Shopify", kind: "script", evidence: "cdn.shopify.com" });
+    expect(found.find((d) => d.id === "shopify")).toEqual({ id: "shopify", name: "Shopify", kind: "script", evidence: "cdn.shopify.com/s/files/1/theme.js" });
+    expect(found.find((d) => d.id === "meta_ads")!.evidence).toBe("fbq('init'");
     expect(found.find((d) => d.id === null)!.name).toBe("Google Tag Manager");
     for (const d of found) expect(d.evidence.length).toBeLessThanOrEqual(80);
+  });
+
+  it("compares hosts, so a name elsewhere in an address never counts", () => {
+    const spoofed = `<a href="https://evil.example/cdn.shopify.com/x">x</a><img src="//cdn.shopify.com.evil.example/a.js">
+      <a href="https://example.com/?next=https:static.klaviyo.com">k</a><img src="https://www.facebook.com/tr?id=1">`;
+    expect(detectStack(spoofed)).toEqual([]);
+    expect(detectStack('<script src="//static.klaviyo.com/onsite/js/klaviyo.js"></script>')[0]!.id).toBe("klaviyo");
+    expect(detectStack('<a href="https://www.instagram.com/">IG</a>')).toEqual([]);
+  });
+
+  it("splits every address on a page into host and the rest, in one pass", () => {
+    expect(pageAddresses('a href="https://Shop.Example.com:443/p?q=1#x" //cdn.x.io src=//nohost')).toEqual([
+      { host: "shop.example.com", rest: "/p?q=1#x" },
+      { host: "cdn.x.io", rest: "" },
+    ]);
+    const long = "//".repeat(50_000);
+    const started = Date.now();
+    expect(pageAddresses(long)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("finds nothing in a plain page", () => {
@@ -122,7 +143,10 @@ describe("reading a storefront", () => {
   });
 
   it("only fingerprints catalog systems or tools named as off the map", () => {
-    for (const fp of STACK_FINGERPRINTS) if (fp.id) expect(byId.has(fp.id), fp.id).toBe(true);
+    for (const fp of STACK_FINGERPRINTS) {
+      if (fp.id) expect(byId.has(fp.id), fp.id).toBe(true);
+      expect(fp.hosts?.length || fp.markers?.length, fp.name).toBeTruthy();
+    }
   });
 });
 
@@ -145,7 +169,7 @@ describe("assessing a stack", () => {
   it("merges a named system with the same one found on the website", () => {
     const a = assessStack({ systems: ["shopify"], detected: detectStack('<script src="https://cdn.shopify.com/x.js"></script>') });
     expect(a.systems).toHaveLength(1);
-    expect(a.systems[0]).toMatchObject({ id: "shopify", source: "named", evidence: "cdn.shopify.com" });
+    expect(a.systems[0]).toMatchObject({ id: "shopify", source: "named", evidence: "cdn.shopify.com/x.js" });
   });
 
   it("keeps off-the-map tools from the website, once", () => {
@@ -271,6 +295,7 @@ describe("the report", () => {
 
   it("escapes table cells and says where secrets go", () => {
     expect(report).toContain("Restricted \\| read-only key");
+    expect(renderStackReport(a, { business: "B", date: "2026-12-17", settings: new Map([["STRIPE_SECRET_KEY", { name: "STRIPE_SECRET_KEY", kind: "secret", description: "a\\|b" }]]) })).toContain("a\\\\\\|b");
     expect(report).toContain("Never into chat, email or a repo");
     expect(report).toMatch(/\| `SHOPIFY_SHOP_DOMAIN` \| \? \| See docs\/integrations\.md \|/);
   });
