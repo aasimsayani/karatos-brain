@@ -28,7 +28,7 @@ Each integration also needs its usual settings (see its doc); the route takes it
 | [Custom forms](integrations/custom_forms.md) | `/v1/webhooks/custom_forms` | `WEBHOOK_SIGNING_SECRET` for website forms; `TYPEFORM_WEBHOOK_SECRET` for Typeform | `X-KaratOS-Signature` and `X-KaratOS-Timestamp`, or `Typeform-Signature` | The website's own server, which signs each submission; each Typeform form's webhook |
 | [Docusign](integrations/docusign.md) | `/v1/webhooks/docusign` | `DOCUSIGN_CONNECT_HMAC_KEYS` | `X-Docusign-Signature-1` and on | Settings > Connect: the configuration's URL to Publish, JSON SIM, HMAC on |
 | [Klaviyo](integrations/klaviyo.md) | `/v1/webhooks/klaviyo` | `KLAVIYO_WEBHOOK_SECRET` | `Klaviyo-Signature`, `Klaviyo-Timestamp`, `Klaviyo-Webhook-Id` | The Webhooks API (Advanced KDP or a Klaviyo app only) |
-| [Meta (WhatsApp)](integrations/meta.md) | `/v1/webhooks/meta` | `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | `X-Hub-Signature-256` | The Meta app's webhook settings: callback URL and verify token, `messages` field |
+| [Meta (WhatsApp, Messenger, Instagram)](integrations/meta.md) | `/v1/webhooks/meta` | `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` | `X-Hub-Signature-256` | The Meta app's webhook settings: callback URL and verify token; WhatsApp's `messages` field, the Page's `messages` and `message_echoes`, Instagram's `messages` |
 | [Shopify](integrations/shopify.md) | `/v1/webhooks/shopify` | `SHOPIFY_WEBHOOK_SECRET` | `X-Shopify-Hmac-SHA256` | The app's webhook subscriptions (orders, refunds, products, customers) |
 | [Slack](integrations/slack.md) | `/v1/webhooks/slack` | `SLACK_SIGNING_SECRET` | `X-Slack-Signature`, `X-Slack-Request-Timestamp` | The app's Event Subscriptions Request URL; `message.channels` and `message.groups` |
 | [Square](integrations/square.md) | `/v1/webhooks/square` | `SQUARE_WEBHOOK_SIGNATURE_KEY`, and `PUBLIC_BASE_URL` or `SQUARE_WEBHOOK_URL` | `x-square-hmacsha256-signature`, over the notification URL and the body | The Developer Console: Webhooks > Subscriptions, Notification URL |
@@ -44,7 +44,7 @@ An unsigned request, such as a test ping without a signature header, is answered
 
 Only the connector's own code answers a vendor's handshake:
 
-- **Meta** checks the URL with a `GET` carrying `hub.mode=subscribe`, `hub.challenge` and `hub.verify_token`. The connector's `webhookChallenge` compares the token with `WHATSAPP_VERIFY_TOKEN` in constant time; a match is answered 200 with the challenge as plain text, anything else 403.
+- **Meta** (WhatsApp, Messenger and Instagram share the URL) checks it with a `GET` carrying `hub.mode=subscribe`, `hub.challenge` and `hub.verify_token`. The connector's `webhookChallenge` compares the token with `WHATSAPP_VERIFY_TOKEN` in constant time; a match is answered 200 with the challenge as plain text, anything else 403.
 - **Slack** sends a signed `url_verification` when the Request URL is saved. The signature is checked first, then `slackUrlVerification` gives the challenge, answered 200 as plain text.
 
 The ping handshakes (Dropbox, Microsoft Graph, monday.com, Mailchimp and Xero's intent-to-receive) are listed under [Pings](#pings). No other connector defines one, and `GET` on their paths is answered 405.

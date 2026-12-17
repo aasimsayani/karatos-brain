@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { whatsappMessageEvent, whatsappStatusEvent, type MetaEvent, type WhatsAppContext } from "./normalize.js";
+import type { MetaPlatform } from "./client.js";
+import { metaWebhookMessageEvent, whatsappMessageEvent, whatsappStatusEvent, type MetaEvent, type MetaRead, type MetaRefs, type WhatsAppContext } from "./normalize.js";
 
 /**
  * Meta webhooks. WhatsApp Business has no API that reads message history:
@@ -8,10 +9,14 @@ import { whatsappMessageEvent, whatsappStatusEvent, type MetaEvent, type WhatsAp
  * own phone number becomes the event a synced message would be, keyed the
  * same way, so a delivery Meta sends again is a duplicate.
  *
- * Messenger and Instagram webhooks are signed the same way, but the docs
- * this connector was built from don't describe their bodies, so a verified
- * one is a prompt to sync, not data: the next incremental pass reads the
- * conversation.
+ * Messenger (`object: "page"`) and Instagram (`object: "instagram"`)
+ * deliveries are signed the same way. Each `messaging` item that is a
+ * message for the store's own Page or Instagram account becomes the event
+ * the sync gives for that message, with the same key (see
+ * metaWebhookMessageEvent), so a message both delivered and read is stored
+ * once. Deliveries for a channel that is off, or for another Page or
+ * account, are left out; so are read receipts, reactions, postbacks,
+ * referrals and edits, which have no place in the sync's events.
  *
  * Every delivery is a POST signed in `X-Hub-Signature-256: sha256=<hex>`,
  * the HMAC-SHA256 of the raw body keyed with the app secret. Meta first
@@ -110,10 +115,55 @@ export function whatsappWebhookEvents(body: unknown, options: WhatsAppWebhookOpt
   }
   return raws.slice(0, META_WEBHOOK_MAX_UPDATES).flatMap(({ kind, raw }) => {
     const { event } = kind === "message" ? whatsappMessageEvent(raw, options) : whatsappStatusEvent(raw, options);
-    const at = stamped(event);
-    if (at !== null && (at < options.now - META_WEBHOOK_RETRY_WINDOW_MS || at > options.now + META_WEBHOOK_FUTURE_SKEW_MS)) return [];
-    return [event];
+    return inWindow(event, options.now) ? [event] : [];
   });
+}
+
+/** The `object` of a Messenger or Instagram delivery, by channel. */
+export const META_MESSAGING_OBJECTS: Readonly<Record<MetaPlatform, string>> = { messenger: "page", instagram: "instagram" };
+
+export interface MetaMessagingWebhookOptions {
+  /** The channels that are on (META_CHANNELS); deliveries for the others are left out. */
+  channels: readonly MetaPlatform[];
+  /** The store's side of each channel: the Page id, and the Instagram account id while Instagram is on. */
+  business: Readonly<Record<MetaPlatform, string>>;
+  refs: MetaRefs;
+  receivedAt: string;
+  /** Milliseconds since the epoch. */
+  now: number;
+}
+
+/** Whether an event is stamped inside Meta's retry window: older is a replay, further ahead than the skew is a clock that's off. */
+function inWindow(event: MetaEvent, now: number): boolean {
+  const at = stamped(event);
+  return at === null || (at >= now - META_WEBHOOK_RETRY_WINDOW_MS && at <= now + META_WEBHOOK_FUTURE_SKEW_MS);
+}
+
+/**
+ * The events in one verified Messenger or Instagram delivery: each message
+ * a customer sent the store's Page or Instagram account, each message the
+ * store sent (an echo), and each message a customer deleted. Entries for a
+ * channel that is off or another Page or account are left out, and so is
+ * anything stamped outside the retry window; a message for the store that
+ * doesn't read is dead-lettered.
+ */
+export function metaMessagingWebhookEvents(body: unknown, options: MetaMessagingWebhookOptions): MetaEvent[] {
+  if (!isObject(body) || !Array.isArray(body.entry)) return [];
+  const channel = options.channels.find((c) => META_MESSAGING_OBJECTS[c] === body.object);
+  if (channel === undefined) return [];
+  const businessId = options.business[channel];
+  const ctx = { channel, businessId, refs: options.refs, receivedAt: options.receivedAt };
+  const reads: MetaRead[] = [];
+  for (const entry of body.entry) {
+    // Only the store's own Page or account: entry.id names it.
+    if (!isObject(entry) || entry.id !== businessId || !Array.isArray(entry.messaging)) continue;
+    for (const item of entry.messaging) {
+      if (reads.length >= META_WEBHOOK_MAX_UPDATES) break;
+      const read = metaWebhookMessageEvent(item, ctx);
+      if (read) reads.push(read);
+    }
+  }
+  return reads.map((r) => r.event).filter((event) => inWindow(event, options.now));
 }
 
 /**

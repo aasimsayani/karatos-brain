@@ -17,11 +17,16 @@ import {
   hmacSha256,
   instagramCustomerId,
   instagramMessage,
+  instagramWebhookMessage,
+  messengerWebhookEcho,
+  messengerWebhookMessage,
   metaCustomerId,
   metaDocMock,
   metaGraphTime,
   metaMessage,
   metaReply,
+  metaWebhookDelivery,
+  metaWebhookTimestamp,
   tamper,
   testPipeline,
   whatsappCustomerNumber,
@@ -41,6 +46,7 @@ import {
   META_MESSAGE_FIELDS,
   META_MESSAGING_FIRST_LOOKBACK_MS,
   META_MESSAGING_GRAPH_URL,
+  META_MESSAGING_OBJECTS,
   META_MESSAGING_MAX_REQUESTS,
   META_MESSAGING_OVERLAP_MS,
   META_MESSAGING_PERMISSIONS,
@@ -50,6 +56,7 @@ import {
   META_MESSAGING_USER_AGENT,
   META_SIGNATURE_HEADER,
   META_WEBHOOK_FUTURE_SKEW_MS,
+  META_WEBHOOK_MEDIA,
   META_WEBHOOK_MAX_UPDATES,
   META_WEBHOOK_RETRY_WINDOW_MS,
   META_WRITES,
@@ -66,9 +73,12 @@ import {
   metaMessageEvent,
   metaMessageProblem,
   metaMessagingClient,
+  metaMessagingWebhookEvents,
   metaRefs,
   metaTime,
   metaWebhookChallenge,
+  metaWebhookMessageEvent,
+  metaWebhookTime,
   parseMetaChannels,
   parseMetaCursor,
   verifyMetaWebhook,
@@ -102,7 +112,7 @@ const at = (iso: string, hours: number) => new Date(Date.parse(iso) + hours * HO
 const hoursAgo = (n: number) => at(RECEIVED, -n).replace(/\.\d{3}Z$/, "+0000");
 
 const reset = () => {
-  for (const b of [metaMessage, metaReply, instagramMessage, whatsappMessage, whatsappStatus]) b.reset();
+  for (const b of [metaMessage, metaReply, instagramMessage, whatsappMessage, whatsappStatus, messengerWebhookMessage, messengerWebhookEcho, instagramWebhookMessage]) b.reset();
 };
 
 /** Two Messenger conversations (a question with its reply, and a question) and an Instagram one: four messages. */
@@ -325,7 +335,6 @@ describe("Meta message events", () => {
     channel,
     businessId: channel === "messenger" ? META_TEST_PAGE_ID : META_TEST_INSTAGRAM_ID,
     refs,
-    conversationRef: refs.node(channel, "conversation", "t_test1"),
     receivedAt: RECEIVED,
   });
   const message = (over: MetaMockRecord = {}) => {
@@ -368,6 +377,11 @@ describe("Meta message events", () => {
     const digest = (ref: string) => ref.split(":").at(-1);
     expect(new Set([node, refs.node("instagram", "message", "m_1"), refs.node("messenger", "conversation", "m_1")].map(digest)).size).toBe(3);
     expect(digest(refs.person("instagram", "7100000001"))).not.toBe(digest(refs.person("messenger", "7100000001")));
+    // A conversation is the store's with one customer, keyed by both sides and the channel.
+    const thread = refs.thread("messenger", META_TEST_PAGE_ID, "7100000001");
+    expect(thread).toMatch(/^meta:messenger:conversation:[0-9a-f]{32}$/);
+    expect(refs.thread("messenger", META_TEST_PAGE_ID, "7100000001")).toBe(thread);
+    expect(new Set([thread, refs.thread("instagram", META_TEST_PAGE_ID, "7100000001"), refs.thread("messenger", META_TEST_INSTAGRAM_ID, "7100000001"), refs.thread("messenger", META_TEST_PAGE_ID, "7100000002"), refs.node("messenger", "conversation", "7100000001"), metaRefs("d".repeat(40)).thread("messenger", META_TEST_PAGE_ID, "7100000001")].map(digest)).size).toBe(6);
     const person = refs.person("messenger", "7100000001");
     expect(person).toMatch(new RegExp(`^${META_CUSTOMER_PREFIX}[0-9a-f]{32}$`));
     expect(META_CUSTOMER_PREFIX).toBe("meta_customer:");
@@ -388,7 +402,7 @@ describe("Meta message events", () => {
       system: "Messenger",
       channel: "messenger",
       messageId,
-      conversationId: refs.node("messenger", "conversation", "t_test1"),
+      conversationId: refs.thread("messenger", META_TEST_PAGE_ID, metaCustomerId(1)),
       customerRefs: [refs.person("messenger", metaCustomerId(1))],
       storeAccountId: META_TEST_PAGE_ID,
       direction: "inbound",
@@ -413,7 +427,11 @@ describe("Meta message events", () => {
     const kept = refsOf(many);
     // Ten at most, the Page and anything that isn't an id left out, without repeats, sorted.
     expect(kept).toEqual([...new Set(["b2", "a1", "a1", ...Array.from({ length: 7 }, (_, i) => `c${i}`)].map((id) => refs.person("messenger", id)))].sort());
+    // The reply is in the same conversation as the customer's message: the Page's with that customer.
+    expect(read.event.payload.conversationId).toBe(metaMessageEvent(message(), ctx()).event.payload.conversationId);
+    expect(metaMessageEvent(reply({ to: many }), ctx()).event.payload.conversationId).toBe(refs.thread("messenger", META_TEST_PAGE_ID, "a1"));
     expect(problems(reply({ to: { data: [{ id: META_TEST_PAGE_ID }] } }))).toEqual(["outgoing message has no recipient that reads"]);
+    expect(metaMessageEvent(reply({ to: { data: [{ id: META_TEST_PAGE_ID }] } }), ctx()).event.payload).not.toHaveProperty("conversationId");
     expect(problems(reply({ to: undefined }))).toEqual(["outgoing message has no recipient that reads"]);
     expect(problems(reply({ to: { data: "x" } }))).toEqual(["outgoing message has no recipient that reads"]);
   });
@@ -665,6 +683,240 @@ describe("Meta webhooks", () => {
     });
   });
 
+  describe("Messenger and Instagram deliveries", () => {
+    const business = { messenger: META_TEST_PAGE_ID, instagram: META_TEST_INSTAGRAM_ID };
+    const options = { channels: [...META_MESSAGING_PLATFORMS], business, refs, receivedAt: RECEIVED, now: Date.parse(RECEIVED) };
+    const events = (body: unknown, over: Partial<typeof options> = {}) => metaMessagingWebhookEvents(body, { ...options, ...over });
+    const ctx = (channel: "messenger" | "instagram") => ({ channel, businessId: business[channel], refs, receivedAt: RECEIVED });
+    const one = (item: unknown, channel: "messenger" | "instagram" = "messenger") => metaWebhookMessageEvent(item, ctx(channel));
+    const item = (over: MetaMockRecord = {}, message: MetaMockRecord = {}) => {
+      reset();
+      const base = messengerWebhookMessage.one();
+      return { ...base, ...over, message: { ...(base.message as MetaMockRecord), ...message } };
+    };
+    const problemsOf = (raw: unknown) => {
+      const read = one(raw);
+      return read && !read.ok ? (read.event.payload.problems as string[]) : [];
+    };
+
+    it("reads the objects and fields the docs give", () => {
+      expect(META_MESSAGING_OBJECTS).toEqual({ messenger: "page", instagram: "instagram" });
+      expect([...META_WEBHOOK_MEDIA].sort()).toEqual(["audio", "file", "image", "video"]);
+      expect(metaWebhookTime(1458692752478)).toBe("2016-03-23T00:25:52.000Z");
+      expect(metaWebhookTime(1000)).toBe("1970-01-01T00:00:01.000Z");
+      expect(metaWebhookTime(999)).toBe("1970-01-01T00:00:00.000Z");
+      expect(metaWebhookTime(8_640_000_000_000_000)).toBe(new Date(8_640_000_000_000_000).toISOString());
+      for (const bad of [0, -1000, 1.5, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER + 2, "1458692752478", null, undefined]) expect(metaWebhookTime(bad), String(bad)).toBeUndefined();
+    });
+
+    it("makes each delivered message the same event, with the same key, the sync gives it", () => {
+      reset();
+      const pairs: [MetaMockRecord, MetaMockRecord, "messenger" | "instagram"][] = [
+        [metaMessage.one(), messengerWebhookMessage.one(), "messenger"],
+        [metaReply.one(), messengerWebhookEcho.one(), "messenger"],
+        [instagramMessage.one(), instagramWebhookMessage.one(), "instagram"],
+        [{ ...instagramMessage.one(), from: { id: META_TEST_INSTAGRAM_ID }, to: { data: [{ id: instagramCustomerId(2) }] } }, { ...instagramWebhookMessage.one(), sender: { id: META_TEST_INSTAGRAM_ID }, recipient: { id: instagramCustomerId(2) }, message: { mid: "aWdfdGVzdF000002", text: "Do you have this in rose gold? Test Customer 2", is_echo: true } }, "instagram"],
+      ];
+      for (const [synced, delivered, channel] of pairs) {
+        const fromSync = metaMessageEvent(synced, ctx(channel)).event;
+        const fromWebhook = one(delivered, channel)!.event;
+        expect(fromWebhook, channel).toEqual(fromSync);
+        expect(fromWebhook.occurredAt).toMatch(/:00\.000Z$/);
+      }
+      const [inbound, echo] = [one(pairs[0]![1])!.event, one(pairs[1]![1])!.event];
+      expect(inbound.payload).toMatchObject({ direction: "inbound", status: "received", storeAccountId: META_TEST_PAGE_ID, customerRefs: [refs.person("messenger", metaCustomerId(1))] });
+      // An echo is the store's own message: outbound, to the recipient, in the same conversation.
+      expect(echo.payload).toMatchObject({ direction: "outbound", status: "sent", customerRefs: [refs.person("messenger", metaCustomerId(1))], conversationId: inbound.payload.conversationId });
+      expect(one(pairs[3]![1], "instagram")!.event.payload).toMatchObject({ direction: "outbound", customerRefs: [refs.person("instagram", instagramCustomerId(2))] });
+      const all = pairs.map(([, d, c]) => one(d, c)!.event);
+      assertSynthetic(pairs.map(([, d]) => d));
+      expect(JSON.stringify(all)).not.toMatch(/ring ready|rose gold|Test Customer|m_test|m_reply|aWdfdGVzdF|71000|65000|1000000009/);
+    });
+
+    it("counts only the attachments the sync counts, and marks unsupported messages", () => {
+      const media = [{ type: "image", payload: { url: "https://cdn.example.test/1.jpg" } }, { type: "video", payload: { url: "https://cdn.example.test/2.mp4" } }, { type: "audio", payload: {} }, { type: "file", payload: {} }];
+      const other = [{ type: "sticker", payload: { sticker_id: 369239263 } }, { type: "image", payload: { url: "https://cdn.example.test/3.png", sticker_id: 369239263 } }, { type: "share", payload: {} }, { type: "story_mention", payload: {} }, { type: "ig_reel", payload: {} }, { type: "reel", payload: {} }, { type: "fallback", payload: {} }, { type: "template", payload: {} }, { type: "ephemeral" }, { type: 5 }, "image", null];
+      const read = one(item({}, { attachments: [...media, ...other] }))!;
+      expect(read.event.payload.attachmentCount).toBe(4);
+      expect(read.event.idempotencyKey).toBe(metaMessageEvent({ ...metaMessage.one(), id: "m_test000001", created_time: metaGraphTime(1), attachments: { data: [{}, {}, {}, {}] } }, ctx("messenger")).event.idempotencyKey);
+      expect(one(item({}, { attachments: "x" }))!.event.payload.attachmentCount).toBe(0);
+      expect(one(item({}, { text: undefined }))!.event.payload.textLength).toBe(0);
+      expect(one(item({}, { is_unsupported: true }))!.event.payload.unsupported).toBe(true);
+      expect(one(item({}, { is_unsupported: "true" }))!.event.payload.unsupported).toBe(false);
+      expect(JSON.stringify(read.event)).not.toMatch(/cdn\.example|369239263/);
+    });
+
+    it("leaves out items that aren't messages, and echoes the store sent itself", () => {
+      reset();
+      const base = messengerWebhookMessage.one();
+      const { message: _message, ...noMessage } = base;
+      for (const skipped of [
+        null,
+        "x",
+        noMessage,
+        { ...noMessage, read: { watermark: 1458668856253 } },
+        { ...noMessage, reaction: { mid: "m_test000001", action: "react", reaction: "love" } },
+        { ...noMessage, postback: { title: "Get Started", payload: "start" } },
+        { ...noMessage, message_edit: { mid: "m_test000001", text: "edited", num_edit: 1 } },
+        { ...noMessage, delivery: { mids: ["m_reply000001"], watermark: 1458668856253 } },
+        // The store's own account writing to itself.
+        { ...base, sender: { id: META_TEST_PAGE_ID }, recipient: { id: META_TEST_PAGE_ID }, message: { is_echo: true, mid: "m_self1", text: "note" } },
+        // An echo of a deleted message.
+        { ...base, sender: { id: META_TEST_PAGE_ID }, recipient: { id: metaCustomerId(1) }, message: { is_echo: true, is_deleted: true, mid: "m_reply000001" } },
+      ]) {
+        expect(one(skipped), JSON.stringify(skipped)?.slice(0, 80)).toBeNull();
+      }
+    });
+
+    it("marks a customer's deleted message, keyed on the same message", () => {
+      const read = one(item({}, { is_deleted: true, text: undefined }))!;
+      expect(read.ok).toBe(true);
+      const messageId = refs.node("messenger", "message", "m_test000001");
+      expect(read.event.payload).toEqual({
+        system: "Messenger",
+        channel: "messenger",
+        messageId,
+        conversationId: refs.thread("messenger", META_TEST_PAGE_ID, metaCustomerId(1)),
+        customerRefs: [refs.person("messenger", metaCustomerId(1))],
+        storeAccountId: META_TEST_PAGE_ID,
+        direction: "inbound",
+        status: "deleted",
+        deleted: true,
+        deletedAt: "2026-01-01T00:01:00.000Z",
+      });
+      expect(read.event.occurredAt).toBe("2026-01-01T00:01:00.000Z");
+      expect(read.event.idempotencyKey).toMatch(new RegExp(`^${messageId}:[0-9a-f]{12}$`));
+      expect(read.event.idempotencyKey).not.toBe(one(item())!.event.idempotencyKey);
+      const dead = one({ sender: {}, recipient: { id: META_TEST_PAGE_ID }, timestamp: "x", message: { is_deleted: true, mid: "_bad" } })!;
+      expect(dead.ok).toBe(false);
+      expect(dead.event.payload.problems).toEqual(["message has no id that reads", "message has no time that reads", "message has no sender that reads"]);
+      expect(one(item({ recipient: { id: "1000000002" } }, { is_deleted: true }))!.event.payload.problems).toEqual(["message was not sent to the store's account"]);
+      expect(one(item({ sender: { id: "x y" } }, { is_deleted: true }))!.event.payload.problems).toEqual(["message has no sender that reads"]);
+      expect(one(item({}, { is_deleted: "true" }))!.event.payload).toMatchObject({ status: "received" });
+    });
+
+    it("dead-letters a message for the store that doesn't read, or whose sides don't match the store's account", () => {
+      expect(problemsOf(item())).toEqual([]);
+      expect(problemsOf({ ...item(), message: "x" })).toEqual(["message has no id that reads", "message is not an object"]);
+      expect(problemsOf(item({ timestamp: "1458692752478" }))).toEqual(["message has no time that reads"]);
+      expect(problemsOf(item({}, { mid: 7 }))).toEqual(["message has no id that reads"]);
+      expect(problemsOf(item({ sender: { id: "x y" } }))).toEqual(["message has no sender that reads"]);
+      expect(problemsOf(item({ recipient: { id: "1000000002" } }))).toEqual(["message was not sent to the store's account"]);
+      expect(problemsOf(item({ recipient: undefined }))).toEqual(["message was not sent to the store's account"]);
+      expect(problemsOf(item({ sender: { id: META_TEST_PAGE_ID } }))).toEqual(["outgoing message has no recipient that reads", "message from the store's account is not marked as an echo"]);
+      expect(problemsOf(item({ sender: { id: META_TEST_PAGE_ID }, recipient: { id: metaCustomerId(1) } }))).toEqual(["message was not sent to the store's account", "message from the store's account is not marked as an echo"]);
+      expect(problemsOf(item({ sender: { id: metaCustomerId(2) }, recipient: { id: metaCustomerId(1) } }, { is_echo: true }))).toEqual(["echo was not sent by the store's account"]);
+      // Only is_echo: true marks an echo.
+      for (const flag of ["true", 1]) {
+        expect(problemsOf(item({ sender: { id: META_TEST_PAGE_ID }, recipient: { id: metaCustomerId(1) } }, { is_echo: flag }))).toEqual(["message was not sent to the store's account", "message from the store's account is not marked as an echo"]);
+      }
+      const dead = one(item({ recipient: { id: "1000000002" } }))!.event;
+      expect(dead).toMatchObject({ occurredAt: undefined, idempotencyKey: expect.stringMatching(/^meta:messenger:unreadable_message:[0-9a-f]{12}$/) });
+      expect(JSON.stringify(dead)).not.toMatch(/ring ready|71000/);
+    });
+
+    it("takes each message for the store's Page or account, only while its channel is on", () => {
+      reset();
+      const page = metaWebhookDelivery("page", [messengerWebhookMessage.one(), messengerWebhookEcho.one()]);
+      const instagram = metaWebhookDelivery("instagram", [instagramWebhookMessage.one()]);
+      expect(events(page).map((e) => [e.payload.channel, e.payload.direction])).toEqual([["messenger", "inbound"], ["messenger", "outbound"]]);
+      expect(events(instagram).map((e) => [e.payload.channel, e.payload.direction])).toEqual([["instagram", "inbound"]]);
+      expect(events(page, { channels: ["instagram"] })).toEqual([]);
+      expect(events(instagram, { channels: ["messenger"] })).toEqual([]);
+      expect(events(page, { channels: ["messenger"] })).toHaveLength(2);
+      expect(events(instagram, { channels: ["instagram"] })).toHaveLength(1);
+      // Another Page or Instagram account, or the other channel's id, gives nothing.
+      reset();
+      for (const body of [
+        metaWebhookDelivery("page", [messengerWebhookMessage.one()], "1000000002"),
+        metaWebhookDelivery("page", [messengerWebhookMessage.one()], META_TEST_INSTAGRAM_ID),
+        metaWebhookDelivery("instagram", [instagramWebhookMessage.one()], "1780000002"),
+        metaWebhookDelivery("instagram", [instagramWebhookMessage.one()], META_TEST_PAGE_ID),
+        metaWebhookDelivery("page", [messengerWebhookMessage.one()], Number(META_TEST_PAGE_ID) as unknown as string),
+        { ...page, object: "user" },
+        { ...page, object: "whatsapp_business_account" },
+        { ...page, entry: {} },
+        { object: "page", entry: [null, { id: META_TEST_PAGE_ID }, { id: META_TEST_PAGE_ID, messaging: "x" }, { id: META_TEST_PAGE_ID, standby: [messengerWebhookMessage.one()] }] },
+        null,
+        [],
+      ]) {
+        expect(events(body), JSON.stringify(body)?.slice(0, 80)).toEqual([]);
+      }
+      // A delivery may hold several entries; only the store's are read.
+      reset();
+      const mixed = { object: "page", entry: [...(metaWebhookDelivery("page", [messengerWebhookMessage.one()], "1000000002").entry as unknown[]), ...(metaWebhookDelivery("page", [messengerWebhookMessage.one()]).entry as unknown[])] };
+      expect(events(mixed)).toHaveLength(1);
+    });
+
+    it("takes at most 1000 items, and leaves out ones stamped outside Meta's retry window", () => {
+      reset();
+      const now = Date.parse(RECEIVED);
+      const many = metaWebhookDelivery("page", messengerWebhookMessage.many(META_WEBHOOK_MAX_UPDATES + 1));
+      expect(events(many)).toHaveLength(META_WEBHOOK_MAX_UPDATES);
+      const split = { object: "page", entry: [metaWebhookDelivery("page", messengerWebhookMessage.many(600)).entry, metaWebhookDelivery("page", messengerWebhookMessage.many(600)).entry].flat() };
+      expect(events(split)).toHaveLength(META_WEBHOOK_MAX_UPDATES);
+      const stamped = (ms: number) => events(metaWebhookDelivery("page", [item({ timestamp: ms })])).length;
+      expect(stamped(now - META_WEBHOOK_RETRY_WINDOW_MS)).toBe(1);
+      expect(stamped(now - META_WEBHOOK_RETRY_WINDOW_MS - 1000)).toBe(0);
+      expect(stamped(now + META_WEBHOOK_FUTURE_SKEW_MS + 999)).toBe(1);
+      expect(stamped(now + META_WEBHOOK_FUTURE_SKEW_MS + 1000)).toBe(0);
+      // One that doesn't read has no time, so it is dead-lettered whatever it says.
+      expect(events(metaWebhookDelivery("page", [item({ timestamp: -1 })]))).toMatchObject([{ occurredAt: undefined }]);
+    });
+
+    it("stores a message once whether the webhook or the sync sees it first, and a delivery sent again is a duplicate", async () => {
+      const data = account();
+      const deliveries = () => {
+        reset();
+        return [
+          metaWebhookDelivery("page", [messengerWebhookMessage.one(), messengerWebhookEcho.one({ timestamp: metaWebhookTimestamp(2, 627) }), messengerWebhookMessage.one({ timestamp: metaWebhookTimestamp(5, 1) })]),
+          metaWebhookDelivery("instagram", [instagramWebhookMessage.one({ timestamp: metaWebhookTimestamp(3, 999) })]),
+        ];
+      };
+      // Webhook first, then the sync: every message the sync reads is already stored.
+      {
+        const { memory, pipeline } = testPipeline([], SCHEMAS);
+        const c = connector(metaDocMock(data));
+        let taken = 0;
+        for (const body of deliveries()) {
+          for (const event of c.handleWebhook(JSON.parse(JSON.stringify(body)))) {
+            await pipeline.ingest({ ...event, organizationId: TEST_ORG, source: c.source });
+            taken++;
+          }
+        }
+        expect(taken).toBe(4);
+        // Sent again: the connector remembers them, and another instance's pipeline would see duplicates.
+        for (const body of deliveries()) expect(c.handleWebhook(body)).toEqual([]);
+        const fresh = connector(metaDocMock(data));
+        for (const body of deliveries()) for (const event of fresh.handleWebhook(body)) expect((await pipeline.ingest({ ...event, organizationId: TEST_ORG, source: c.source })).duplicate).toBe(true);
+        const report = await runSync({ connector: connector(metaDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+        expect(report).toMatchObject({ ingested: 0, duplicates: 4, deadLettered: 0 });
+        expect(memory.events).toHaveLength(4);
+      }
+      // The sync first, then the webhook: the deliveries are duplicates.
+      {
+        const { memory, pipeline } = testPipeline([], SCHEMAS);
+        const report = await runSync({ connector: connector(metaDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+        expect(report.ingested).toBe(4);
+        const c = connector(metaDocMock(data));
+        for (const body of deliveries()) for (const event of c.handleWebhook(body)) expect((await pipeline.ingest({ ...event, organizationId: TEST_ORG, source: c.source })).duplicate).toBe(true);
+        expect(memory.events).toHaveLength(4);
+      }
+    });
+
+    it("leaves out a channel that's off through the connector, and needs no Instagram account then", () => {
+      reset();
+      const page = metaWebhookDelivery("page", [messengerWebhookMessage.one()]);
+      const instagram = metaWebhookDelivery("instagram", [instagramWebhookMessage.one()]);
+      const messengerOnly = connector(metaDocMock(account()), { channels: ["messenger"], instagramAccountId: "" });
+      expect(messengerOnly.handleWebhook(instagram)).toEqual([]);
+      expect(messengerOnly.handleWebhook(page)).toHaveLength(1);
+      const instagramOnly = connector(metaDocMock(account()), { channels: ["instagram"] });
+      expect(instagramOnly.handleWebhook(page)).toEqual([]);
+      expect(instagramOnly.handleWebhook(instagram)).toHaveLength(1);
+    });
+  });
+
   it("verifies, answers and takes deliveries through the connector, deduplicating replays", async () => {
     reset();
     const c = connector(metaDocMock(account()), { now: () => new Date("2026-01-01T01:00:00Z") });
@@ -677,8 +929,9 @@ describe("Meta webhooks", () => {
     expect(first).toHaveLength(2);
     expect(first.every((e) => e.receivedAt === "2026-01-01T01:00:00.000Z")).toBe(true);
     expect(c.handleWebhook(JSON.parse(raw))).toEqual([]);
-    // Messenger and Instagram deliveries are prompts to sync, not data.
-    expect(c.handleWebhook({ object: "page", entry: [{ id: META_TEST_PAGE_ID, messaging: [{ message: { text: "hi" } }] }] })).toEqual([]);
+    // A Messenger item for the Page that doesn't read is dead-lettered; one for another Page is left out.
+    expect(c.handleWebhook({ object: "page", entry: [{ id: META_TEST_PAGE_ID, messaging: [{ message: { text: "hi" } }] }] })).toMatchObject([{ occurredAt: undefined }]);
+    expect(c.handleWebhook({ object: "page", entry: [{ id: "1000000002", messaging: [{ message: { text: "hi" } }] }] })).toEqual([]);
     // The same delivery to another instance's number gives nothing.
     expect(connector(metaDocMock(account()), { whatsappPhoneNumberId: "1060000002", now: () => new Date("2026-01-01T01:00:00Z") }).handleWebhook(JSON.parse(raw))).toEqual([]);
     const { memory, pipeline } = testPipeline([], SCHEMAS);

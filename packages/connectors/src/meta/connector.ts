@@ -13,7 +13,7 @@ import {
   type MetaPlatform,
 } from "./client.js";
 import { metaConversationProblem, metaMessageEvent, metaMessageProblem, metaRefs, metaTime, type MetaEvent } from "./normalize.js";
-import { MetaWebhookDeduper, metaWebhookChallenge, verifyMetaWebhook, whatsappWebhookEvents, type MetaChallengeQuery, type MetaSignatureCheck } from "./webhooks.js";
+import { MetaWebhookDeduper, metaMessagingWebhookEvents, metaWebhookChallenge, verifyMetaWebhook, whatsappWebhookEvents, type MetaChallengeQuery, type MetaSignatureCheck } from "./webhooks.js";
 
 /**
  * Instagram DMs, Facebook Messenger and WhatsApp Business: every message a
@@ -45,7 +45,11 @@ import { MetaWebhookDeduper, metaWebhookChallenge, verifyMetaWebhook, whatsappWe
  * and the next sync of the same kind goes on from it.
  *
  * WhatsApp has no history to read: it arrives only by signed webhook (see
- * webhooks.ts), through handleWebhook.
+ * webhooks.ts), through handleWebhook. Messenger and Instagram messages
+ * also arrive by signed webhook once the store subscribes the app to the
+ * Page's messaging fields; each is the event and key the sync gives the
+ * same message, so the sync fills in whatever a webhook missed and a
+ * message seen both ways is stored once.
  */
 
 /** Declared so they can be gated and audited; none runs while writes are off, and the client has no way to send them. */
@@ -115,7 +119,7 @@ export interface MetaOptions extends Partial<Pick<MetaMessagingClientOptions, "f
 
 /** The Meta connector, with what its webhook route needs. */
 export interface MetaConnector extends Connector {
-  /** One verified WhatsApp delivery's events, less any already taken. Check the signature with verifyWebhook first. */
+  /** One verified delivery's events (WhatsApp, Messenger or Instagram), less any already taken. Check the signature with verifyWebhook first. */
   handleWebhook(body: unknown): MetaEvent[];
   /** Checks X-Hub-Signature-256 against the raw body. */
   verifyWebhook(rawBody: string | Buffer, header: string | undefined | null): MetaSignatureCheck;
@@ -194,8 +198,7 @@ export function metaConnector(options: MetaOptions): MetaConnector {
   /** The events for one conversation's readable messages in the window, and the requests they took. */
   async function conversationEvents(channel: MetaPlatform, conversationId: string, since: number, receivedAt: string): Promise<{ events: MetaEvent[]; requests: number }> {
     const listed = await client.conversationMessages(conversationId);
-    const conversationRef = refs.node(channel, "conversation", conversationId);
-    const ctx = { channel, businessId: business[channel], refs, conversationRef, receivedAt };
+    const ctx = { channel, businessId: business[channel], refs, receivedAt };
     const events: MetaEvent[] = [];
     const readable: { id: string; at: number }[] = [];
     for (const entry of listed) {
@@ -299,7 +302,12 @@ export function metaConnector(options: MetaOptions): MetaConnector {
     source: "meta",
     historicalImport,
     incrementalSync,
-    handleWebhook: (body) => deduper.fresh(whatsappWebhookEvents(body, { phoneNumberId: whatsappPhoneNumberId, refs, receivedAt: now().toISOString(), now: now().getTime() })),
+    handleWebhook: (body) => {
+      const t = now();
+      const common = { refs, receivedAt: t.toISOString(), now: t.getTime() };
+      const isWhatsApp = typeof body === "object" && body !== null && (body as { object?: unknown }).object === "whatsapp_business_account";
+      return deduper.fresh(isWhatsApp ? whatsappWebhookEvents(body, { ...common, phoneNumberId: whatsappPhoneNumberId }) : metaMessagingWebhookEvents(body, { ...common, channels, business }));
+    },
     verifyWebhook: (rawBody, header) => verifyMetaWebhook(appSecret, rawBody, header),
     webhookChallenge: (query) => metaWebhookChallenge(verifyToken, query),
     writes: META_WRITES,
