@@ -279,7 +279,7 @@ describe("POST /v1/slack/events", () => {
     await s.deliver("ops", { ...s.mention("ops"), type: "message", subtype: "message_changed" });
     await s.deliver("ops", { ...s.mention("ops"), type: "message", subtype: "channel_join", ts: "1765811000.000200" });
     await s.deliver("ops", s.mention("ops"), { team_id: "T0OTHER1" });
-    await s.deliver("ops", { ...s.mention("ops"), type: "message", text: "<@U0KARATOS1> only karatos" });
+    await s.deliver("ops", { ...s.mention("ops"), type: "message", text: "<@U0SOMEONE1> only a person" });
     await s.deliver("ops", s.mention("ops"), { type: "app_rate_limited" });
     await s.deliver("ops", s.mention("ops"), { event_id: "not-an-id" });
     expect(s.store.tasks.size).toBe(0);
@@ -294,9 +294,32 @@ describe("POST /v1/slack/events", () => {
     await s.deliver("ops", { ...both, type: "app_mention" });
     const tasks = [...s.store.tasks.values()];
     expect(tasks.map((t) => [t.agent, t.eventType, t.channel, t.threadTs, t.isFounderApproval])).toEqual([
+      // Ops is woken from KaratOS's delivery already; its own app_mention for the same message adds nothing.
+      ["ops", "message", "G0PRIVATE1", "1765811999.000001", false],
       ["karatos", "message", "G0PRIVATE1", "1765811999.000001", false],
-      ["ops", "app_mention", "G0PRIVATE1", "1765811999.000001", false],
     ]);
+  });
+
+  it("queues a mention of another agent from any app's delivery, so an agent whose own app sends nothing still hears it", async () => {
+    const s = await start();
+    const ops = by("ops").botUserId!;
+    const msg = { type: "message", user: FOUNDER, text: `<@${ops}> can you take this?`, ts: "1765813000.000100", channel: "C0OPS0001", channel_type: "channel" };
+    // Only KaratOS's app delivers: the message doesn't mention KaratOS, but it does mention ops.
+    expect((await s.deliver("karatos", msg)).status).toBe(200);
+    const tasks = [...s.store.tasks.values()];
+    expect(tasks.map((t) => [t.agent, t.eventType, t.messageTs, t.author, t.isFounderApproval])).toEqual([["ops", "message", "1765813000.000100", FOUNDER, true]]);
+    expect(s.store.audit.filter((e) => e.action === "queued").map((e) => [e.agent, e.reason])).toEqual([["ops", "relayed,founder"]]);
+    // Ops's own app delivering the same mention later adds nothing, and nor does Slack retrying KaratOS's delivery.
+    await s.deliver("ops", { ...msg, type: "app_mention" });
+    expect(s.store.tasks.size).toBe(1);
+  });
+
+  it("never relays what a bot wrote, so a relay can't start a loop", async () => {
+    const s = await start();
+    const ops = by("ops").botUserId!;
+    await s.deliver("karatos", { type: "message", user: "U0SOMEBOT1", bot_id: "B0BOT", text: `<@${ops}> loop?`, ts: "1765813001.000100", channel: "C0OPS0001" });
+    await s.deliver("karatos", { type: "message", user: "U0KARATOS1", text: `<@${ops}> loop?`, ts: "1765813002.000100", channel: "C0OPS0001" });
+    expect(s.store.tasks.size).toBe(0);
   });
 
   it("marks a task as a founder's approval only when a founder wrote it", async () => {
