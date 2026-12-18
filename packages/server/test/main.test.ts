@@ -196,6 +196,11 @@ describe("main: the running instance", () => {
     const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.stage ? `${s.setting}:${s.stage}` : s.setting, s.current]));
     expect(current).toMatchObject({ AWAITING_REPLY_HOURS: 3, "BENCH_STAGE_LIMIT_DAYS:casting": 1, "BENCH_STAGE_LIMIT_DAYS:design": 7, BENCH_METAL_LOSS_PERCENT: 5 });
     expect((await fetch(`http://127.0.0.1:${port}/v1/thresholds/suggestions`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
+    // Sales pace reads the store's calendar; with no sale synced it says so, and it is the instance key's alone.
+    const pace = (await (await fetch(`http://127.0.0.1:${port}/v1/sales/pace`, { headers: instance })).json()) as { pace: { status: string; timeZone: string; settings: { alertShare: number } } };
+    // SALES_PACE_ALERT_PERCENT=40 is set by a block below while the file is collected.
+    expect(pace.pace).toMatchObject({ status: "no_data", timeZone: "America/Phoenix", settings: { alertShare: 0.4 } });
+    expect((await fetch(`http://127.0.0.1:${port}/v1/sales/pace`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
   });
 });
 
@@ -203,7 +208,7 @@ describe("main: the running instance", () => {
 // its own: these settings are set while the file is collected, before that test starts the instance, and this test runs
 // after it, on the port and key it set.
 describe("main: the retail rules' day limits", () => {
-  Object.assign(process.env, { INVENTORY_AGED_DAYS: "90", REPAIR_PICKUP_REMINDER_DAYS: "5", REPAIR_UNCLAIMED_DAYS: "60", CUSTOM_ORDER_STALLED_DAYS: "7" });
+  Object.assign(process.env, { INVENTORY_AGED_DAYS: "90", REPAIR_PICKUP_REMINDER_DAYS: "5", REPAIR_UNCLAIMED_DAYS: "60", CUSTOM_ORDER_STALLED_DAYS: "7", SALES_PACE_ALERT_PERCENT: "40" });
 
   it("runs the repairs rule with them, and threshold suggestions report them", async () => {
     await import("../src/main.js");
@@ -280,6 +285,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       BENCH_METAL_LOSS_PERCENT: tuned(5, 3),
       BENCH_LABOR_RATE: { ...tuned(45, 45), jewelers: 0 },
       BENCH_DAILY_HOURS: { ...tuned(6, 6), jewelers: 0 },
+      SALES_PACE_ALERT_PERCENT: tuned(40, 50),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),
@@ -303,7 +309,7 @@ describe("main: clienteling, buying and finance day limits", () => {
     const suggestions = await fetch(`${base}/v1/thresholds/suggestions?days=30`, { headers: instance });
     const { thresholds } = (await suggestions.json()) as { thresholds: { suggestions: { setting: string; current: number }[] } };
     const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.setting, s.current]));
-    expect(current).toMatchObject({ VIP_LAPSED_DAYS: 200, INVOICE_OVERDUE_DAYS: 45, CASH_DEPOSIT_LAG_DAYS: 5 });
+    expect(current).toMatchObject({ VIP_LAPSED_DAYS: 200, INVOICE_OVERDUE_DAYS: 45, CASH_DEPOSIT_LAG_DAYS: 5, SALES_PACE_ALERT_PERCENT: 40 });
   });
 });
 

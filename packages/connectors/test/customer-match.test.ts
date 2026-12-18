@@ -223,7 +223,7 @@ describe("connectors that now carry customer references", () => {
     const client: ShopifyClient = {
       query: async <T,>(query: string, variables: Record<string, unknown>) => {
         asked.push({ query, since: String(variables.query) });
-        const stream = query.includes("customers(") ? "customers" : query.includes("orders(") ? "orders" : "products";
+        const stream = query.includes("customers(") ? "customers" : query.includes("abandonedCheckouts(") ? "checkouts" : query.includes("orders(") ? "orders" : "products";
         const nodes = stream === "customers" ? [{ ...shopifyCustomer({ email: "ana@example.test" }) }] : [];
         return { [stream]: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } as T;
       },

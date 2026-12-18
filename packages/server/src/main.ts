@@ -9,7 +9,7 @@ import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
-import { instanceBenchSettings, instanceLimits, instanceSlackAgents, instanceRuntimeAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
+import { instanceBenchSettings, instanceLimits, instancePaceSettings, instanceSlackAgents, instanceRuntimeAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
 import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
@@ -75,6 +75,8 @@ const pipeline = createInstancePipeline({
   // What the store did with earlier recommendations shapes the next run: dismissed subjects wait out this cooldown.
   feedbackCooldownDays: config.FEEDBACK_COOLDOWN_DAYS,
   modelReasoner: claude.reasoner,
+  // Online sales well below a normal day by this time raise a finding and a signal, once a day. See docs/sales-pace.md.
+  salesPace: { timeZone: config.STORE_TIME_ZONE, settings: instancePaceSettings(config) },
 });
 
 // Scheduled reasoning keeps findings fresh on its own: after each sync round that brings new events, before the
@@ -235,7 +237,8 @@ const server = createServer(
     // Support access: diagnostic routes only, never business data. See docs/security.md.
     ...(config.SUPPORT_API_KEY ? { supportApiKey: config.SUPPORT_API_KEY } : {}),
     integrations: integrationStatuses(process.env),
-    brief: { timeZone: config.STORE_TIME_ZONE, sync: briefSync },
+    // GET /v1/brief, /v1/ask and /v1/sales/pace read days on the store's calendar; pace uses the instance's settings.
+    brief: { timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config) },
     // POST /v1/verify: the source systems' own totals beside what has synced, read-only. See docs/verify-sync.md.
     verify: createVerifier({ memory, organizationId: config.ORGANIZATION_ID, connectors, skipped, runs: verifyRuns }),
     // POST /v1/reason runs in line with scheduled runs, never beside one, and is recorded like them.
@@ -286,7 +289,7 @@ const server = createServer(
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
-    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config) },
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT },
     // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has. Instance key only.
     readiness: {
       setup: readinessSetup(existsSync(manifestPath) ? parseManifest(JSON.parse(readFileSync(manifestPath, "utf8"))) : null, process.env, config.ENABLED_INTEGRATIONS, webhookRouteStatus(webhooks)),
@@ -344,7 +347,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config) }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

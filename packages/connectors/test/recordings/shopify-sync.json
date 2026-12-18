@@ -431,5 +431,109 @@
         }
       }
     }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://example-store.myshopify.com/admin/api/2026-07/graphql.json"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "checkouts": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": [
+              {
+                "id": "gid://shopify/AbandonedCheckout/9001",
+                "name": "#9001",
+                "createdAt": "2026-01-05T18:00:00Z",
+                "updatedAt": "2026-01-05T18:20:00Z",
+                "completedAt": null,
+                "totalPriceSet": {
+                  "shopMoney": {
+                    "amount": "820.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "customer": {
+                  "id": "gid://shopify/Customer/7001"
+                },
+                "lineItems": {
+                  "pageInfo": {
+                    "hasNextPage": false
+                  },
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/AbandonedCheckoutLineItem/91",
+                      "sku": "SKU-TEST-0001",
+                      "quantity": 1,
+                      "variant": {
+                        "id": "gid://shopify/ProductVariant/501"
+                      },
+                      "originalUnitPriceSet": {
+                        "shopMoney": {
+                          "amount": "820.00",
+                          "currencyCode": "USD"
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "gid://shopify/AbandonedCheckout/9002",
+                "name": "#9002",
+                "createdAt": "2026-01-06T09:00:00Z",
+                "updatedAt": "2026-01-07T10:00:00Z",
+                "completedAt": "2026-01-07T10:00:00Z",
+                "totalPriceSet": {
+                  "shopMoney": {
+                    "amount": "150.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "customer": null,
+                "lineItems": {
+                  "pageInfo": {
+                    "hasNextPage": false
+                  },
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/AbandonedCheckoutLineItem/92",
+                      "sku": null,
+                      "quantity": 1,
+                      "variant": {
+                        "id": "gid://shopify/ProductVariant/502"
+                      },
+                      "originalUnitPriceSet": {
+                        "shopMoney": {
+                          "amount": "150.00",
+                          "currencyCode": "USD"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "extensions": {
+          "cost": {
+            "requestedQueryCost": 312,
+            "actualQueryCost": 40,
+            "throttleStatus": {
+              "maximumAvailable": 2000,
+              "currentlyAvailable": 1960,
+              "restoreRate": 100
+            }
+          }
+        }
+      }
+    }
   }
 ]

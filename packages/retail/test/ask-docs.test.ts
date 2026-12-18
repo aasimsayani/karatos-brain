@@ -52,7 +52,7 @@ describe("asking how to do or find something", () => {
     expect(route("How much did we make yesterday?")).toMatchObject({ intent: "sales" });
     expect(route("Which payouts are late?")).toEqual({ kind: "intent", intent: "payouts" });
     expect(route("Is everything syncing? how do I fix it")).toEqual({ kind: "intent", intent: "sync_health" });
-    expect(route("how are sales")).toMatchObject({ intent: "sales" });
+    expect(route("how are sales")).toMatchObject({ intent: "pace" });
     expect(route("somewhere is a payout")).toEqual({ kind: "intent", intent: "payouts" });
     expect(route("how do I see sales on 13/11")).toMatchObject({ kind: "unclear_period" });
     expect(isHowTo(normalizeQuestion("however do itemized"))).toBe(false);

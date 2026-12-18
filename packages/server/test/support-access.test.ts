@@ -413,6 +413,7 @@ describe("GET /v1/support/status", () => {
         BENCH_METAL_LOSS_PERCENT: { value: 3, default: 3, isDefault: true },
         BENCH_LABOR_RATE: { value: 50, default: 45, isDefault: false, jewelers: 1 },
         BENCH_DAILY_HOURS: { value: 6, default: 6, isDefault: true, jewelers: 0 },
+        SALES_PACE_ALERT_PERCENT: { value: 50, default: 50, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

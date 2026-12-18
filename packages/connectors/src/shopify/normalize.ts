@@ -83,6 +83,21 @@ export interface ShopifyCustomer {
   defaultPhoneNumber?: { phoneNumber: string | null } | null;
 }
 
+/** An abandoned checkout, as read: never its recovery URL, email, phone or addresses. */
+export interface ShopifyCheckout {
+  id: string;
+  name: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  totalPriceSet: Money;
+  customer: { id: string } | null;
+  lineItems: {
+    nodes: { id: string; sku: string | null; quantity: number; variant: { id: string } | null; originalUnitPriceSet: Money }[];
+    pageInfo?: { hasNextPage: boolean };
+  };
+}
+
 /** The raw event the pipeline receives; organizationId and source are added by runSync. */
 export interface ShopifyEvent {
   id: string;
@@ -247,6 +262,28 @@ export function customerEvents(customer: ShopifyCustomer, receivedAt: string, cu
       name: customer.displayName?.trim() || `Shopify customer ${id}`,
       marketingConsent: customer.emailMarketingConsent?.marketingState === "SUBSCRIBED",
       ...(contactRefs ? { contactRefs } : {}),
+    }),
+  ];
+}
+
+/**
+ * An abandoned checkout's latest state as `checkout.abandoned`, keyed by checkout and `updatedAt`: one completed
+ * later is stored again with its `completedAt`, so it is no longer counted as left. No department claims the type;
+ * sales pace and dashboards read it.
+ */
+export function checkoutEvents(checkout: ShopifyCheckout, receivedAt: string): ShopifyEvent[] {
+  const id = legacyId(checkout.id ?? "");
+  const lines = (checkout.lineItems?.nodes ?? []).filter((l) => l.quantity > 0);
+  return [
+    event(`checkout:${id}:${checkout.updatedAt}`, "checkout.abandoned", checkout.updatedAt, receivedAt, {
+      checkoutId: `shopify:checkout:${id}`,
+      createdAt: checkout.createdAt,
+      completedAt: checkout.completedAt ?? null,
+      currency: checkout.totalPriceSet?.shopMoney?.currencyCode ?? null,
+      totalCents: toCents(checkout.totalPriceSet?.shopMoney?.amount),
+      ...(checkout.customer ? { customerId: customerRef(checkout.customer.id) } : {}),
+      lines: lines.map((l) => ({ sku: lineSku(l), quantity: l.quantity, unitPriceCents: toCents(l.originalUnitPriceSet?.shopMoney?.amount) })),
+      linesComplete: !checkout.lineItems?.pageInfo?.hasNextPage,
     }),
   ];
 }

@@ -51,6 +51,13 @@ function refunded(e: StoredEvent): number | null {
 
 const one = (base: Part, amount: number, dims: Part["dims"] = {}): Part[] => [{ ...base, dims: { ...base.dims, ...dims }, amount }];
 
+/** An abandoned checkout at its latest state: counted while left unpaid, nothing once it was completed. */
+function abandoned(e: StoredEvent, base: Part, pick: (cents: number) => number): Part[] | null {
+  const cents = nonNegInt(e.payload.totalCents);
+  if (!str(e.payload.checkoutId) || cents === undefined) return null;
+  return str(e.payload.completedAt) ? [] : one(base, pick(cents));
+}
+
 const READERS: Readonly<Record<string, Reader>> = {
   gross_sales: saleReader((c) => ({ amount: c, count: 0 })),
   sales_count: saleReader(() => ({ amount: 1, count: 0 })),
@@ -75,6 +82,8 @@ const READERS: Readonly<Record<string, Reader>> = {
     const c = refunded(e);
     return c === null ? null : one(base, -c, { channel: "returns" });
   },
+  abandoned_checkouts: (e, base) => abandoned(e, base, () => 1),
+  abandoned_checkout_value: (e, base) => abandoned(e, base, (cents) => cents),
   units_received: (e, base) => {
     const q = nonNegInt(e.payload.quantity);
     return q === undefined ? null : one(base, q, { sku: str(e.payload.sku) ?? "unknown", category: str(e.payload.category) ?? "unknown" });
@@ -128,6 +137,8 @@ const READERS: Readonly<Record<string, Reader>> = {
 const LATEST_BY: Readonly<Record<string, (e: StoredEvent) => string | undefined>> = {
   payouts: (e) => str(e.payload.payoutId),
   payout_count: (e) => str(e.payload.payoutId),
+  abandoned_checkouts: (e) => str(e.payload.checkoutId),
+  abandoned_checkout_value: (e) => str(e.payload.checkoutId),
 };
 
 const OPEN_REPAIR = new Set(["received", "at_bench", "sent_out"]);

@@ -16,9 +16,11 @@ import {
 } from "@karatos/connector-testkit";
 import {
   SHOPIFY_DEFAULT_API_VERSION,
+  SHOPIFY_QUERIES,
   SHOPIFY_WRITES,
   ShopifyApiError,
   ShopifyConfigError,
+  checkoutEvents,
   customerEvents,
   legacyId,
   orderEvents,
@@ -32,6 +34,7 @@ import {
   toCents,
   updatedSince,
   verifyShopifyWebhook,
+  type ShopifyCheckout,
   type ShopifyConnectorOptions,
   type ShopifyCursor,
   type ShopifyOrder,
@@ -64,6 +67,7 @@ const PAGES: Record<string, Recording> = {
   "Orders:eyJsYXN0X2lkIjoxMDAyfQ": recordings[1]!,
   "Products:": recordings[2]!,
   "Customers:": recordings[3]!,
+  "Checkouts:": recordings[4]!,
 };
 function graphqlReplay(): typeof globalThis.fetch {
   return async (_input, init) => {
@@ -192,10 +196,10 @@ describe("Shopify connector against recorded responses", () => {
   });
 
   it("survives every runSync scenario: full import, replay, resume and retry", async () => {
-    const result = await checkConnectorSync({ makeConnector: () => connector(graphqlReplay()), expected: { ingested: 11, deadLettered: 1 } });
-    expect(result.full.batches).toBe(4);
-    expect(result.replay.duplicates).toBe(11);
-    expect(JSON.parse(result.full.cursor!)).toMatchObject({ stream: "done", latest: { orders: "2026-01-03T16:03:00Z", products: "2026-01-04T12:00:00Z", customers: "2026-01-04T13:05:00Z" } });
+    const result = await checkConnectorSync({ makeConnector: () => connector(graphqlReplay()), expected: { ingested: 13, deadLettered: 1 } });
+    expect(result.full.batches).toBe(5);
+    expect(result.replay.duplicates).toBe(13);
+    expect(JSON.parse(result.full.cursor!)).toMatchObject({ stream: "done", latest: { orders: "2026-01-03T16:03:00Z", products: "2026-01-04T12:00:00Z", customers: "2026-01-04T13:05:00Z", checkouts: "2026-01-07T10:00:00Z" } });
   });
 
   it("pages each stream oldest-updated first from five years back, with the token in a header only", async () => {
@@ -208,6 +212,7 @@ describe("Shopify connector against recorded responses", () => {
       ["Orders", "eyJsYXN0X2lkIjoxMDAyfQ", "updated_at:>='2021-01-10T00:00:00.000Z'"],
       ["Products", null, "updated_at:>='2021-01-10T00:00:00.000Z'"],
       ["Customers", null, "updated_at:>='2021-01-10T00:00:00.000Z'"],
+      ["Checkouts", null, "updated_at:>='2021-01-10T00:00:00.000Z'"],
     ]);
     expect(fetch.sent[0]!.headers.get("x-shopify-access-token")).toBe(TOKEN);
     expect(fetch.replay.calls[0]!.url).toBe(`https://${SHOP}/admin/api/${SHOPIFY_DEFAULT_API_VERSION}/graphql.json`);
@@ -220,7 +225,50 @@ describe("Shopify connector against recorded responses", () => {
     const pipeline = new BrainPipeline({ memory, ...combineDepartments(RETAIL_DEPARTMENTS), documentation: { current: () => ({ documentIds: [], stale: false }) } });
     const report = await runSync({ connector: connector(replayFetch(recordings)), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
     // Only the order with no updatedAt is dead-lettered; every department-owned payload validates.
+    expect(report).toMatchObject({ ingested: 13, deadLettered: 1 });
+  });
+
+  it("reads abandoned checkouts without their recovery link or contact details, and records a completed one again", async () => {
+    const node = (recordings[4]!.response.body as { data: { checkouts: { nodes: ShopifyCheckout[] } } }).data.checkouts.nodes;
+    const [left] = checkoutEvents(node[0]!, RECEIVED);
+    expect(left).toMatchObject({ type: "checkout.abandoned", occurredAt: "2026-01-05T18:20:00Z", idempotencyKey: "shopify:checkout:9001:2026-01-05T18:20:00Z" });
+    expect(left!.payload).toEqual({
+      checkoutId: "shopify:checkout:9001",
+      createdAt: "2026-01-05T18:00:00Z",
+      completedAt: null,
+      currency: "USD",
+      totalCents: 82000,
+      customerId: "shopify:customer:7001",
+      lines: [{ sku: "SKU-TEST-0001", quantity: 1, unitPriceCents: 82000 }],
+      linesComplete: true,
+    });
+    const [done] = checkoutEvents(node[1]!, RECEIVED);
+    expect(done!.payload).toMatchObject({ completedAt: "2026-01-07T10:00:00Z", lines: [{ sku: "shopify-variant-502", quantity: 1, unitPriceCents: 15000 }] });
+    expect(done!.payload).not.toHaveProperty("customerId");
+    expect(SHOPIFY_QUERIES.checkouts.query).not.toMatch(/abandonedCheckoutUrl|email|phone|Address/i);
+    const partial = checkoutEvents({ ...node[0]!, lineItems: { nodes: [...node[0]!.lineItems.nodes, { ...node[0]!.lineItems.nodes[0]!, quantity: 0 }], pageInfo: { hasNextPage: true } } }, RECEIVED);
+    expect(partial[0]!.payload).toMatchObject({ linesComplete: false, lines: [{ sku: "SKU-TEST-0001" }] });
+  });
+
+  it("skips abandoned checkouts when Shopify denies them, and still syncs the rest", async () => {
+    const denied: typeof globalThis.fetch = async (input, init) => {
+      const { query } = JSON.parse(String(init?.body)) as { query: string };
+      if (query.startsWith("query Checkouts")) return Response.json({ errors: [{ message: "Access denied for abandonedCheckouts field.", extensions: { code: "ACCESS_DENIED" } }] });
+      return graphqlReplay()(input, init);
+    };
+    const { memory, pipeline } = testPipeline();
+    const report = await runSync({ connector: connector(denied), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
     expect(report).toMatchObject({ ingested: 11, deadLettered: 1 });
+    expect(JSON.parse((await memory.getCheckpoint(TEST_ORG, "shopify", "historical"))!)).toMatchObject({ stream: "done" });
+    // Any other error on checkouts, or a denial elsewhere, still stops the sync.
+    const broken: typeof globalThis.fetch = async (input, init) => {
+      const { query } = JSON.parse(String(init?.body)) as { query: string };
+      if (query.startsWith("query Checkouts")) return Response.json({ errors: [{ message: "Internal error", extensions: { code: "INTERNAL_SERVER_ERROR" } }] });
+      return graphqlReplay()(input, init);
+    };
+    await expect(collect(connector(broken).historicalImport({ organizationId: TEST_ORG, cursor: null }))).rejects.toThrow("Internal error");
+    const deniedOrders: typeof globalThis.fetch = async () => Response.json({ errors: [{ message: "Access denied", extensions: { code: "ACCESS_DENIED" } }] });
+    await expect(collect(connector(deniedOrders).historicalImport({ organizationId: TEST_ORG, cursor: null }))).rejects.toThrow("Access denied");
   });
 
   it("leaves a finished import finished", async () => {
@@ -239,12 +287,14 @@ describe("Shopify connector against recorded responses", () => {
     };
     const fetch = recordingFetch();
     const batches = await collect(connector(fetch).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(done) }));
-    expect(batches).toHaveLength(4);
+    expect(batches).toHaveLength(5);
+    // A checkpoint written before checkouts were read looks back the incremental window for them.
     expect(fetch.sent.map((s) => s.variables.query)).toEqual([
       updatedSince("2026-01-03T16:03:00Z"),
       updatedSince("2026-01-03T16:03:00Z"),
       updatedSince("2026-01-01T00:00:00Z"),
       updatedSince("2026-01-01T00:00:00Z"),
+      updatedSince("2026-01-08T00:00:00.000Z"),
     ]);
 
     const first = recordingFetch();
@@ -377,9 +427,9 @@ describe("Shopify client", () => {
       }) as typeof globalThis.fetch;
       const result = await checkConnectorSync({
         makeConnector: () => shopifyConnector({ shopDomain: SHOP, clientId: ID, clientSecret: SECRET, fetch, now: NOW, sleep: async () => {} }),
-        expected: { ingested: 11, deadLettered: 1 },
+        expected: { ingested: 13, deadLettered: 1 },
       });
-      expect(result.full.batches).toBe(4);
+      expect(result.full.batches).toBe(5);
       // Every page carried a granted token, and each connector reused its token instead of asking per page.
       expect(tokens.every((t) => /^granted-\d+$/.test(t ?? ""))).toBe(true);
       const grants = shopify.calls.filter((c) => c.url.endsWith("/admin/oauth/access_token")).length;
@@ -426,7 +476,7 @@ describe("Shopify client", () => {
     const failing: Recording = { request: recordings[0]!.request, response: { status: 503, body: "" } };
     const { memory, pipeline } = testPipeline();
     const report = await runSync({ connector: connector(replayFetch([failing, ...recordings])), mode: "historical", pipeline, memory, organizationId: TEST_ORG, sleep: async () => {} });
-    expect(report.ingested).toBe(11);
+    expect(report.ingested).toBe(13);
   });
 });
 

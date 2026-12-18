@@ -33,6 +33,7 @@ import {
   MEMO_WARNING_DAYS,
   MISSED_CALL_DAYS,
   OCCASION_LEAD_DAYS,
+  PACE_ALERT_SHARE,
   parseClosedDates,
   parseStoreHours,
   REORDER_SALES_DAYS,
@@ -42,6 +43,7 @@ import {
   STRUCTURING_REVIEW_DAYS,
   VIP_LAPSED_DAYS,
   WARRANTY_REVIEW_DAYS,
+  type PaceSettings,
   type RetailDayLimits,
   type StoreHours,
 } from "@karatos/retail";
@@ -245,6 +247,8 @@ export const InstanceConfigSchema = z
   WARRANTY_REVIEW_DAYS: z.coerce.number().int().min(7).max(365).default(WARRANTY_REVIEW_DAYS),
   /** Days of recent sales inventory's reorder rule counts. */
   REORDER_SALES_DAYS: z.coerce.number().int().min(14).max(365).default(REORDER_SALES_DAYS),
+  /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
+  SALES_PACE_ALERT_PERCENT: z.coerce.number().int().min(10).max(90).default(PACE_ALERT_SHARE * 100),
   /**
    * Whole days a bench job can sit in a stage before it is raised as stuck: one number for every stage,
    * stages of their own ("casting=5, setting=3"), or both. See docs/departments/bench.md.
@@ -482,7 +486,7 @@ export function instanceRetailLimits(config: Pick<InstanceConfig, RetailLimitSet
 }
 
 /** The rule settings a store can tune, as GET /v1/support/status lists them. */
-export type TunableSetting = "AWAITING_REPLY_HOURS" | "BENCH_STAGE_LIMIT_DAYS" | "BENCH_METAL_LOSS_PERCENT" | "BENCH_LABOR_RATE" | "BENCH_DAILY_HOURS" | RetailLimitSetting;
+export type TunableSetting = "AWAITING_REPLY_HOURS" | "BENCH_STAGE_LIMIT_DAYS" | "BENCH_METAL_LOSS_PERCENT" | "BENCH_LABOR_RATE" | "BENCH_DAILY_HOURS" | "SALES_PACE_ALERT_PERCENT" | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
 function jewelerLimit(figures: JewelerFigures, fallback: number, scale: number): SupportLimit {
@@ -512,8 +516,14 @@ export function instanceLimits(
     BENCH_METAL_LOSS_PERCENT: plain(config.BENCH_METAL_LOSS_PERCENT, loss),
     BENCH_LABOR_RATE: jewelerLimit(config.BENCH_LABOR_RATE, PRODUCTION_LABOR_RATE_CENTS, 100),
     BENCH_DAILY_HOURS: jewelerLimit(config.BENCH_DAILY_HOURS, PRODUCTION_DAILY_HOURS, 1),
+    SALES_PACE_ALERT_PERCENT: plain(config.SALES_PACE_ALERT_PERCENT, PACE_ALERT_SHARE * 100),
     ...retail,
   };
+}
+
+/** Sales pace's settings: SALES_PACE_ALERT_PERCENT, with the slow-stock and lapsed-customer days the rules already use. */
+export function instancePaceSettings(config: Pick<InstanceConfig, "SALES_PACE_ALERT_PERCENT" | "INVENTORY_AGED_DAYS" | "VIP_LAPSED_DAYS">): Partial<PaceSettings> {
+  return { alertShare: config.SALES_PACE_ALERT_PERCENT / 100, agedDays: config.INVENTORY_AGED_DAYS, vipLapsedDays: config.VIP_LAPSED_DAYS };
 }
 
 /** Production planning's settings from BENCH_LABOR_RATE and BENCH_DAILY_HOURS. */

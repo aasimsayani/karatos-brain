@@ -30,6 +30,7 @@ export * from "./views.js";
 export * from "./view-eval.js";
 export * from "./view-parse.js";
 export * from "./view-compose.js";
+export * from "./sales-pace.js";
 export {
   DEFAULT_PAYOUT_SCHEDULE_DAYS,
   money,

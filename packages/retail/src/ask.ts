@@ -1,5 +1,6 @@
 import type { DocSearchHit, Feedback, FileSearchHit, Recommendation, StoredEvent } from "@karatos/core";
 import { dollars } from "./department.js";
+import { PACE_SALE_TYPES, paceAnswer, type SalesPaceReport } from "./sales-pace.js";
 import {
   addDays,
   BRIEF_OPEN_LOOKBACK_DAYS,
@@ -40,7 +41,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "sales" | "payouts" | "stock" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "sales" | "pace" | "payouts" | "stock" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -57,6 +58,7 @@ export const ASK_FINDINGS_SHOWN = 10;
 /** What the instance can answer, with a question that asks it. Listed when a question isn't understood. */
 export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answers: string }[] = [
   { intent: "sales", example: "What sold this week?", answers: "sales, refunds and net for a period, by channel and by system" },
+  { intent: "pace", example: "How are online sales today?", answers: "today and this week against a normal day and week, abandoned checkouts, unpaid orders, best sellers and pieces whose sales dropped" },
   { intent: "payouts", example: "Which payouts are late?", answers: "payouts that are late, short, missing, failed or still pending" },
   { intent: "stock", example: "What's low on stock?", answers: "items to reorder and items whose stock counts disagree between systems" },
   { intent: "awaiting_reply", example: "Who is waiting on a reply?", answers: "customers who wrote or called and haven't heard back" },
@@ -73,6 +75,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
  */
 export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   sales: BRIEF_SALE_TYPES,
+  pace: PACE_SALE_TYPES,
   payouts: ["payout.updated", "balance.transaction_recorded", "payment.charge_updated", "payment.refund_updated"],
   stock: ["inventory.counted", "inventory.received", "inventory.adjusted", "product.updated"],
   awaiting_reply: ["communication.message_logged", "communication.call_logged"],
@@ -147,6 +150,10 @@ const INTENT_WORDS: readonly [AskIntent, RegExp][] = [
     /\b(repl(y|ies|ied)|respon(d|se|ses|ded)|unanswered|call(ed)? ?back|text(ed)? back|get back to|got back to|missed calls?|heard back)\b|\bwaiting (on|for) (a |an |our |my )?(answer|reply|response|call)/,
   ],
   ["stock", /\b(stock|stocks|inventory|on hand|reorder|re-order|restock|running (low|out)|sold out|out of)\b/],
+  [
+    "pace",
+    /\b(pace|pacing|on track|abandon(ed|s)?|checkouts?|carts?|recover(able|ed)?|best ?sellers?|movers?|lapsed)\b|\bhow (are|is|were|was) (our |my |the )?(online |web |website )?(sales|orders)\b|\bhow is (online|web|website|the website|the site) doing\b/,
+  ],
   ["open_recommendations", /\b(recommendations?|recs|to-?dos?|tasks?|findings?|action items?|open items?|needs? (my |our )?attention|should (i|we) do|waiting on (me|us))\b/],
   ["sales", /\b(sold|sell|sells|selling|sales?|revenue|takings|gross|net|refunds?|refunded|returns?|returned|orders?|made|make|earn(ed|ings)?|turnover|bring in|brought in)\b/],
 ];
@@ -342,6 +349,8 @@ export interface AskData {
   docs?: { passages: readonly DocSearchHit[] };
   /** For files: the business files file search found, closest first. Absent when the instance has no file search. */
   files?: { hits: readonly FileSearchHit[] };
+  /** For pace: the sales pace report for the day asked about. */
+  pace?: SalesPaceReport;
 }
 
 /** One number in an answer, with the events and systems it was counted from. */
@@ -381,6 +390,8 @@ export interface AskAnswer {
   passages?: DocSearchHit[];
   /** For files: the files the answer lists, each with its system, link, folder and modified time. */
   files?: FileSearchHit[];
+  /** For pace: the whole report the answer is drawn from. */
+  pace?: SalesPaceReport;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   notes: string[];
@@ -415,6 +426,27 @@ function unsupported(question: string, data: AskData): AskAnswer {
     canAnswer: ASK_QUESTIONS,
     text: ["I can't answer that yet. I can answer questions like these, about any period for sales (today, yesterday, this week, last week, the last 7 days, this month, last month, or dates such as 2026-11-01 to 2026-11-15):", ...list].join("\n"),
   };
+}
+
+// Pace ----------------------------------------------------------------------
+
+/**
+ * The day a pace question is about: the one day it names, or today. A longer period is answered for today, with a
+ * note, since pace compares one day and its week.
+ */
+export function paceDayOf(period: AskPeriod | undefined, today: string): string {
+  return period && period.days === 1 && period.fromDay <= today ? period.fromDay : today;
+}
+
+function answerPace(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "pace", "answered"), ...(period ? { period } : {}) };
+  const report = data.pace;
+  if (!report || report.status === "no_data") {
+    return { ...answer, status: "no_data", text: "Nothing has synced for that yet: no sales have come into this instance, so there is no pace to give. Connect an online store or point of sale to see it here." };
+  }
+  const { text, facts } = paceAnswer(report);
+  const notes = period && period.days > 1 ? [`Pace covers one day and its week, so this is ${report.date}; ask "what sold ${period.label}" for the whole period.`] : [];
+  return { ...answer, pace: report, facts, notes, text: [text, ...notes].join("\n") };
 }
 
 // Sales ---------------------------------------------------------------------
@@ -673,6 +705,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
   }
   const { intent, period } = route;
   if (intent === "sales") return answerSales(question, period!, data);
+  if (intent === "pace") return answerPace(question, data, period);
   if (intent === "sync_health") return answerSync(question, data, period);
   if (intent === "docs") return answerDocs(question, data);
   if (intent === "files") return answerFiles(question, data);

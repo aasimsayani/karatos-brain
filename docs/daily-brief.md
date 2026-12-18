@@ -1,10 +1,11 @@
 # The daily brief
 
-Each morning an instance builds a short summary of the store's previous day from the data it has synced. The brief covers three things:
+Each morning an instance builds a short summary of the store's previous day from the data it has synced. The brief covers four things:
 
 1. **Yesterday's sales.** It gives the number of sales, gross, refunds and net, by channel and by system, next to the same weekday a week earlier.
-2. **Anything unusual.** These are open findings of the payout, stock-count, waiting-customer and return-rate rules, plus any connector that failed, went stale, hasn't run or isn't syncing.
-3. **Recommendations waiting on you.** These are the other open recommendations, with the highest dollar impact first.
+2. **Sales pace.** How the day's online and other sales compared with a normal day of that weekday, with abandoned checkouts and unpaid orders worth a follow-up (see [sales pace](sales-pace.md)).
+3. **Anything unusual.** These are open findings of the payout, stock-count, waiting-customer and return-rate rules, plus any connector that failed, went stale, hasn't run or isn't syncing.
+4. **Recommendations waiting on you.** These are the other open recommendations, with the highest dollar impact first.
 
 The brief only reports what was synced. It never estimates a missing figure. When the instance has no data, the brief says so in words and shows no zeros.
 
@@ -14,7 +15,7 @@ The brief only reports what was synced. It never estimates a missing figure. Whe
 | --- | --- | --- |
 | Sales | `sale.completed` events (each one's `totalCents` and `channel`) and `sale.returned` events (the sum of each line's `refundCents`), dated by when they happened (`occurredAt`) | Every figure carries the ids of the events it was counted from and the systems (event sources) that sent them. Sales and refunds are cited separately |
 | Same day last week | The same events, for the store day 7 days earlier | The same citations |
-| Unusual | Open recommendations from `finance.payout-match`, `inventory.stock-agreement`, `clienteling.awaiting-reply` and `sales.high-return-rate`, plus the sync runner's last result for each connector | Each finding carries its recommendation id, the rule that raised it, and the event and signal ids in its provenance. Each sync problem names its system and, for a failure, the scrubbed error |
+| Unusual | Open recommendations from `finance.payout-match`, `inventory.stock-agreement`, `clienteling.awaiting-reply`, `sales.high-return-rate` and `sales.online-pace`, plus the sync runner's last result for each connector | Each finding carries its recommendation id, the rule that raised it, and the event and signal ids in its provenance. Each sync problem names its system and, for a failure, the scrubbed error |
 | Waiting on you | Every other recommendation raised in the 14 days before the morning after the day that nobody has accepted, rejected or overridden | The recommendation id and its provenance |
 
 Connector events don't carry a channel on returns, so in the channel breakdown refunds are listed under `returns`. The system breakdown shows which system each refund came from.
@@ -55,6 +56,7 @@ The response is `{ "brief": { ... } }`. The brief has these fields:
 - `sales`. Either `{ status: "no_data", note }`, or `{ status: "ok" | "partial", day, lastWeek, change, lastSaleBefore?, notes }`. Each day has `from` and `to` (the UTC instants it covers), `totals`, `byChannel`, `bySystem`, `uncounted` and `truncated`. Each figure set has `sales`, `grossCents`, `refunds`, `refundCents` and `netCents`, with `saleEvents` and `refundEvents` as `{ eventIds, systems }`.
 - `unusual` and `waiting`. Each is a list of `{ recommendationId, rule?, summary, confidence, impact?, createdAt, eventIds, signalIds, degraded }`, highest impact first. The order is by `impact.cents`, then confidence, then newest. `waiting` lists at most 10, and `moreWaiting` counts the rest.
 - `sync`. Either `{ known: false, note }`, or `{ known: true, checkedAt, problems, healthy, reasoning? }`. Each problem is `{ system, problem: "failed" | "stale" | "not_run" | "not_syncing", detail, at? }`. `reasoning` says when reasoning last refreshed the findings: `{ status, detail, refreshedAt }`, where `status` is `fresh`, `stale` (more than 24 hours ago), `failed` (the last run failed), `not_run` (none on record) or `off` (`REASON_SCHEDULE=off`). Scheduled runs and `POST /v1/reason` calls both count, and after a restart the last run in the database does (see [scheduled reasoning](deployment/instances.md#scheduled-reasoning)). The plain text ends with its `detail`, such as "Findings were last refreshed at 2026-11-19T11:58:02.000Z."
+- `pace`, when the day has sales and a sales history: `{ summary, report }`, where `report` is the [sales pace](sales-pace.md#reading-it) report for that day, worked out as of the end of it. A day with no sales synced leaves it out.
 - `text`. The same brief as plain text. Each figure is followed by its citation in brackets, with the first three event ids and a count of the rest; the JSON always has every id.
 
 To ask for these figures for another period, or for one part of the brief, in plain words, see [asking the instance](ask.md).

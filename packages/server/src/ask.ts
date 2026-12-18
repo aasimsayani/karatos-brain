@@ -8,12 +8,15 @@ import {
   fileSearchText,
   BRIEF_OPEN_LOOKBACK_DAYS,
   BRIEF_SALE_TYPES,
+  localDay,
   openFindingsFor,
+  paceDayOf,
   routeQuestion,
   type AskAnswer,
   type AskData,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
+import { readSalesPace } from "./sales-pace.js";
 
 /**
  * Asking a running instance a question: working out what the question needs,
@@ -76,6 +79,11 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   }
 
   if (intent === "sync_health") return answerQuestion(question, route, { ...data, ...(sources.sync ? { sync: sources.sync() } : {}) });
+  if (intent === "pace") {
+    const date = paceDayOf(period, localDay(now.getTime(), timeZone));
+    const pace = await readSalesPace({ memory, organizationId, timeZone, now: () => now, ...(sources.pace ? { settings: sources.pace } : {}) }, date);
+    return answerQuestion(question, route, { ...data, pace });
+  }
 
   const since = new Date(now.getTime() - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000).toISOString();
   const recommendations = await memory.recommendationsBetween(organizationId, since, new Date(now.getTime() + 1).toISOString());

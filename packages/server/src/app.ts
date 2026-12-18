@@ -1,7 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
 import { COLLAB_CONVERSATION_STATUSES, collabStepView, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
-import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput } from "@karatos/retail";
+import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type PaceSettings } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
 import type { FileSearch } from "./file-search.js";
@@ -10,6 +10,7 @@ import { SIGNAL_KIND, VerifyBody } from "./inputs.js";
 
 export { VERIFY_MAX_TOLERANCE_CENTS } from "./inputs.js";
 import { readDailyBrief, yesterdayIn } from "./brief.js";
+import { paceDay, readSalesPace } from "./sales-pace.js";
 import { reasonNow, type ReasonPass } from "./reasoning.js";
 import { VerifyBusyError, type Verifier } from "./verify.js";
 import { workRoutes, type BrainWorkOptions } from "./tasks.js";
@@ -119,6 +120,11 @@ export interface BrainBriefOptions {
   timeZone: string;
   sync?: () => BriefSyncInput;
   now?: () => Date;
+  /**
+   * The settings sales pace runs with (SALES_PACE_ALERT_PERCENT, INVENTORY_AGED_DAYS, VIP_LAPSED_DAYS), for
+   * GET /v1/sales/pace, the brief's pace section and pace questions to /v1/ask. Absent: the defaults.
+   */
+  pace?: Partial<PaceSettings>;
 }
 
 /**
@@ -422,6 +428,11 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ],
     [
       "GET",
+      /^\/v1\/sales\/pace$/,
+      async (_req, _params, url) => [200, await ops.pace(url.searchParams.get("date"))],
+    ],
+    [
+      "GET",
       /^\/v1\/ask$/,
       async (_req, _params, url) => {
         const q = url.searchParams.get("q");
@@ -547,6 +558,7 @@ export function brainOperations(options: BrainAppOptions) {
     timeZone: timeZone(),
     ...(options.brief?.now ? { now: options.brief.now } : {}),
     ...(options.brief?.sync ? { sync: options.brief.sync } : {}),
+    ...(options.brief?.pace ? { pace: options.brief.pace } : {}),
     ...(options.docs ? { docs: options.docs } : {}),
     ...(options.files ? { files: options.files } : {}),
   });
@@ -586,10 +598,31 @@ export function brainOperations(options: BrainAppOptions) {
       if (!isDay(date)) throw new HttpError(400, "date must be a day, such as 2026-11-18");
       if (date > localDay(at.getTime(), timeZone())) throw new HttpError(400, "date can't be after today in the store's time zone");
       const brief = await readDailyBrief(
-        { memory: options.memory, organizationId: options.organizationId, timeZone: timeZone(), now: () => at, ...(options.brief?.sync ? { sync: options.brief.sync } : {}) },
+        {
+          memory: options.memory,
+          organizationId: options.organizationId,
+          timeZone: timeZone(),
+          now: () => at,
+          ...(options.brief?.sync ? { sync: options.brief.sync } : {}),
+          ...(options.brief?.pace ? { pace: options.brief.pace } : {}),
+        },
         date,
       );
       return { brief };
+    },
+    /**
+     * How sales are pacing today (or on a day that is over) against normal, what can be recovered and what is
+     * moving. Read-only: every item is a suggestion and nothing is sent.
+     */
+    async pace(day: string | null) {
+      const at = now();
+      const date = paceDay(day, at, timeZone());
+      return {
+        pace: await readSalesPace(
+          { memory: options.memory, organizationId: options.organizationId, timeZone: timeZone(), now: () => at, ...(options.brief?.pace ? { settings: options.brief.pace } : {}) },
+          date,
+        ),
+      };
     },
     ask: async (question: unknown) => ({ answer: await readAnswer(askSources(), questionFrom(question)) }),
     /**

@@ -52,6 +52,8 @@ const MEASURE_WORDS: readonly [string, RegExp][] = [
   ["net_sales", /\bnet (?:sales|revenue|takings)\b|\bnet\b/],
   ["units_received", /\b(?:units|items|pieces|stock|inventory) received\b|\breceiving\b|\breceipts?\b/],
   ["units_sold", /\b(?:units|items|pieces) sold\b|\bunits\b/],
+  ["abandoned_checkout_value", /\b(?:value|worth|total|dollars?) of abandoned (?:checkouts?|carts?)\b|\babandoned (?:checkout|cart) (?:value|worth|dollars|revenue)\b/],
+  ["abandoned_checkouts", /\babandoned (?:checkouts?|carts?)\b/],
   ["stock_adjusted", /\b(?:stock|inventory) adjust(?:ments?|ed)\b|\badjustments?\b|\bshrinkage\b/],
   ["stock_on_hand", /\b(?:stock|inventory)(?: on hand| levels?| counts?)?\b|\bon hand\b/],
   ["custom_order_quotes", /\bcustom (?:order )?quotes?\b/],

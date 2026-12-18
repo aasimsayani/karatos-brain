@@ -1,6 +1,7 @@
 import { BrainPipeline, type DocumentationSource, type MemoryStore, type ModelReasoner } from "@karatos/core";
 import { MANUFACTURING_DEPARTMENTS, manufacturingDepartments, type BenchSettings, type ProductionSettings } from "@karatos/manufacturing";
-import { combineDepartments, RETAIL_DEPARTMENTS, selectDepartments, type DepartmentModule, type RetailDayLimits, type StoreHours } from "@karatos/retail";
+import { combineDepartments, RETAIL_DEPARTMENTS, selectDepartments, type DepartmentModule, type PaceSettings, type RetailDayLimits, type StoreHours } from "@karatos/retail";
+import { salesPaceReasoner } from "./sales-pace.js";
 
 /** Every department an instance can run: retail's, then manufacturing's. */
 export const INSTANCE_DEPARTMENTS: DepartmentModule[] = [...RETAIL_DEPARTMENTS, ...MANUFACTURING_DEPARTMENTS];
@@ -33,6 +34,13 @@ export interface InstancePipelineOptions extends InstanceDepartmentSettings {
   departments: string[];
   /** Runs after the rules, such as the Claude reasoner from instanceClaudeReasoner. Absent: rules only. */
   modelReasoner?: ModelReasoner | null;
+  /**
+   * Turns on the online pace rule (sales.online-pace) with the sales department, on the store's calendar: it reads the
+   * day's sales from the store at each run. Absent: off, as in tests that run the department rules alone.
+   */
+  salesPace?: { timeZone: string; settings?: Partial<PaceSettings> };
+  /** The clock reasoning runs by. Absent: the system's. */
+  now?: () => Date;
 }
 
 /** The departments ENABLED_DEPARTMENTS names, or all of them when it is empty, with the instance's settings applied. */
@@ -55,12 +63,17 @@ export function instanceDepartments(ids: string[], settings: InstanceDepartmentS
 
 /** Builds the pipeline for one instance with the departments that client uses. */
 export function createInstancePipeline(options: InstancePipelineOptions): BrainPipeline {
-  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, ...settings } = options;
+  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, now, ...settings } = options;
+  const selected = instanceDepartments(departments, settings);
+  const combined = combineDepartments(selected);
+  const pace = salesPace && selected.some((d) => d.id === "sales") ? [salesPaceReasoner({ memory, timeZone: salesPace.timeZone, ...(salesPace.settings ? { settings: salesPace.settings } : {}) })] : [];
   return new BrainPipeline({
     memory,
     documentation,
     ...(modelReasoner ? { modelReasoner } : {}),
+    ...(now ? { now } : {}),
     ...(feedbackCooldownDays !== undefined ? { feedback: { cooldownDays: feedbackCooldownDays } } : {}),
-    ...combineDepartments(instanceDepartments(departments, settings)),
+    ...combined,
+    reasoners: [...combined.reasoners, ...pace],
   });
 }

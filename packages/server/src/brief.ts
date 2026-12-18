@@ -12,7 +12,9 @@ import {
   type BriefEvents,
   type BriefSyncInput,
   type DailyBrief,
+  type PaceSettings,
 } from "@karatos/retail";
+import { readBriefPace } from "./sales-pace.js";
 
 /**
  * The daily brief on a running instance: reading what one day's brief needs
@@ -35,6 +37,8 @@ export interface BriefSources {
   /** What the sync runner knows now. Absent: the brief says sync results aren't available. */
   sync?: () => BriefSyncInput;
   now?: () => Date;
+  /** The settings sales pace runs with. Absent: the defaults. */
+  pace?: Partial<PaceSettings>;
 }
 
 async function readDay(memory: MemoryStore, organizationId: string, bounds: { from: string; to: string }): Promise<BriefEvents> {
@@ -60,11 +64,12 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
     memory.listFeedback(organizationId, recommendations.map((r) => r.id)),
+    readBriefPace({ memory, organizationId, timeZone, now: () => now, ...(sources.pace ? { settings: sources.pace } : {}) }, date),
   ]);
   return buildDailyBrief({
     organizationId,
@@ -76,6 +81,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     lastSaleBefore,
     recommendations,
     feedback,
+    pace,
     ...(sources.sync ? { sync: sources.sync() } : {}),
   });
 }

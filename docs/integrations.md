@@ -35,7 +35,7 @@ Used by: R is retail, W is wholesale, M is manufacturing. Test with says how we 
 
 | Integration | Used by | Access | Test with | Webhooks | Status |
 | --- | --- | --- | --- | --- | --- |
-| Shopify | R, W | Public API | Free sandbox | Yes | Built (Connector in @karatos/connectors: orders, refunds, fulfillments, products and customers, read-only) |
+| Shopify | R, W | Public API | Free sandbox | Yes | Built (Connector in @karatos/connectors: orders, refunds, fulfillments, products, customers and abandoned checkouts, read-only) |
 | Inventory and POS systems | R, M | File export | Sample files | No | Built (CSV exports from any POS, read through a column-mapping profile) |
 | The Edge (Abbott Jewelry Systems) | R | Partner | Partner | No | Planned (No public API; partners use an on-premises connector. Start with scheduled exports) |
 | Jewel360 | R | Partner | Partner | No | Planned (Partner integrations only. Start with exports) |
@@ -3013,7 +3013,7 @@ Reads the GraphQL Admin API (`https://<store>.myshopify.com/admin/api/<version>/
 | `SHOPIFY_WEBHOOK_SECRET` | Optional. The app's client secret, which signs webhook deliveries |
 | `SHOPIFY_LINK_CUSTOMERS` | Optional, `on` or `off`. `on` links customers with the same person in other systems; it needs `CUSTOMER_REF_KEY` and the app's protected customer data access to the email and phone fields |
 
-**What it reads.** Orders with their refunds and fulfillments, then products with their variants and stock, then customers. Each stream is paged by `updated_at`, oldest first. The first import reads five years. The checkpoint records the stream, Shopify's page cursor and the latest `updated_at` seen, so a crash resumes at the next page and each incremental sync starts where the last one got to. An incremental sync with no checkpoint looks back 48 hours. If Shopify throttles a query, the client waits for its cost bucket to refill, using the `throttleStatus` Shopify returns, and gives up to `runSync` after three tries.
+**What it reads.** Orders with their refunds and fulfillments, then products with their variants and stock, then customers, then abandoned checkouts. Each stream is paged by `updated_at`, oldest first, except abandoned checkouts: Shopify can't sort those by `updated_at`, so they are filtered by it and paged by id. The first import reads five years. The checkpoint records the stream, Shopify's page cursor and the latest `updated_at` seen, so a crash resumes at the next page and each incremental sync starts where the last one got to. An incremental sync with no checkpoint looks back 48 hours. If Shopify throttles a query, the client waits for its cost bucket to refill, using the `throttleStatus` Shopify returns, and gives up to `runSync` after three tries.
 
 **Events.**
 
@@ -3025,8 +3025,11 @@ Reads the GraphQL Admin API (`https://<store>.myshopify.com/admin/api/<version>/
 | `fulfillment.updated` | Each fulfillment and its status | fulfillment and status |
 | `product.updated` | Products with variant SKUs, prices and total stock | product and `updatedAt` |
 | `customer.profile_updated` | Name and email marketing consent, in the clienteling shape | customer and `updatedAt` |
+| `checkout.abandoned` | Each abandoned checkout: when it was made and completed, its total, currency, lines and customer id, for [sales pace](../sales-pace.md) | checkout and `updatedAt` |
 
 Only what the departments use is kept: no email addresses, phone numbers or street addresses.
+
+**Abandoned checkouts.** They need no scope beyond `read_orders`, but Shopify also asks for the app's protected customer data access and, for a staff-made app, the abandoned checkouts permission. Where Shopify answers `ACCESS_DENIED`, the connector skips the stream for that sync and the rest of the sync goes on, so a store without that access simply has no abandoned checkouts in sales pace. A checkout's recovery link, email, phone number and addresses are never read. KaratOS never contacts the customer; sales pace only lists the checkout as a suggestion. An instance that upgrades into this stream with a checkpoint already in place reads only the last 48 hours of checkouts on its first pass.
 
 **Linking customers.** With `SHOPIFY_LINK_CUSTOMERS=on`, the customers query and the customer webhooks also read each customer's default email address and phone number, only to hash them into `contactRefs` on `customer.profile_updated`: the `form_customer:` references custom forms, Klaviyo, Quo, WhatsApp and the other systems make for the same details, under `CUSTOMER_REF_KEY`. The details themselves are never kept. Orders keep their `shopify:customer:` id, which the profile links to those references, so clienteling sees a customer's orders beside their texts, messages and email (see [customers waiting on a reply](../departments/README.md#customers-waiting-on-a-reply)). A linked profile's key ends in `:linked`, and the first sync after linking is turned on reads every customer again, so customers read before get their references once. A line with no SKU uses `shopify-variant-<id>` instead. No sale is recorded for an order with more than 50 lines (its `order.updated` says `linesComplete: false`) or with a price that can't be read. A record that arrives without its timestamp is dead-lettered with the raw record kept.
 
