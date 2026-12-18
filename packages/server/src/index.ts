@@ -30,3 +30,4 @@ export * from "./slack-web.js";
 export * from "./agent-models.js";
 export * from "./agent-runtime.js";
 export * from "./sales-pace.js";
+export * from "./lead-desk.js";

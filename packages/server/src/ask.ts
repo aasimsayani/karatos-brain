@@ -78,6 +78,11 @@ export async function readAnswer(sources: AskSources, question: string): Promise
     });
   }
 
+  if (intent === "leads") {
+    const [leads, latestSynced] = await Promise.all([sources.leads ? sources.leads() : Promise.resolve(undefined), latest()]);
+    return answerQuestion(question, route, { ...data, latestSynced, ...(leads ? { leads } : {}) });
+  }
+
   if (intent === "sync_health") return answerQuestion(question, route, { ...data, ...(sources.sync ? { sync: sources.sync() } : {}) });
   if (intent === "pace") {
     const date = paceDayOf(period, localDay(now.getTime(), timeZone));

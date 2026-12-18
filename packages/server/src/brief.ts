@@ -13,6 +13,7 @@ import {
   type BriefSyncInput,
   type DailyBrief,
   type PaceSettings,
+  type LeadDeskSummary,
 } from "@karatos/retail";
 import { readBriefPace } from "./sales-pace.js";
 
@@ -39,6 +40,8 @@ export interface BriefSources {
   now?: () => Date;
   /** The settings sales pace runs with. Absent: the defaults. */
   pace?: Partial<PaceSettings>;
+  /** The lead desk's summary. Absent: the brief has no Leads section. One that fails leaves the section out and is logged. */
+  leads?: () => Promise<LeadDeskSummary>;
 }
 
 async function readDay(memory: MemoryStore, organizationId: string, bounds: { from: string; to: string }): Promise<BriefEvents> {
@@ -64,12 +67,18 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
     memory.listFeedback(organizationId, recommendations.map((r) => r.id)),
     readBriefPace({ memory, organizationId, timeZone, now: () => now, ...(sources.pace ? { settings: sources.pace } : {}) }, date),
+    sources.leads
+      ? sources.leads().catch((error: unknown) => {
+          console.error(`brief ${date}: the lead desk couldn't be read (${error instanceof Error ? error.name : "unknown error"}), so the Leads section is left out`);
+          return undefined;
+        })
+      : undefined,
   ]);
   return buildDailyBrief({
     organizationId,
@@ -83,6 +92,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     feedback,
     pace,
     ...(sources.sync ? { sync: sources.sync() } : {}),
+    ...(leads ? { leads } : {}),
   });
 }
 

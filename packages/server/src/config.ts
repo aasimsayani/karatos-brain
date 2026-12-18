@@ -46,6 +46,9 @@ import {
   type PaceSettings,
   type RetailDayLimits,
   type StoreHours,
+  LEAD_QUIET_DAYS,
+  LEAD_REPLY_TARGET_HOURS,
+  type LeadDeskSettings,
 } from "@karatos/retail";
 import { INSTANCE_DEPARTMENTS } from "./brain.js";
 import { DEFAULT_WEBHOOK_RATE_LIMIT, parsePublicBaseUrl } from "./webhooks.js";
@@ -213,6 +216,10 @@ export const InstanceConfigSchema = z
   STORE_CLOSED_DATES: z.string().default("").transform(readWith(parseClosedDates)),
   /** Open hours a customer's message waits for an answer before clienteling's awaiting-reply rule raises it. */
   AWAITING_REPLY_HOURS: z.coerce.number().int().min(1).max(72).default(REPLY_BUSINESS_HOURS),
+  /** Open hours, from when the lead desk first sees a new inquiry, by which its first reply is due. See docs/lead-desk.md. */
+  LEAD_REPLY_TARGET_HOURS: z.coerce.number().int().min(1).max(72).default(LEAD_REPLY_TARGET_HOURS),
+  /** Days without a word from the customer, after the store answered, before the lead desk says a lead has gone quiet and suggests a follow-up. */
+  LEAD_QUIET_DAYS: z.coerce.number().int().min(1).max(29).default(LEAD_QUIET_DAYS),
   /** Days a piece in stock sits, since it was received or last sold, before inventory's aged-stock rule raises it. See docs/departments/README.md#retail-day-limits. */
   INVENTORY_AGED_DAYS: z.coerce.number().int().min(1).max(1095).default(INVENTORY_AGED_DAYS),
   /** Days a finished repair waits for its customer before repairs says to remind them. Less than REPAIR_UNCLAIMED_DAYS. */
@@ -446,6 +453,13 @@ export function instanceRuntimeAgents(config: InstanceConfig, options: { fetch?:
 /** The store's hours from STORE_TIME_ZONE, STORE_HOURS and STORE_CLOSED_DATES. */
 export function instanceStoreHours(config: Pick<InstanceConfig, "STORE_TIME_ZONE" | "STORE_HOURS" | "STORE_CLOSED_DATES">): StoreHours {
   return { timeZone: config.STORE_TIME_ZONE, week: config.STORE_HOURS, closedDates: config.STORE_CLOSED_DATES };
+}
+
+/** The lead desk's settings: the store's hours, LEAD_REPLY_TARGET_HOURS and LEAD_QUIET_DAYS. */
+export function instanceLeadDeskSettings(
+  config: Pick<InstanceConfig, "STORE_TIME_ZONE" | "STORE_HOURS" | "STORE_CLOSED_DATES" | "LEAD_REPLY_TARGET_HOURS" | "LEAD_QUIET_DAYS">,
+): LeadDeskSettings {
+  return { storeHours: instanceStoreHours(config), replyTargetHours: config.LEAD_REPLY_TARGET_HOURS, quietDays: config.LEAD_QUIET_DAYS };
 }
 
 /** The bench rules' settings from BENCH_STAGE_LIMIT_DAYS and BENCH_METAL_LOSS_PERCENT. */

@@ -46,6 +46,7 @@ Each kind is one of the instance's existing read-only operations, run with the s
 | `value` | `GET /v1/value` | `from` and `to`, or nothing for the month so far |
 | `feedback` | `GET /v1/feedback` | none |
 | `signals` | `GET /v1/signals` | `kinds`?, `limit`? |
+| `leads` | `GET /v1/leads` | `status`?: a list such as `["waiting"]`, `limit`? |
 | `recommendations` | `GET /v1/recommendations` | `limit`? |
 
 Any other kind is turned down with 400 and the list above. **No kind writes to a vendor's system.** `verify` reads the source systems' own APIs; `reason` records recommendations in the instance's own store, as `POST /v1/reason` always has, and a `reason` task links the recommendations it kept to its session. Writes to a client's systems still go only through the [WriteGate](architecture/write-back.md), which stays off by default and which no task reaches. A test checks that the task code doesn't touch it.

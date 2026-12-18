@@ -132,6 +132,8 @@ The instance checks all three when it starts and won't start with one it can't r
 | `STORE_HOURS` | `mon-sat 10:00-18:00; sun closed` | When the store is open, in the form above |
 | `STORE_CLOSED_DATES` | none | Comma-separated `YYYY-MM-DD` days the store is shut |
 | `AWAITING_REPLY_HOURS` | `4` | Open hours, 1 to 72, a message waits before clienteling raises it |
+| `LEAD_REPLY_TARGET_HOURS` | `2` | Open hours, 1 to 72, from when the [lead desk](../lead-desk.md) first sees a new inquiry to when its first reply is due |
+| `LEAD_QUIET_DAYS` | `3` | Days, 1 to 29, without a word from the customer after the store answered before the lead desk says a lead has gone quiet |
 
 ## File search exclusions
 

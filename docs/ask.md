@@ -10,6 +10,7 @@ You can ask an instance a question in plain words, such as "what sold this week?
 | Sales pace | "How are online sales today?", "Are we on pace?", "Any abandoned checkouts?", "What are the best sellers?" | The [sales pace](sales-pace.md) report for the day the question names, today by default: today and this week against normal and last year, by channel, what can be recovered, and the best sellers. A longer period is answered for its last day, and the answer says so |
 | Payouts | "Which payouts are late?", "Did the Stripe deposit come in?" | Open findings of the `finance.payout-match` rule: payouts that are late, never paid out, paid short, still pending, failed or have no record |
 | Stock | "What's low on stock?", "Do the inventory counts agree?" | Open findings of `inventory.reorder` (low on stock) and `inventory.stock-agreement` (counts that disagree between systems) |
+| Leads | "What leads are waiting?", "Any new inquiries?" | The [lead desk](lead-desk.md) as it stands now: new inquiries past their reply time, waiting, and gone quiet, each citing the events behind it |
 | Customers waiting | "Who is waiting on a reply?", "Any missed calls?" | Open findings of `clienteling.awaiting-reply` and the missed-call rule |
 | What's waiting on you | "What's waiting on me?", "Open recommendations" | Every open recommendation, highest dollar impact first |
 | Sync health | "Is everything syncing?", "Which connectors failed?" | The sync runner's last result for each connector: failed, stale (more than 24 hours old), not run yet, or turned on but not syncing |
@@ -22,7 +23,7 @@ Any other question gets "I can't answer that yet", with the list above.
 
 ## How a question is understood
 
-The instance matches a question to one of the answers above by its words. No language model is involved: the repository has no model client, so none was added. The words are tried in this order, and the first match wins: sync, payouts, replies, stock, sales pace, recommendations, sales. Sales pace takes "pace", "on track", "abandoned", "checkout", "cart", "recover", "best sellers", "movers" and "lapsed", and "how are sales" or "how are online sales" in any tense, so "how are sales?" gets the pace and "what sold today?" the sales figures. So "how are sales and payouts?" is answered as a payouts question. Ask about one thing at a time.
+The instance matches a question to one of the answers above by its words. No language model is involved: the repository has no model client, so none was added. The words are tried in this order, and the first match wins: sync, payouts, leads, replies, stock, sales pace, recommendations, sales. Sales pace takes "pace", "on track", "abandoned", "checkout", "cart", "recover", "best sellers", "movers" and "lapsed", and "how are sales" or "how are online sales" in any tense, so "how are sales?" gets the pace and "what sold today?" the sales figures. So "how are sales and payouts?" is answered as a payouts question. Ask about one thing at a time.
 
 A question that starts "how do I", "how can we", "how to", "where is", "where do I", "which setting" or the like asks how to do or find something, so it is answered from the documentation, whatever else it mentions, unless it names a period: "how do I see what sold yesterday?" is still a sales question. The answer quotes the closest passages with their sources. When nothing in the docs is close, it says so and suggests naming the system or the setting; on an instance without documentation search it says that search isn't set up.
 
@@ -80,7 +81,7 @@ A question is trimmed and must be 1 to 500 characters. An empty, missing or too 
 
 The response is `{ "answer": { ... } }`. The answer has these fields:
 
-- `question`, `intent` (`sales`, `pace`, `payouts`, `stock`, `awaiting_reply`, `open_recommendations`, `sync_health`, or null), `timeZone` and `generatedAt`.
+- `question`, `intent` (`sales`, `pace`, `payouts`, `stock`, `leads`, `awaiting_reply`, `open_recommendations`, `sync_health`, or null), `timeZone` and `generatedAt`.
 - `status`: `answered`, `no_data`, `unsupported` or `unclear_period`.
 - `text`: the answer in words. Each number is followed by its citation in brackets, with the first three event ids and a count of the rest. The JSON always has every id.
 - `facts`: every number the answer states, each as `{ label, value, unit: "count" | "cents", citation: { eventIds, systems } }`. A zero is never listed as a fact. For sales, the facts are the totals and each channel's and system's figures. For findings, they are how many are open, citing every finding's events, and each listed finding's dollar impact.

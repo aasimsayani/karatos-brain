@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   createWorkService,
+  LEAD_STATUSES,
   MAX_TASK_LEASE_SECONDS,
   MIN_TASK_LEASE_SECONDS,
   SESSION_LINK_KINDS,
@@ -74,6 +75,11 @@ export const TASK_KINDS = {
     about: "The latest signals, optionally of some kinds.",
     input: z.object({ kinds: z.array(z.string().regex(SIGNAL_KIND)).min(1).max(10).optional(), limit: z.number().int().min(1).max(1000).optional() }).strict(),
   },
+  leads: {
+    operation: "GET /v1/leads",
+    about: "The lead desk: new inquiries from forms, messages, missed calls and bookings, with where each stands and when its reply is due. Read-only toward customers.",
+    input: z.object({ status: z.array(z.enum(LEAD_STATUSES)).min(1).max(LEAD_STATUSES.length).optional(), limit: z.number().int().min(1).max(200).optional() }).strict(),
+  },
   recommendations: {
     operation: "GET /v1/recommendations",
     about: "The latest recommendations, with provenance.",
@@ -108,6 +114,8 @@ async function runKind(ops: BrainOperations, kind: TaskKind, input: Record<strin
       return ops.feedback();
     case "signals":
       return ops.signals(input.kinds as string[] | undefined, (input.limit as number | undefined) ?? 200);
+    case "leads":
+      return ops.leads((input.status as string[] | undefined)?.join(",") ?? null, input.limit === undefined ? null : String(input.limit));
     case "recommendations":
       return ops.recommendations((input.limit as number | undefined) ?? 50);
   }

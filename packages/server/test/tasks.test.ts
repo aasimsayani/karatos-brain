@@ -224,6 +224,7 @@ describe("agent tasks over HTTP", () => {
       "value GET /v1/value",
       "feedback GET /v1/feedback",
       "signals GET /v1/signals",
+      "leads GET /v1/leads",
       "recommendations GET /v1/recommendations",
     ]);
     const sessionId = await openSession(call);
@@ -237,12 +238,12 @@ describe("agent tasks over HTTP", () => {
   });
 
   it("never reaches a write path: the task routes and operations don't touch the WriteGate", async () => {
-    for (const file of ["../src/tasks.ts", "../src/app.ts", "../src/inputs.ts", "../src/http.ts"]) {
+    for (const file of ["../src/tasks.ts", "../src/app.ts", "../src/inputs.ts", "../src/http.ts", "../src/lead-desk.ts"]) {
       // Code only: the comments say why no write path is reached, and may name it.
       const source = (await readFile(fileURLToPath(new URL(file, import.meta.url)), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
       for (const name of ["WriteGate", "SafeWriter", "WriteTarget", "WriteProposal", "ENABLED_WRITES", "connector-factory"]) expect(source, `${file} ${name}`).not.toContain(name);
     }
-    expect(Object.values(TASK_KINDS).map((k) => k.operation.split(" ")[1])).toEqual(["/v1/reason", "/v1/ask", "/v1/brief", "/v1/verify", "/v1/value", "/v1/feedback", "/v1/signals", "/v1/recommendations"]);
+    expect(Object.values(TASK_KINDS).map((k) => k.operation.split(" ")[1])).toEqual(["/v1/reason", "/v1/ask", "/v1/brief", "/v1/verify", "/v1/value", "/v1/feedback", "/v1/signals", "/v1/leads", "/v1/recommendations"]);
   });
 
   it("checks each kind's input when the task is made", async () => {
@@ -260,6 +261,9 @@ describe("agent tasks over HTTP", () => {
       ["value", { from: "2026-11-01" }],
       ["feedback", { anything: 1 }],
       ["signals", { kinds: ["Bad Kind"] }],
+      ["leads", { status: ["open"] }],
+      ["leads", { status: [] }],
+      ["leads", { limit: 201 }],
       ["signals", { limit: 0 }],
       ["recommendations", { limit: 201 }],
     ];

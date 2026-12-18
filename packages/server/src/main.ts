@@ -3,13 +3,13 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { createApprovalService, createWorkService, DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore, PostgresWebhookReplayStore } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore, PostgresWebhookReplayStore, PostgresLeadStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
-import { instanceBenchSettings, instanceLimits, instancePaceSettings, instanceSlackAgents, instanceRuntimeAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
+import { instanceBenchSettings, instanceLeadDeskSettings, instanceLimits, instancePaceSettings, instanceSlackAgents, instanceRuntimeAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
 import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
@@ -27,6 +27,7 @@ import { createWebhookReplay } from "./webhook-replay.js";
 import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
+import { createLeadDesk, leadDeskContext } from "./lead-desk.js";
 
 const startedAt = new Date();
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -137,6 +138,11 @@ const dashboardRefresher = createDashboardRefresher({
   refreshAll: () => createDashboardService({ ...dashboardOptions, memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE }).refreshAll(),
 });
 
+// The lead desk: every new inquiry (forms, messages, missed calls, bookings) as a lead with a reply clock on the store's
+// hours, worked out from signals the instance already keeps and saved in Postgres. Refreshed after each sync round and
+// every 15 minutes, so a lead goes past due (and is signalled once) without anyone asking. Sends nothing. See docs/lead-desk.md.
+const leadDesk = createLeadDesk({ memory, store: new PostgresLeadStore(pool), organizationId: config.ORGANIZATION_ID, settings: instanceLeadDeskSettings(config) });
+
 // Each turned-on connector that has its settings syncs on a schedule. Skipped ones are named with what they're missing, never with values.
 const { connectors, skipped } = scheduledConnectors(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID });
 for (const { id, reason } of skipped) console.log(`sync ${id} skipped: ${reason}`);
@@ -150,6 +156,7 @@ const sync = createSyncRunner({
     if (scheduledReasoning) void scheduledReasoning.afterSync(outcomes);
     if (ranFileConnector(outcomes.map((o) => o.id))) void syncFiles();
     void dashboardRefresher.afterSync(outcomes);
+    void leadDesk.refresh().catch((error: unknown) => console.error(`lead desk refresh failed: ${(error as Error).name}`));
   },
 });
 
@@ -220,6 +227,8 @@ const agentRuntime =
         allowedUsers: runtimeAllowed,
         channels: config.AGENT_RUNTIME_CHANNELS,
         maxRequestsPerHour: config.AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR,
+        // A request about leads gets the lead desk's summary beside it, read-only.
+        context: leadDeskContext(leadDesk),
       })
     : null;
 console.log(
@@ -291,6 +300,8 @@ const server = createServer(
     docs: docSearch,
     // GET /v1/docs/search?corpus=files, and "find the … file" questions to /v1/ask. Instance key only.
     files: fileSearch,
+    // /v1/leads, the brief's Leads section and lead questions to /v1/ask and Slack. Instance key only; sends nothing.
+    leads: leadDesk,
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
@@ -334,6 +345,7 @@ server.listen(config.PORT, () => {
 });
 sync.start();
 reasoning.start();
+leadDesk.start();
 // Picks up whatever was in flight before a restart, then sweeps for lost leases and stuck handoffs.
 agentRuntime?.start();
 void docSearch.sync().then(
@@ -352,7 +364,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config) }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary() }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),
@@ -362,7 +374,7 @@ brief.start();
 const shutdown = () => {
   // No early sync starts after shutdown begins; one already running is waited for by sync.stop().
   pings.stop();
-  server.close(() => void Promise.all([webhookHealth.settled(), webhookReplay.settled(), agentRuntime?.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
+  server.close(() => void Promise.all([webhookHealth.settled(), webhookReplay.settled(), agentRuntime?.stop(), leadDesk.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
