@@ -1,4 +1,4 @@
-import type { InMemoryStore, IntegrationStatus } from "@karatos/core";
+import type { InMemoryStore, IntegrationStatus, WebhookHealthCounts, WebhookHealthStore, WebhookRejectReason } from "@karatos/core";
 import type { SqlClient } from "@karatos/store-postgres";
 import { describeStoreHours, type StoreHours } from "@karatos/retail";
 import type { DocSearchStatus } from "./doc-search.js";
@@ -202,7 +202,23 @@ export interface SupportStatusOptions {
   /** Business file search: its embedder and last index sync, as times and counts only. Absent: the status reports fileSearch as null. */
   fileSearch?: () => FileSearchStatus;
   diagnostics: SupportDiagnostics;
+  /** Webhook delivery health, as the route records it. Absent: the status reports webhooks as null. */
+  webhookHealth?: Pick<WebhookHealthStore, "readWebhookHealth">;
   now?: () => Date;
+}
+
+/**
+ * One enabled integration's webhook delivery health as support sees it: times, counts over the last 24 hours and the
+ * category the last delivery turned away fell in. Never a body, header, signature, secret or delivery id, and not the
+ * rate window or early-sync times the instance keeps beside them.
+ */
+export interface SupportWebhookHealth {
+  id: string;
+  receivingSince: string | null;
+  lastAcceptedAt: string | null;
+  lastRejectedAt: string | null;
+  lastRejectedReason: WebhookRejectReason | null;
+  last24h: WebhookHealthCounts;
 }
 
 export interface SupportLastSync {
@@ -255,6 +271,11 @@ export interface SupportStatus {
    * sync's times, outcome and counts. Never a file's name, id, folder or text. Null when not reported.
    */
   fileSearch: FileSearchStatus | null;
+  /**
+   * Webhook delivery health of each enabled integration the route has taken deliveries for: times, 24-hour counts and
+   * the last turned-away category. Null when not kept, or when it couldn't be read.
+   */
+  webhooks: SupportWebhookHealth[] | null;
   deadLetters: { total: number; bySource: Record<string, number>; byReason: Record<string, number> };
   events: { days: number; since: string; total: number; byDay: EventDayCount[] };
 }
@@ -275,11 +296,14 @@ export async function supportStatus(
   const now = (options.now ?? (() => new Date()))();
   const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const since = new Date(todayStart - (days - 1) * DAY_MS);
-  const [migrations, deadLetters, events] = await Promise.all([
+  const [migrations, deadLetters, events, webhookHealth] = await Promise.all([
     options.diagnostics.appliedMigrations(),
     options.diagnostics.deadLetterCounts(organizationId),
     options.diagnostics.eventCountsByDay(organizationId, since),
+    // Delivery health is a nice-to-have here: when it can't be read, the rest of the status still stands.
+    options.webhookHealth ? options.webhookHealth.readWebhookHealth(organizationId, now).catch(() => null) : Promise.resolve(null),
   ]);
+  const enabled = new Set(options.enabledIntegrations);
 
   const bySource: Record<string, number> = {};
   const byReason: Record<string, number> = {};
@@ -342,6 +366,19 @@ export async function supportStatus(
     reasoning: options.reasoning?.() ?? null,
     docSearch: options.docSearch?.() ?? null,
     fileSearch: options.fileSearch?.() ?? null,
+    webhooks:
+      webhookHealth === null
+        ? null
+        : webhookHealth
+            .filter((h) => enabled.has(h.integration))
+            .map((h) => ({
+              id: supportLabel(h.integration),
+              receivingSince: h.receivingSince,
+              lastAcceptedAt: h.lastAcceptedAt,
+              lastRejectedAt: h.lastRejectedAt,
+              lastRejectedReason: h.lastRejectedReason,
+              last24h: { accepted: h.last24h.accepted, rejected: h.last24h.rejected, pings: h.last24h.pings, earlySyncs: h.last24h.earlySyncs },
+            })),
     deadLetters: { total: deadLetters.reduce((n, d) => n + d.count, 0), bySource, byReason },
     events: { days, since: since.toISOString(), total: byDay.reduce((n, e) => n + e.count, 0), byDay },
   };

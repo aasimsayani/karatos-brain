@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { createApprovalService, createWorkService, DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
@@ -22,6 +22,7 @@ import { createSyncRunner, scheduledConnectors } from "./sync.js";
 import { createVerifier } from "./verify.js";
 import { instanceWebhooks, webhookRouteStatus } from "./webhooks.js";
 import { createPingScheduler } from "./pings.js";
+import { createWebhookHealth } from "./webhook-health.js";
 import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
@@ -156,10 +157,20 @@ for (const { id, missing } of webhooks.skipped) console.log(`webhooks for ${id} 
 if (Object.keys(webhooks.receivers).length) console.log(`webhooks taken for ${Object.keys(webhooks.receivers).join(", ")}`);
 // Pings (webhooks that only say "something changed") ask for an early incremental sync of their connector: coalesced
 // over WEBHOOK_PING_DEBOUNCE_SECONDS, capped per hour, run by the same runner under the same lock. See docs/webhooks.md#pings.
+// Delivery health: when each integration's deliveries were last accepted or turned away (and the category why), with
+// counts by the hour, for readiness and support status. It also keeps the route's rate windows and the pings' early-sync
+// start times, so the rate limit and the hourly cap last across a restart. Written after each answer, best-effort.
+const webhookHealthStore = new PostgresWebhookHealthStore(pool);
+const webhookHealth = createWebhookHealth({ store: webhookHealthStore, organizationId: config.ORGANIZATION_ID });
+void webhookHealth.receiving(Object.keys(webhooks.receivers));
 const pings = createPingScheduler({
   syncEarly: (id) => sync.syncEarly(id),
   debounceMs: config.WEBHOOK_PING_DEBOUNCE_SECONDS * 1000,
   maxPerHour: config.WEBHOOK_PING_MAX_SYNCS_PER_HOUR,
+  onStarted: (id, startTimes) => webhookHealth.earlySyncStarted(id, startTimes),
+});
+void webhookHealth.load().then((records) => {
+  for (const r of records) pings.restore(r.integration, r.earlySyncs.map((t) => Date.parse(t)));
 });
 
 // What the daily brief knows about syncing: which connectors run, how each last went, which are turned on but not
@@ -265,6 +276,7 @@ const server = createServer(
       receivers: webhooks.receivers,
       rateLimitPerMinute: config.WEBHOOK_RATE_LIMIT_PER_MINUTE,
       onPing: (id) => pings.ping(id),
+      health: webhookHealth,
       ...(config.PUBLIC_BASE_URL ? { publicBaseUrl: config.PUBLIC_BASE_URL } : {}),
     },
     // GET /v1/docs/search, and "how do I" questions to /v1/ask. Searches what is indexed, even while a sync runs.
@@ -286,6 +298,7 @@ const server = createServer(
       backupRuns: new PostgresBackupRunStore(pool),
       backupMaxAgeHours: config.BACKUP_MAX_AGE_HOURS,
       backupsProviderManaged: config.BACKUP_PROVIDER_MANAGED,
+      webhookHealth: webhookHealthStore,
     },
     support: {
       instanceName: config.INSTANCE_NAME,
@@ -303,6 +316,8 @@ const server = createServer(
       docSearch: () => docSearch.status(),
       fileSearch: () => fileSearch.status(),
       diagnostics: postgresDiagnostics(pool),
+      // Webhook delivery health: times, 24-hour counts and the last turned-away category. Never anything a delivery carried.
+      webhookHealth: webhookHealthStore,
     },
   }),
 );
@@ -339,7 +354,7 @@ brief.start();
 const shutdown = () => {
   // No early sync starts after shutdown begins; one already running is waited for by sync.stop().
   pings.stop();
-  server.close(() => void Promise.all([agentRuntime?.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
+  server.close(() => void Promise.all([webhookHealth.settled(), agentRuntime?.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

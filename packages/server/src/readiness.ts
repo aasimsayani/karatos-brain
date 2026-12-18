@@ -1,4 +1,4 @@
-import { INTEGRATIONS, planSecrets, type BackupRunStore, type IntegrationStatus, type MemoryStore, type SavedBackupRun, type SavedVerifyRun, type SecretsManifest, type VerifyRunStore } from "@karatos/core";
+import { INTEGRATIONS, planSecrets, type BackupRunStore, type IntegrationStatus, type MemoryStore, type SavedBackupRun, type SavedVerifyRun, type SecretsManifest, type VerifyRunStore, type WebhookHealthRecord, type WebhookHealthStore, type WebhookRejectReason } from "@karatos/core";
 import { addDays, localDay } from "@karatos/retail";
 import type { SupportReasoningStatus } from "./reasoning.js";
 import { SELF_HOST_DB_HOST } from "./self-host.js";
@@ -14,8 +14,8 @@ import { PINGS_NOT_TAKEN } from "./pings.js";
  * not, what's missing?". It reads only what the instance already has (its
  * settings as names and statuses, the sync runner's last runs, checkpoints,
  * dead-letter counts, which kinds of records are stored, scheduled
- * reasoning, the last sync verification's outcome and threshold
- * suggestions) and calls no vendor. Read-only: nothing here writes, syncs,
+ * reasoning, the last sync verification's outcome, threshold suggestions and
+ * webhook delivery health) and calls no vendor. Read-only: nothing here writes, syncs,
  * verifies or reasons. See docs/deployment/instances.md#going-live.
  */
 
@@ -38,6 +38,8 @@ export interface ReadinessCheck {
   at?: string;
   /** Hours from `at` to when the report was made, to one decimal. */
   ageHours?: number;
+  /** Which of a check's reasons this is, where one status has several, such as a webhook check's quiet or rejected. */
+  code?: string;
 }
 
 export interface ReadinessReport {
@@ -102,6 +104,8 @@ export interface ReadinessOptions {
   backupMaxAgeHours?: number;
   /** BACKUP_PROVIDER_MANAGED=on: the operator says the database host takes the backups, so none is recorded here. */
   backupsProviderManaged?: boolean;
+  /** Webhook delivery health, which the route records. Absent: the webhook checks say only whether the route takes deliveries. */
+  webhookHealth?: Pick<WebhookHealthStore, "readWebhookHealth">;
 }
 
 /** Everything one report is worked out from. */
@@ -126,6 +130,66 @@ export interface ReadinessSources extends ReadinessOptions {
   supportKey: boolean;
 }
 
+/** What a delivery turned away for, in a sentence, and what usually fixes it. */
+function rejectedReason(reason: WebhookRejectReason | null, name: string, signing: readonly string[]): { what: string; step: string } {
+  switch (reason) {
+    case "too_large":
+      return { what: "too large to read", step: `check which events ${name} sends to the instance; the route reads at most its size cap, and the scheduled sync reads every change meanwhile` };
+    case "rate_limited":
+      return { what: "over the per-minute limit", step: `${name} is sending more than WEBHOOK_RATE_LIMIT_PER_MINUTE allows; raise it, or narrow the events ${name} sends` };
+    case "processing_failed":
+      return { what: "signed correctly but couldn't be used", step: "check the dead letters and the host's logs for the error class; the scheduled sync reads every change meanwhile" };
+    default:
+      return {
+        what: "unsigned or wrongly signed, which usually means a wrong signing secret",
+        step: `check that ${signing.length ? list(signing) : `${name}'s signing setting`} matches the secret in ${name}'s webhook settings, then restart`,
+      };
+  }
+}
+
+/**
+ * A receiving webhook check, with what delivery health says: a warning when recent deliveries were all turned away,
+ * or when none has been accepted for READINESS_WEBHOOK_QUIET_DAYS; otherwise the pass, with when one was last
+ * accepted. Times, counts and categories only.
+ */
+function deliveryCheck(
+  base: ReadinessCheck,
+  o: { name: string; path: string; signing: readonly string[]; health: ConnectorFacts["webhooks"]; now: Date; ping: boolean },
+): ReadinessCheck {
+  if (o.health === undefined) return base;
+  if (o.health === null) return { ...base, reason: `${base.reason}; delivery health couldn't be read` };
+  const r = o.health.record;
+  const what = o.ping ? "ping" : "delivery";
+  const counts = r?.last24h;
+  if (r && counts && counts.accepted === 0 && counts.rejected >= READINESS_WEBHOOK_REJECTED_MIN) {
+    const { what: why, step } = rejectedReason(r.lastRejectedReason, o.name, o.signing);
+    return {
+      ...check("connector", base.id, base.subject, "warn", `all ${counts.rejected} of ${o.name}'s ${what === "ping" ? "pings" : "deliveries"} in the last 24 hours were turned away, the last ${why}`, step, r.lastRejectedAt ? age(r.lastRejectedAt, o.now) : undefined),
+      code: `rejected_${r.lastRejectedReason ?? "unauthorized"}`,
+    };
+  }
+  const since = r?.lastAcceptedAt ?? r?.receivingSince ?? null;
+  if (since !== null && o.now.getTime() - Date.parse(since) > READINESS_WEBHOOK_QUIET_DAYS * 24 * HOUR_MS) {
+    const reason = r?.lastAcceptedAt
+      ? `no ${o.name} ${what} has been accepted for more than ${READINESS_WEBHOOK_QUIET_DAYS} days; the last was ${ago(r.lastAcceptedAt, o.now)}`
+      : `no ${o.name} ${what} has been accepted in the ${READINESS_WEBHOOK_QUIET_DAYS} days and more since the route started taking them`;
+    return {
+      ...check(
+        "connector",
+        base.id,
+        base.subject,
+        "warn",
+        `${reason}; the scheduled sync still reads every change`,
+        `check that PUBLIC_BASE_URL${o.path} is registered with ${o.name}, and that ${o.name}'s own delivery log shows no failures`,
+        r?.lastAcceptedAt ? age(r.lastAcceptedAt, o.now) : undefined,
+      ),
+      code: "quiet",
+    };
+  }
+  if (r?.lastAcceptedAt) return { ...base, reason: `${base.reason}; the last was accepted ${ago(r.lastAcceptedAt, o.now)}`, ...age(r.lastAcceptedAt, o.now) };
+  return { ...base, reason: `${base.reason}; none has arrived yet` };
+}
+
 /** Dead letters from one source at or above this count fail the check; fewer, but some, warn. */
 export const READINESS_DEAD_LETTER_LIMIT = 100;
 /** A connector whose last successful sync is older than this, or two intervals when that is longer, is behind. */
@@ -134,6 +198,10 @@ export const READINESS_SYNC_STALE_HOURS = 24;
 export const READINESS_REASONING_FAILURES = 3;
 /** The most steps nextSteps lists. */
 export const READINESS_MAX_STEPS = 10;
+/** A webhook route taking deliveries that has accepted none for this many days warns: the vendor may not be sending them. */
+export const READINESS_WEBHOOK_QUIET_DAYS = 7;
+/** At least this many deliveries turned away in the last 24 hours, with none accepted, warns: often a wrong signing secret. */
+export const READINESS_WEBHOOK_REJECTED_MIN = 3;
 /** A last recorded backup older than this many hours warns, unless BACKUP_MAX_AGE_HOURS says otherwise: a day's backup, with two hours' slack. */
 export const READINESS_BACKUP_MAX_AGE_HOURS = 26;
 /** Store days the suggested verify-sync command covers, ending yesterday. */
@@ -264,6 +332,8 @@ interface ConnectorFacts {
   importedAt: string | null;
   lastSync: SyncStatus | undefined;
   deadLetters: DeadLetterCount[];
+  /** Webhook delivery health: undefined when it isn't kept here, null when it couldn't be read, else this integration's record or null. */
+  webhooks?: { record: WebhookHealthRecord | null } | null;
 }
 
 function connectorChecks(f: ConnectorFacts, sources: ReadinessSources): ReadinessCheck[] {
@@ -348,7 +418,10 @@ function connectorChecks(f: ConnectorFacts, sources: ReadinessSources): Readines
   const notTaken = Object.hasOwn(PINGS_NOT_TAKEN, id) ? PINGS_NOT_TAKEN[id] : undefined;
   if (secrets?.route?.status === "receiving" && secrets.route.ping) {
     checks.push(
-      check("connector", `connector.${id}.webhooks`, id, "pass", `${name}'s pings are taken at ${path}, each checked against its signature, and prompt an early incremental sync; the scheduled sync still reads every change`, null),
+      deliveryCheck(
+        check("connector", `connector.${id}.webhooks`, id, "pass", `${name}'s pings are taken at ${path}, each checked against its signature, and prompt an early incremental sync; the scheduled sync still reads every change`, null),
+        { name, path, signing: secrets.names, health: f.webhooks, now, ping: true },
+      ),
     );
   } else if (secrets?.route?.status === "missing" && secrets.route.ping && !secrets.set.length) {
     const needs = list(secrets.route.missing);
@@ -356,7 +429,16 @@ function connectorChecks(f: ConnectorFacts, sources: ReadinessSources): Readines
       check("connector", `connector.${id}.webhooks`, id, "not_applicable", `${name}'s pings aren't set up (${needs} isn't set); the scheduled sync reads every change`, `to have ${name}'s pings prompt an early sync, set ${needs} and register PUBLIC_BASE_URL${path} with ${name}`),
     );
   } else if (secrets?.route?.status === "receiving") {
-    checks.push(check("connector", `connector.${id}.webhooks`, id, "pass", `${name}'s webhooks are taken at ${path}, each checked against its signature`, null));
+    checks.push(
+      deliveryCheck(check("connector", `connector.${id}.webhooks`, id, "pass", `${name}'s webhooks are taken at ${path}, each checked against its signature`, null), {
+        name,
+        path,
+        signing: secrets.names,
+        health: f.webhooks,
+        now,
+        ping: false,
+      }),
+    );
   } else if (secrets?.route?.status === "missing" && secrets.set.length) {
     const needs = list(secrets.route.missing);
     checks.push(
@@ -568,7 +650,7 @@ export function summarizeReadiness(checks: readonly ReadinessCheck[], generatedA
 export async function readReadiness(sources: ReadinessSources): Promise<ReadinessReport> {
   const { memory, organizationId, now } = sources;
   const enabled = [...new Set(sources.enabledIntegrations)];
-  const [deadLetters, verifyRun, backupRun, imports, departments, thresholds] = await Promise.all([
+  const [deadLetters, verifyRun, backupRun, imports, departments, thresholds, webhookHealth] = await Promise.all([
     sources.diagnostics.deadLetterCounts(organizationId),
     sources.verifyRuns ? sources.verifyRuns.latestVerifyRun(organizationId) : Promise.resolve(null),
     sources.backupRuns && !sources.backupsProviderManaged ? sources.backupRuns.latestBackupRun(organizationId) : Promise.resolve(null),
@@ -583,6 +665,8 @@ export async function readReadiness(sources: ReadinessSources): Promise<Readines
       })),
     ),
     thresholdCheck(sources),
+    // Delivery health only adds to the webhook checks: when it can't be read, they say so and the report still stands.
+    sources.webhookHealth ? sources.webhookHealth.readWebhookHealth(organizationId, now).catch(() => null) : Promise.resolve(undefined),
   ]);
 
   const skipped = new Map(sources.skipped.map((s) => [s.id, s.reason]));
@@ -594,7 +678,15 @@ export async function readReadiness(sources: ReadinessSources): Promise<Readines
   enabled.forEach((id, i) => {
     checks.push(
       ...connectorChecks(
-        { id, catalog: sources.integrations.find((c) => c.id === id), skipped: skipped.get(id), importedAt: imports[i] ?? null, lastSync: runs.get(id), deadLetters: deadLetters.filter((d) => d.source === id) },
+        {
+          id,
+          catalog: sources.integrations.find((c) => c.id === id),
+          skipped: skipped.get(id),
+          importedAt: imports[i] ?? null,
+          lastSync: runs.get(id),
+          deadLetters: deadLetters.filter((d) => d.source === id),
+          ...(webhookHealth === undefined ? {} : { webhooks: webhookHealth === null ? null : { record: webhookHealth.find((h) => h.integration === id) ?? null } }),
+        },
         sources,
       ),
     );
@@ -640,6 +732,11 @@ export const SUPPORT_READINESS_PHRASES: Readonly<Record<string, Phrases>> = {
   "connector.*.sync": { pass: "synced recently", warn: "no recent sync", fail: "last sync failed", not_applicable: "isn't syncing" },
   "connector.*.dead_letters": DEAD_LETTER_PHRASES,
   "connector.*.webhooks": { pass: "webhooks or pings are taken, each checked against its signature", warn: "a webhook setting is set but another it needs isn't", not_applicable: "webhooks aren't used; the scheduled sync reads every change" },
+  "connector.*.webhooks#quiet": { warn: "webhooks are taken, but none has been accepted for days; the URL may not be registered with the vendor" },
+  "connector.*.webhooks#rejected_unauthorized": { warn: "recent webhook deliveries were all turned away as unsigned or wrongly signed, which usually means a wrong signing secret" },
+  "connector.*.webhooks#rejected_too_large": { warn: "recent webhook deliveries were all turned away as too large" },
+  "connector.*.webhooks#rejected_rate_limited": { warn: "recent webhook deliveries were all turned away as over the per-minute limit" },
+  "connector.*.webhooks#rejected_processing_failed": { warn: "recent webhook deliveries were signed correctly but all couldn't be used" },
   dead_letters: DEAD_LETTER_PHRASES,
   departments: { pass: "departments turned on have the data their rules need", fail: "no department turned on has the data its rules need" },
   "department.*": { pass: "has the data its rules need and the rules ran", warn: "lacks data, or the rules haven't run over it yet", fail: "has none of the data its rules need", not_applicable: "has no known data needs" },
@@ -673,7 +770,8 @@ export function supportReadiness(report: ReadinessReport): SupportReadiness {
     summary: { ...report.summary },
     checks: report.checks.map((c) => {
       const { id, kind } = supportCheckId(c);
-      return { id, status: c.status, reason: SUPPORT_READINESS_PHRASES[kind]?.[c.status] ?? GENERIC_PHRASES[c.status] };
+      const coded = c.code === undefined ? undefined : SUPPORT_READINESS_PHRASES[`${kind}#${c.code}`]?.[c.status];
+      return { id, status: c.status, reason: coded ?? SUPPORT_READINESS_PHRASES[kind]?.[c.status] ?? GENERIC_PHRASES[c.status] };
     }),
   };
 }

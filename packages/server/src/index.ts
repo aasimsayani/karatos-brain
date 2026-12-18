@@ -24,6 +24,7 @@ export * from "./slack-commands.js";
 export * from "./slack-events.js";
 export * from "./webhooks.js";
 export * from "./pings.js";
+export * from "./webhook-health.js";
 export * from "./slack-web.js";
 export * from "./agent-models.js";
 export * from "./agent-runtime.js";
