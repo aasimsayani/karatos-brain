@@ -1,7 +1,9 @@
 import {
   affirmPing,
   authorizeNetPing,
+  BIGCOMMERCE_REPLAY_GUARD_MS,
   bigCommercePing,
+  CLOVER_REPLAY_GUARD_MS,
   cloverPing,
   dropboxPing,
   gustoPing,
@@ -16,6 +18,7 @@ import {
 import type { PingVerifier } from "@karatos/core";
 import { missing, setting, type Env } from "./connector-factory.js";
 import { FACTORIES } from "./connectors/index.js";
+import type { WebhookReplayGuards } from "./webhook-replay.js";
 
 /**
  * Pings: webhooks that only say "something changed", from vendors whose
@@ -38,14 +41,15 @@ export interface PingAdapter {
   settings: readonly string[];
   /** Every setting the pings and the sync they prompt can't work without that this instance hasn't set. */
   needs(env: Env): string[];
-  verifier(env: Env): PingVerifier;
+  /** `replay`, when given, makes the connector's replay guard (if it has one) last across a restart. */
+  verifier(env: Env, replay?: WebhookReplayGuards): PingVerifier;
 }
 
 const unique = (names: readonly string[]) => [...new Set(names)];
 const req = (env: Env, name: string) => setting(env, name)!;
 
 /** An adapter whose sync is the connector's own factory and whose pings need `settings`. */
-function ping(id: string, settings: readonly string[], verifier: (env: Env) => PingVerifier, extra: (env: Env) => string[] = () => []): PingAdapter {
+function ping(id: string, settings: readonly string[], verifier: (env: Env, replay?: WebhookReplayGuards) => PingVerifier, extra: (env: Env) => string[] = () => []): PingAdapter {
   const factory = FACTORIES[id]!;
   return { settings, needs: (env) => unique([...factory.needs(env), ...missing(env, settings), ...extra(env)]), verifier };
 }
@@ -57,10 +61,21 @@ function ping(id: string, settings: readonly string[], verifier: (env: Env) => P
 export const PING_ADAPTERS: Readonly<Record<string, PingAdapter>> = {
   affirm: ping("affirm", ["AFFIRM_WEBHOOK_SECRET"], (env) => affirmPing({ signingSecret: req(env, "AFFIRM_WEBHOOK_SECRET") })),
   authorize_net: ping("authorize_net", ["AUTHORIZE_NET_SIGNATURE_KEY"], (env) => authorizeNetPing({ signatureKey: req(env, "AUTHORIZE_NET_SIGNATURE_KEY") })),
-  bigcommerce: ping("bigcommerce", ["BIGCOMMERCE_WEBHOOK_SECRET"], (env) => bigCommercePing({ secret: req(env, "BIGCOMMERCE_WEBHOOK_SECRET"), storeHash: req(env, "BIGCOMMERCE_STORE_HASH") })),
-  clover: ping("clover", ["CLOVER_WEBHOOK_AUTH_CODE"], (env) => {
+  bigcommerce: ping("bigcommerce", ["BIGCOMMERCE_WEBHOOK_SECRET"], (env, replay) =>
+    bigCommercePing({
+      secret: req(env, "BIGCOMMERCE_WEBHOOK_SECRET"),
+      storeHash: req(env, "BIGCOMMERCE_STORE_HASH"),
+      ...(replay ? { replayGuard: replay.guard("bigcommerce", BIGCOMMERCE_REPLAY_GUARD_MS) } : {}),
+    }),
+  ),
+  clover: ping("clover", ["CLOVER_WEBHOOK_AUTH_CODE"], (env, replay) => {
     const appId = setting(env, "CLOVER_APP_ID");
-    return cloverPing({ authCode: req(env, "CLOVER_WEBHOOK_AUTH_CODE"), merchantId: req(env, "CLOVER_MERCHANT_ID"), ...(appId !== undefined ? { appId } : {}) });
+    return cloverPing({
+      authCode: req(env, "CLOVER_WEBHOOK_AUTH_CODE"),
+      merchantId: req(env, "CLOVER_MERCHANT_ID"),
+      ...(appId !== undefined ? { appId } : {}),
+      ...(replay ? { replayGuard: replay.guard("clover", CLOVER_REPLAY_GUARD_MS) } : {}),
+    });
   }),
   // Dropbox signs pings with the app secret the sync already needs.
   dropbox: ping("dropbox", ["DROPBOX_APP_SECRET"], (env) => dropboxPing({ appSecret: req(env, "DROPBOX_APP_SECRET") })),

@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { pingJson, type PingVerifier } from "@karatos/core";
+import { pingJson, type PingVerifier, type ReplayGuard } from "@karatos/core";
 
 /**
  * BigCommerce webhooks. A notification names what changed (a scope such as
@@ -81,6 +81,8 @@ export interface BigCommerceWebhookOptions {
 export const BIGCOMMERCE_REPLAY_WINDOW_MS = 49 * 3_600_000;
 /** Clock skew allowed for a notification stamped in the future. */
 const FUTURE_SKEW_MS = 5 * 60_000;
+/** How long a lasting replay guard keeps a hash: as long as bigCommerceWebhookChange could still take its notification. */
+export const BIGCOMMERCE_REPLAY_GUARD_MS = BIGCOMMERCE_REPLAY_WINDOW_MS + FUTURE_SKEW_MS;
 const HASH = /^[0-9a-f]{40}$/;
 
 /**
@@ -141,16 +143,20 @@ export class BigCommerceWebhookDeduper {
  * header must match; then a notification for this store, for a scope the
  * connector reads, inside the replay window and not seen before prompts an
  * early incremental sync. A duplicate or another store's notification is
- * answered 200 and runs nothing.
+ * answered 200 and runs nothing. `replayGuard`, when given, takes the place
+ * of the in-memory deduper, so the hashes already taken can last across a
+ * restart; it is given the hash, never the body.
  */
-export function bigCommercePing(options: { secret: string; storeHash: string }): PingVerifier {
+export function bigCommercePing(options: { secret: string; storeHash: string; replayGuard?: ReplayGuard }): PingVerifier {
   const deduper = new BigCommerceWebhookDeduper();
+  const first = (change: BigCommerceChange, now: number) => (options.replayGuard ? options.replayGuard.firstDelivery(change.hash, now) : deduper.first(change, now));
   return {
     verifyPing(request) {
       if (!verifyBigCommerceWebhook(options.secret, request.header(BIGCOMMERCE_WEBHOOK_HEADER)).ok) return { ok: false };
       const now = request.now.getTime();
       const change = bigCommerceWebhookChange(pingJson(request.raw), { storeHash: options.storeHash, now });
-      return { ok: true, sync: change !== null && deduper.first(change, now) };
+      if (change === null) return { ok: true, sync: false };
+      return first(change, now) ? { ok: true, sync: true } : { ok: true, sync: false, replay: true };
     },
   };
 }

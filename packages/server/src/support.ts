@@ -377,7 +377,7 @@ export async function supportStatus(
               lastAcceptedAt: h.lastAcceptedAt,
               lastRejectedAt: h.lastRejectedAt,
               lastRejectedReason: h.lastRejectedReason,
-              last24h: { accepted: h.last24h.accepted, rejected: h.last24h.rejected, pings: h.last24h.pings, earlySyncs: h.last24h.earlySyncs },
+              last24h: { accepted: h.last24h.accepted, rejected: h.last24h.rejected, pings: h.last24h.pings, earlySyncs: h.last24h.earlySyncs, replays: h.last24h.replays },
             })),
     deadLetters: { total: deadLetters.reduce((n, d) => n + d.count, 0), bySource, byReason },
     events: { days, since: since.toISOString(), total: byDay.reduce((n, e) => n + e.count, 0), byDay },

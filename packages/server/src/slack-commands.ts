@@ -5,6 +5,7 @@ import { isDay } from "@karatos/retail";
 import type { BrainAppOptions, BrainOperations } from "./app.js";
 import { HttpError } from "./http.js";
 import { runHeldTask, workServiceFor, type TaskKind } from "./tasks.js";
+import type { InstanceWebhookReplay } from "./webhooks.js";
 
 /**
  * Slack as a command and approval surface: POST /v1/slack/commands takes a
@@ -56,6 +57,11 @@ export interface BrainSlackOptions {
   defer?: (work: Promise<void>) => void;
   /** Commands one member may send in RATE_WINDOW_MS. */
   rateLimit?: number;
+  /**
+   * Lasting replay guards: each signature taken is kept (as a keyed digest) so a captured command replayed after a
+   * restart is turned away as it was before. Without it, the signatures taken are kept in memory only.
+   */
+  replay?: InstanceWebhookReplay;
 }
 
 /** How far a request's timestamp may be from now, as Slack recommends. */
@@ -215,11 +221,15 @@ export function slackCommandHandler(options: BrainAppOptions, ops: BrainOperatio
     return approvals;
   };
 
+  const windowMs = 2 * SLACK_SIGNATURE_WINDOW_SECONDS * 1000;
+  const lasting = slack.replay?.guard("slack_commands", windowMs);
+
   /** Takes each signature once while it could still verify, so a captured request can't be replayed. */
   function firstUse(signature: string, at: number): boolean {
+    if (lasting) return lasting.firstDelivery(signature, at);
     for (const [key, expires] of seen) if (expires <= at) seen.delete(key);
     if (seen.has(signature)) return false;
-    seen.set(signature, at + 2 * SLACK_SIGNATURE_WINDOW_SECONDS * 1000);
+    seen.set(signature, at + windowMs);
     return true;
   }
 
@@ -316,6 +326,8 @@ export function slackCommandHandler(options: BrainAppOptions, ops: BrainOperatio
 
   return async (req: IncomingMessage): Promise<[number, unknown]> => {
     const raw = await readRaw(req, SLACK_COMMAND_MAX_BODY_BYTES);
+    // What the lasting guard kept before a restart is read first; a failed read is logged and the guard goes on in memory.
+    if (slack.replay) await slack.replay.ready();
     const at = now();
     const signature = req.headers["x-slack-signature"];
     if (!verifySlackSignature(slack.signingSecret, req.headers, raw, at) || !firstUse(String(signature), at.getTime())) {

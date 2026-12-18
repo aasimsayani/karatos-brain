@@ -390,7 +390,7 @@ describe("main: go-live readiness", () => {
     expect(delivered.check("connector.stripe.webhooks")).toMatchObject({ status: "pass", reason: "Stripe's webhooks are taken at /v1/webhooks/stripe, each checked against its signature; the last was accepted just now" });
     const support = (await (await fetch(`${base}/v1/support/status`, { headers: { authorization: `Bearer ${process.env.SUPPORT_API_KEY}` } })).json()) as SupportStatus;
     expect(support.webhooks).toEqual([
-      { id: "stripe", receivingSince: expect.any(String), lastAcceptedAt: expect.any(String), lastRejectedAt: expect.any(String), lastRejectedReason: "unauthorized", last24h: { accepted: 2, rejected: 1, pings: 0, earlySyncs: 0 } },
+      { id: "stripe", receivingSince: expect.any(String), lastAcceptedAt: expect.any(String), lastRejectedAt: expect.any(String), lastRejectedReason: "unauthorized", last24h: { accepted: 2, rejected: 1, pings: 0, earlySyncs: 0, replays: 0 } },
     ]);
     expect(first.check("verify")).toMatchObject({ status: "warn" });
     expect(first.check("monitoring")?.status).toBe("pass");

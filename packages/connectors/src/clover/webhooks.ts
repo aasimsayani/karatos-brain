@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { pingJson, type PingVerifier } from "@karatos/core";
+import { pingJson, type PingVerifier, type ReplayGuard } from "@karatos/core";
 import { CLOVER_ID } from "./client.js";
 
 /**
@@ -72,6 +72,8 @@ export interface CloverWebhookOptions {
 export const CLOVER_REPLAY_WINDOW_MS = 24 * 3_600_000;
 /** Clock skew allowed for a notification stamped in the future. */
 const FUTURE_SKEW_MS = 5 * 60_000;
+/** How long a lasting replay guard keeps a change's key: as long as cloverWebhookChanges could still take it. */
+export const CLOVER_REPLAY_GUARD_MS = CLOVER_REPLAY_WINDOW_MS + FUTURE_SKEW_MS;
 const OPERATIONS = { CREATE: "create", UPDATE: "update", DELETE: "delete" } as const;
 const MAX_CHANGES = 1000;
 
@@ -133,17 +135,24 @@ export class CloverWebhookDeduper {
  * so it is answered 401 like any other unauthenticated request: the code is
  * never shown or logged (see docs/webhooks.md).
  */
-export function cloverPing(options: { authCode: string; merchantId: string; appId?: string }): PingVerifier {
+export function cloverPing(options: { authCode: string; merchantId: string; appId?: string; replayGuard?: ReplayGuard }): PingVerifier {
   const deduper = new CloverWebhookDeduper();
+  // A lasting replay guard, when given, takes the place of the in-memory deduper; it is given each change's key, never the body.
+  const fresh = (changes: CloverChange[], now: number) => {
+    const guard = options.replayGuard;
+    return guard ? changes.filter((c) => guard.firstDelivery(c.key, now)) : deduper.fresh(changes);
+  };
   return {
     verifyPing(request) {
       if (!verifyCloverWebhook(options.authCode, request.header("x-clover-auth")).ok) return { ok: false };
+      const now = request.now.getTime();
       const changes = cloverWebhookChanges(pingJson(request.raw), {
         merchantId: options.merchantId,
-        now: request.now.getTime(),
+        now,
         ...(options.appId !== undefined ? { appId: options.appId } : {}),
       });
-      return { ok: true, sync: deduper.fresh(changes).length > 0 };
+      if (changes.length === 0) return { ok: true, sync: false };
+      return fresh(changes, now).length > 0 ? { ok: true, sync: true } : { ok: true, sync: false, replay: true };
     },
   };
 }
