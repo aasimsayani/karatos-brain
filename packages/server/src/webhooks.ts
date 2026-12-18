@@ -8,6 +8,7 @@ import {
   formWebhookEvents,
   resolveFormProfile,
   slackUrlVerification,
+  SQUARE_REPLAY_WINDOW_MS,
   SquareReplayGuard,
   squareNotification,
   verifyDocusignConnect,
@@ -21,8 +22,11 @@ import {
   verifyWixWebhook,
   verifyWooCommerceWebhook,
   WIX_MAX_WEBHOOK_BYTES,
+  WIX_REPLAY_WINDOW_MS,
   wixWebhookKey,
   WixReplayGuard,
+  WOOCOMMERCE_REPLAY_WINDOW_MS,
+  wooCommerceDeliveryId,
   WooCommerceReplayGuard,
   type AttentiveConnector,
   type MetaConnector,
@@ -32,6 +36,7 @@ import { missing, setting, type ConnectorStore, type Env } from "./connector-fac
 import { FACTORIES } from "./connectors/index.js";
 import { PING_ADAPTERS, type PingOutcome } from "./pings.js";
 import type { WebhookHealth, WebhookHealthOutcome } from "./webhook-health.js";
+import type { WebhookReplayGuards } from "./webhook-replay.js";
 
 /**
  * The instance's inbound webhook route: POST /v1/webhooks/<integration id>.
@@ -57,6 +62,12 @@ import type { WebhookHealth, WebhookHealthOutcome } from "./webhook-health.js";
  * sent at once, and the sync runner is asked for an early incremental sync of
  * that connector, coalesced and capped (see pings.ts). Nothing from a ping's
  * body is stored.
+ *
+ * Replay guards (Square, Wix, WooCommerce, and the BigCommerce and Clover
+ * pings) take each delivery id once while the vendor could still send it.
+ * Given a lasting store (see webhook-replay.ts), what they take is kept as a
+ * keyed digest and read back before the first delivery after a restart, so a
+ * replay is answered and counted the same either side of one.
  *
  * Each answer is counted in the instance's delivery health (see
  * webhook-health.ts): when a delivery was last accepted, when one was last
@@ -105,8 +116,11 @@ export type WebhookCheck =
   | { ok: true; answer: WebhookAnswer }
   /** A verified delivery the connector's replay guard has already seen. Answered 200; nothing is processed. */
   | { ok: true; replay: true }
-  /** A verified ping. When `ping` is true, an early sync of the integration is asked for; nothing from the body is kept. */
-  | { ok: true; ping: boolean }
+  /**
+   * A verified ping. When `ping` is true, an early sync of the integration is asked for; nothing from the body is kept.
+   * `replay` is true when the connector's replay guard had already taken it.
+   */
+  | { ok: true; ping: boolean; replay?: boolean }
   /** A verified delivery. `events` parses it and runs the connector's own code; a throw is dead-lettered. */
   | { ok: true; events: () => unknown[] };
 
@@ -125,7 +139,15 @@ export interface WebhookReceiver {
 export interface WebhookAdapter {
   /** Every setting the receiver can't work without that this instance hasn't set, by name. */
   needs(env: Env): string[];
-  make(env: Env, store?: ConnectorStore): Promise<WebhookReceiver>;
+  /** `replay`, when given, makes the receiver's replay guards last across a restart; without it they are in memory. */
+  make(env: Env, store?: ConnectorStore, replay?: WebhookReplayGuards): Promise<WebhookReceiver>;
+}
+
+/** A guard's first-delivery check: the lasting one when given, else the connector's own in memory. */
+function firstDeliveryOf(replay: WebhookReplayGuards | undefined, integration: string, windowMs: number, inMemory: { firstDelivery(id: string): boolean }) {
+  if (!replay) return (id: string, _at: Date) => inMemory.firstDelivery(id);
+  const guard = replay.guard(integration, windowMs);
+  return (id: string, at: Date) => guard.firstDelivery(id, at.getTime());
 }
 
 const parse = (raw: Buffer): unknown => parseJsonWithoutNul(raw.toString("utf8"));
@@ -145,13 +167,17 @@ const unique = (names: readonly string[]) => [...new Set(names)];
  * connector's own settings plus the webhook's signing settings, and makes
  * the connector once with the same factory the sync uses.
  */
-function withConnector<C extends Connector = Connector>(id: string, signing: readonly string[], build: (env: Env, connector: C) => Omit<WebhookReceiver, "source">): WebhookAdapter {
+function withConnector<C extends Connector = Connector>(
+  id: string,
+  signing: readonly string[],
+  build: (env: Env, connector: C, replay: WebhookReplayGuards | undefined) => Omit<WebhookReceiver, "source">,
+): WebhookAdapter {
   const factory = FACTORIES[id]!;
   return {
     needs: (env) => unique([...factory.needs(env), ...missing(env, signing)]),
-    make: async (env, store) => {
+    make: async (env, store, replay) => {
       const connector = (await factory.make(env, store)) as C;
-      return { source: connector.source, ...build(env, connector) };
+      return { source: connector.source, ...build(env, connector, replay) };
     },
   };
 }
@@ -253,12 +279,12 @@ export const WEBHOOK_ADAPTERS: Readonly<Record<string, WebhookAdapter>> = {
 
   square: {
     needs: (env) => unique([...FACTORIES.square!.needs(env), ...missing(env, ["SQUARE_WEBHOOK_SIGNATURE_KEY"]), ...(setting(env, "SQUARE_WEBHOOK_URL") || setting(env, "PUBLIC_BASE_URL") ? [] : ["PUBLIC_BASE_URL"])]),
-    make: async (env, store) => {
+    make: async (env, store, replay) => {
       const c = await FACTORIES.square!.make(env, store);
       const key = setting(env, "SQUARE_WEBHOOK_SIGNATURE_KEY")!;
       // Square signs the notification URL with the body: the subscription's URL exactly as set, or this instance's public one.
       const fixedUrl = setting(env, "SQUARE_WEBHOOK_URL");
-      const guard = new SquareReplayGuard();
+      const first = firstDeliveryOf(replay, "square", SQUARE_REPLAY_WINDOW_MS, new SquareReplayGuard());
       return {
         source: c.source,
         maxBytes: WEBHOOK_MAX_BODY_BYTES,
@@ -270,7 +296,7 @@ export const WEBHOOK_ADAPTERS: Readonly<Record<string, WebhookAdapter>> = {
           } catch {
             eventId = undefined;
           }
-          if (eventId !== undefined && !guard.firstDelivery(eventId)) return { ok: true, replay: true };
+          if (eventId !== undefined && !first(eventId, d.now)) return { ok: true, replay: true };
           return { ok: true, events: events(c, () => parse(d.raw)) };
         },
       };
@@ -285,31 +311,33 @@ export const WEBHOOK_ADAPTERS: Readonly<Record<string, WebhookAdapter>> = {
     };
   }),
 
-  wix: withConnector("wix", ["WIX_WEBHOOK_PUBLIC_KEY"], (env, c) => {
+  wix: withConnector("wix", ["WIX_WEBHOOK_PUBLIC_KEY"], (env, c, replay) => {
     const key = wixWebhookKey(setting(env, "WIX_WEBHOOK_PUBLIC_KEY"));
     if (!key) throw new Error("WIX_WEBHOOK_PUBLIC_KEY isn't an RSA public key");
     const instanceId = setting(env, "WIX_INSTANCE_ID")!;
-    const guard = new WixReplayGuard();
+    const first = firstDeliveryOf(replay, "wix", WIX_REPLAY_WINDOW_MS, new WixReplayGuard());
     return {
       maxBytes: WIX_MAX_WEBHOOK_BYTES,
       receive: (d) => {
         const check = verifyWixWebhook(key, d.raw, { instanceId, now: d.now });
         if (!check.ok) return { ok: false };
-        if (!guard.firstDelivery(check.delivery.eventId)) return { ok: true, replay: true };
+        // The id is checked by verifyWixWebhook; Wix's event ids are GUIDs, the same in either case.
+        if (!first(check.delivery.eventId.toLowerCase(), d.now)) return { ok: true, replay: true };
         return { ok: true, events: events(c, () => check.delivery) };
       },
     };
   }),
 
-  woocommerce: withConnector("woocommerce", ["WOOCOMMERCE_WEBHOOK_SECRET"], (env, c) => {
+  woocommerce: withConnector("woocommerce", ["WOOCOMMERCE_WEBHOOK_SECRET"], (env, c, replay) => {
     const secret = setting(env, "WOOCOMMERCE_WEBHOOK_SECRET")!;
-    const guard = new WooCommerceReplayGuard();
+    const first = firstDeliveryOf(replay, "woocommerce", WOOCOMMERCE_REPLAY_WINDOW_MS, new WooCommerceReplayGuard());
     return {
       maxBytes: WEBHOOK_MAX_BODY_BYTES,
       receive: (d) => {
         if (!verifyWooCommerceWebhook(secret, d.raw, d.header("x-wc-webhook-signature")).ok) return { ok: false };
-        // The connector's guard takes each delivery id once; a delivery without a readable one is treated as already seen.
-        if (!guard.firstDelivery(d.header("x-wc-webhook-delivery-id"))) return { ok: true, replay: true };
+        // Each delivery id is taken once; a delivery without a readable one is treated as already seen.
+        const deliveryId = wooCommerceDeliveryId(d.header("x-wc-webhook-delivery-id"));
+        if (deliveryId === undefined || !first(deliveryId, d.now)) return { ok: true, replay: true };
         return { ok: true, events: events(c, () => ({ topic: d.header("x-wc-webhook-topic") ?? "", payload: parseOrText(d.raw) })) };
       },
     };
@@ -324,8 +352,8 @@ function pingWebhookAdapter(id: string): WebhookAdapter {
   const adapter = PING_ADAPTERS[id]!;
   return {
     needs: (env) => adapter.needs(env),
-    make: async (env) => {
-      const verifier = adapter.verifier(env);
+    make: async (env, _store, replay) => {
+      const verifier = adapter.verifier(env, replay);
       return {
         source: id,
         maxBytes: PING_MAX_BODY_BYTES,
@@ -333,7 +361,8 @@ function pingWebhookAdapter(id: string): WebhookAdapter {
         receive: (d) => {
           const check = verifier.verifyPing({ method: d.method, raw: d.raw, header: d.header, query: d.query, publicUrl: d.publicUrl, now: d.now });
           if (!check.ok) return { ok: false };
-          return "answer" in check ? { ok: true, answer: check.answer } : { ok: true, ping: check.sync };
+          if ("answer" in check) return { ok: true, answer: check.answer };
+          return check.replay === true ? { ok: true, ping: false, replay: true } : { ok: true, ping: check.sync };
         },
       };
     },
@@ -362,13 +391,20 @@ export interface InstanceWebhooks {
   pings: string[];
 }
 
+/** Lasting replay guards as the route uses them: the guards, and a read of what they kept before a restart. */
+export interface InstanceWebhookReplay extends WebhookReplayGuards {
+  /** Reads back what was kept, once; never rejects. Awaited before each receiver is handed a delivery. */
+  ready(): Promise<void>;
+}
+
 /**
  * Works out, once at startup, which integrations' deliveries the route
  * takes. Each receiver is made the first time a delivery arrives and kept,
  * so its replay guard lasts; a receiver that fails to build is tried again on
- * the next delivery.
+ * the next delivery. With `replay`, the guards last across a restart too:
+ * what they kept is read back before a receiver is handed a delivery.
  */
-export function instanceWebhooks(enabled: readonly string[], env: Env, store?: ConnectorStore): InstanceWebhooks {
+export function instanceWebhooks(enabled: readonly string[], env: Env, store?: ConnectorStore, replay?: InstanceWebhookReplay): InstanceWebhooks {
   const receivers: Record<string, () => Promise<WebhookReceiver>> = {};
   const skipped: SkippedWebhook[] = [];
   const pings: string[] = [];
@@ -382,13 +418,14 @@ export function instanceWebhooks(enabled: readonly string[], env: Env, store?: C
     }
     if (Object.hasOwn(PING_ADAPTERS, id)) pings.push(id);
     let made: Promise<WebhookReceiver> | null = null;
-    receivers[id] = () => {
-      made ??= adapter.make(env, store).catch((error: unknown) => {
+    const receiver = () => {
+      made ??= adapter.make(env, store, replay).catch((error: unknown) => {
         made = null;
         throw error;
       });
       return made;
     };
+    receivers[id] = replay ? () => replay.ready().then(receiver) : receiver;
   }
   return { receivers, skipped, pings };
 }
@@ -591,12 +628,12 @@ export function webhookHandler(options: BrainWebhookOptions) {
           outcome = "failed";
         }
       }
-      note(id, "ping", at);
-      log({ integration: id, outcome: `ping_${outcome}`, status: 200 });
+      note(id, check.replay === true ? "ping_replay" : "ping", at);
+      log({ integration: id, outcome: check.replay === true ? "ping_replay" : `ping_${outcome}`, status: 200 });
       return { status: 200, json: { received: true } };
     }
     if ("replay" in check) {
-      note(id, "accepted", at);
+      note(id, "replay", at);
       log({ integration: id, outcome: "replay", status: 200, events: 0 });
       return { status: 200, json: { received: true } };
     }

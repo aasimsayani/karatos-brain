@@ -12,8 +12,11 @@ import { webhookHealthHour, WEBHOOK_HEALTH_MAX_EARLY_SYNCS } from "@karatos/core
  * a body, a header, a signature, a secret or a delivery id.
  */
 
-/** How the route answered one delivery, as delivery health counts it. A ping is a verified delivery, so it is accepted too. */
-export type WebhookHealthOutcome = "accepted" | "ping" | WebhookRejectReason;
+/**
+ * How the route answered one delivery, as delivery health counts it. A ping is a verified delivery, so it is accepted
+ * too; so is a replay (a verified delivery a replay guard had already taken), which is also counted as a replay.
+ */
+export type WebhookHealthOutcome = "accepted" | "ping" | "replay" | "ping_replay" | WebhookRejectReason;
 
 export interface WebhookHealthOptions {
   store: WebhookHealthStore;
@@ -53,7 +56,7 @@ export function createWebhookHealth(options: WebhookHealthOptions) {
 
   function count(p: Pending, at: number, key: keyof WebhookHealthCounts): void {
     const hour = webhookHealthHour(new Date(at));
-    const c = p.hours.get(hour) ?? { accepted: 0, rejected: 0, pings: 0, earlySyncs: 0 };
+    const c = p.hours.get(hour) ?? { accepted: 0, rejected: 0, pings: 0, earlySyncs: 0, replays: 0 };
     c[key]++;
     p.hours.set(hour, c);
   }
@@ -90,9 +93,10 @@ export function createWebhookHealth(options: WebhookHealthOptions) {
     record(id: string, outcome: WebhookHealthOutcome, at: Date = now()): void {
       const t = at.getTime();
       const p = entry(id, t);
-      if (outcome === "accepted" || outcome === "ping") {
+      if (outcome === "accepted" || outcome === "ping" || outcome === "replay" || outcome === "ping_replay") {
         count(p, t, "accepted");
-        if (outcome === "ping") count(p, t, "pings");
+        if (outcome === "ping" || outcome === "ping_replay") count(p, t, "pings");
+        if (outcome === "replay" || outcome === "ping_replay") count(p, t, "replays");
         p.lastAcceptedAt = Math.max(p.lastAcceptedAt ?? t, t);
       } else {
         count(p, t, "rejected");

@@ -63,8 +63,11 @@ export type PingCheck =
   | { ok: false }
   /** A handshake, answered as the connector says; nothing runs. */
   | { ok: true; answer: PingAnswer }
-  /** A verified ping. `sync` says whether it names something this instance reads, so an early sync is worth running. */
-  | { ok: true; sync: boolean };
+  /**
+   * A verified ping. `sync` says whether it names something this instance reads, so an early sync is worth running.
+   * `replay` is true when the connector's replay guard had already taken it (sync is then false).
+   */
+  | { ok: true; sync: boolean; replay?: boolean };
 
 /**
  * A connector's check of its vendor's pings. It runs on the request, so it

@@ -73,8 +73,9 @@ export const SQUARE_REPLAY_WINDOW_MS = 25 * 3_600_000;
 
 /**
  * Remembers recent event IDs so a redelivered or replayed notification is
- * handled once. In memory only: the event keys stop a replay from storing
- * anything twice even after a restart.
+ * handled once. In memory only; the instance's webhook route keeps a
+ * lasting guard instead (see docs/webhooks.md#replays), and the event keys
+ * stop a replay from storing anything twice even after a restart.
  */
 export class SquareReplayGuard {
   private readonly seen = new Map<string, number>();

@@ -16,6 +16,7 @@ interface HealthRow {
   rejected: string | number;
   pings: string | number;
   synced: string | number;
+  replays: string | number;
 }
 
 const HOUR_MS = 3_600_000;
@@ -70,22 +71,23 @@ export class PostgresWebhookHealthStore implements WebhookHealthStore {
       ],
     );
     // One entry per hour, so no row is updated twice by one statement.
-    const hours = new Map<string, { accepted: number; rejected: number; pings: number; earlySyncs: number }>();
+    const hours = new Map<string, { accepted: number; rejected: number; pings: number; earlySyncs: number; replays: number }>();
     for (const h of u.hours ?? []) {
       const hour = webhookHealthHour(h.hour);
-      const c = hours.get(hour) ?? { accepted: 0, rejected: 0, pings: 0, earlySyncs: 0 };
-      hours.set(hour, { accepted: c.accepted + h.accepted, rejected: c.rejected + h.rejected, pings: c.pings + h.pings, earlySyncs: c.earlySyncs + h.earlySyncs });
+      const c = hours.get(hour) ?? { accepted: 0, rejected: 0, pings: 0, earlySyncs: 0, replays: 0 };
+      hours.set(hour, { accepted: c.accepted + h.accepted, rejected: c.rejected + h.rejected, pings: c.pings + h.pings, earlySyncs: c.earlySyncs + h.earlySyncs, replays: c.replays + h.replays });
     }
     if (hours.size) {
       await this.db.query(
-        `insert into webhook_health_hours (organization_id, integration, hour, accepted, rejected, pings, early_syncs)
-           select $1, $2, (h->>'hour')::timestamptz, (h->>'accepted')::integer, (h->>'rejected')::integer, (h->>'pings')::integer, (h->>'earlySyncs')::integer
+        `insert into webhook_health_hours (organization_id, integration, hour, accepted, rejected, pings, early_syncs, replays)
+           select $1, $2, (h->>'hour')::timestamptz, (h->>'accepted')::integer, (h->>'rejected')::integer, (h->>'pings')::integer, (h->>'earlySyncs')::integer, (h->>'replays')::integer
              from jsonb_array_elements($3::jsonb) h
          on conflict (organization_id, integration, hour) do update set
            accepted = webhook_health_hours.accepted + excluded.accepted,
            rejected = webhook_health_hours.rejected + excluded.rejected,
            pings = webhook_health_hours.pings + excluded.pings,
-           early_syncs = webhook_health_hours.early_syncs + excluded.early_syncs`,
+           early_syncs = webhook_health_hours.early_syncs + excluded.early_syncs,
+           replays = webhook_health_hours.replays + excluded.replays`,
         [u.organizationId, u.integration, json([...hours].map(([hour, c]) => ({ hour, ...c })))],
       );
     }
@@ -102,7 +104,7 @@ export class PostgresWebhookHealthStore implements WebhookHealthStore {
       `select w.integration, w.receiving_since, w.last_accepted_at, w.last_rejected_at, w.last_rejected_reason, w.rate_window_start, w.rate_count,
               array_to_json(w.early_syncs)::text as early_syncs,
               coalesce(sum(h.accepted), 0) as accepted, coalesce(sum(h.rejected), 0) as rejected,
-              coalesce(sum(h.pings), 0) as pings, coalesce(sum(h.early_syncs), 0) as synced
+              coalesce(sum(h.pings), 0) as pings, coalesce(sum(h.early_syncs), 0) as synced, coalesce(sum(h.replays), 0) as replays
          from webhook_health w
          left join webhook_health_hours h
            on h.organization_id = w.organization_id and h.integration = w.integration and h.hour >= $2::timestamptz and h.hour <= $3::timestamptz
@@ -119,7 +121,7 @@ export class PostgresWebhookHealthStore implements WebhookHealthStore {
         lastAcceptedAt: isoOrNull(r.last_accepted_at),
         lastRejectedAt: isoOrNull(r.last_rejected_at),
         lastRejectedReason: r.last_rejected_reason,
-        last24h: { accepted: Number(r.accepted), rejected: Number(r.rejected), pings: Number(r.pings), earlySyncs: Number(r.synced) },
+        last24h: { accepted: Number(r.accepted), rejected: Number(r.rejected), pings: Number(r.pings), earlySyncs: Number(r.synced), replays: Number(r.replays) },
         rateWindow: r.rate_window_start === null ? null : { start: iso(r.rate_window_start), count: Number(r.rate_count) },
         earlySyncs: early.map(iso).sort(),
       };
