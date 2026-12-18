@@ -31,6 +31,7 @@ import { DeadLetteredError, type BrainPipeline, type Connector, type MemoryStore
 import { missing, setting, type ConnectorStore, type Env } from "./connector-factory.js";
 import { FACTORIES } from "./connectors/index.js";
 import { PING_ADAPTERS, type PingOutcome } from "./pings.js";
+import type { WebhookHealth, WebhookHealthOutcome } from "./webhook-health.js";
 
 /**
  * The instance's inbound webhook route: POST /v1/webhooks/<integration id>.
@@ -56,6 +57,12 @@ import { PING_ADAPTERS, type PingOutcome } from "./pings.js";
  * sent at once, and the sync runner is asked for an early incremental sync of
  * that connector, coalesced and capped (see pings.ts). Nothing from a ping's
  * body is stored.
+ *
+ * Each answer is counted in the instance's delivery health (see
+ * webhook-health.ts): when a delivery was last accepted, when one was last
+ * turned away and the category why, and counts by the hour. It is written
+ * after the answer, and a failed write never changes the answer. The rate
+ * window is kept there too, so the per-minute limit lasts across a restart.
  *
  * The route only receives: it never calls a vendor and performs no write.
  * Handshakes (Meta's verification GET, Slack's url_verification) are
@@ -419,6 +426,11 @@ export interface BrainWebhookSettings {
    * wait: the sync it asks for runs after the answer is sent. Without it a ping is answered and nothing runs.
    */
   onPing?: (id: string) => PingOutcome;
+  /**
+   * Delivery health: each answer is counted there, and the rate windows are kept and restored from it. Absent: nothing
+   * is recorded and the rate limit starts afresh on each restart.
+   */
+  health?: WebhookHealth;
 }
 
 export interface BrainWebhookOptions extends BrainWebhookSettings {
@@ -480,16 +492,27 @@ export function webhookHandler(options: BrainWebhookOptions) {
   const log = options.log ?? ((fields) => console.log(JSON.stringify({ msg: "webhook", ...fields })));
   const limit = options.rateLimitPerMinute ?? DEFAULT_WEBHOOK_RATE_LIMIT;
   const windows = new Map<string, { start: number; count: number }>();
+  const health = options.health;
+  // The rate windows recorded before a restart, read once, on the first delivery, and never in the way of one later.
+  let restored: Promise<void> | null = null;
+  const restoreRates = (h: WebhookHealth) =>
+    (restored ??= h.load().then((records) => {
+      for (const r of records) if (r.rateWindow) windows.set(r.integration, { start: Date.parse(r.rateWindow.start), count: r.rateWindow.count });
+    }));
 
   function withinRate(id: string, at: number): boolean {
-    const w = windows.get(id);
-    if (!w || at - w.start >= WEBHOOK_RATE_WINDOW_MS) {
-      windows.set(id, { start: at, count: 1 });
-      return true;
+    let w = windows.get(id);
+    if (!w || at - w.start >= WEBHOOK_RATE_WINDOW_MS || at < w.start) {
+      w = { start: at, count: 0 };
+      windows.set(id, w);
     }
     w.count++;
+    health?.rate(id, w);
     return w.count <= limit;
   }
+
+  /** Counts an answer in delivery health. Never throws, never waits. */
+  const note = (id: string, outcome: WebhookHealthOutcome, at: Date) => health?.record(id, outcome, at);
 
   async function handle(req: IncomingMessage, path: string, query: URLSearchParams): Promise<Reply> {
     const id = integrationId(path.slice(WEBHOOK_PATH_PREFIX.length));
@@ -501,7 +524,9 @@ export function webhookHandler(options: BrainWebhookOptions) {
       log({ integration: id, outcome: "method_not_allowed", status: 405 });
       return { status: 405, json: { error: "method not allowed" } };
     }
+    if (health) await restoreRates(health);
     if (!withinRate(id, at.getTime())) {
+      note(id, "rate_limited", at);
       log({ integration: id, outcome: "rate_limited", status: 429 });
       return { status: 429, json: { error: "too many requests" }, headers: { "retry-after": "60" } };
     }
@@ -509,6 +534,7 @@ export function webhookHandler(options: BrainWebhookOptions) {
     try {
       receiver = await make();
     } catch (error) {
+      note(id, "processing_failed", at);
       log({ integration: id, outcome: "unavailable", status: 503, error: error instanceof Error ? error.name : "unknown" });
       return { status: 503, json: { error: "unavailable" } };
     }
@@ -527,6 +553,7 @@ export function webhookHandler(options: BrainWebhookOptions) {
       raw = await readBody(req, receiver.maxBytes);
     } catch (error) {
       if (!(error instanceof TooLarge)) throw error;
+      note(id, "too_large", at);
       log({ integration: id, outcome: "too_large", status: 413 });
       return { status: 413, json: { error: "request body too large" }, headers: { connection: "close" } };
     }
@@ -545,10 +572,12 @@ export function webhookHandler(options: BrainWebhookOptions) {
       check = { ok: false };
     }
     if (!check.ok) {
+      note(id, "unauthorized", at);
       log({ integration: id, outcome: "rejected", status: 401 });
       return { status: 401, json: { error: "unauthorized" } };
     }
     if ("answer" in check) {
+      note(id, check.answer.status === 200 ? "accepted" : "unauthorized", at);
       log({ integration: id, outcome: check.answer.status === 200 ? "handshake" : "handshake_rejected", status: check.answer.status });
       return answerReply(check.answer);
     }
@@ -562,10 +591,12 @@ export function webhookHandler(options: BrainWebhookOptions) {
           outcome = "failed";
         }
       }
+      note(id, "ping", at);
       log({ integration: id, outcome: `ping_${outcome}`, status: 200 });
       return { status: 200, json: { received: true } };
     }
     if ("replay" in check) {
+      note(id, "accepted", at);
       log({ integration: id, outcome: "replay", status: 200, events: 0 });
       return { status: 200, json: { received: true } };
     }
@@ -603,12 +634,15 @@ export function webhookHandler(options: BrainWebhookOptions) {
           receivedAt: at.toISOString(),
         });
       } catch (stored) {
+        note(id, "processing_failed", at);
         log({ integration: id, outcome: "failed", status: 500, error: name, deadLetter: stored instanceof Error ? stored.name : "unknown" });
         return { status: 500, json: { error: "internal error" } };
       }
+      note(id, "processing_failed", at);
       log({ integration: id, outcome: "dead_lettered", status: 200, ...counts, error: name });
       return { status: 200, json: { received: true } };
     }
+    note(id, "accepted", at);
     log({ integration: id, outcome: "accepted", status: 200, ...counts });
     return { status: 200, json: { received: true } };
   }

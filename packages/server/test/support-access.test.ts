@@ -469,6 +469,7 @@ describe("GET /v1/support/status", () => {
       },
       docSearch: DOC_SEARCH_STATUS,
       fileSearch: FILE_SEARCH_STATUS,
+      webhooks: null,
       deadLetters: { total: 4, bySource: { shopify: 2, other: 1, unknown: 1 }, byReason: { validation_failed: 3, other: 1 } },
       events: {
         days: 14,

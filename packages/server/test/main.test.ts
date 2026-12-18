@@ -267,7 +267,7 @@ describe("main: clienteling, buying and finance day limits", () => {
     // The support key sees each tunable rule setting's value and whether it is the default: settings, nothing more.
     const status = (await (await fetch(`${base}/v1/support/status`, { headers: { authorization: `Bearer ${process.env.SUPPORT_API_KEY}` } })).json()) as SupportStatus;
     expect(Object.keys(status).sort()).toEqual(
-      ["deadLetters", "departments", "docSearch", "events", "fileSearch", "instance", "integrations", "limits", "migrations", "reasoning", "retention", "settings"].sort(),
+      ["deadLetters", "departments", "docSearch", "events", "fileSearch", "instance", "integrations", "limits", "migrations", "reasoning", "retention", "settings", "webhooks"].sort(),
     );
     const tuned = (value: number, fallback: number) => ({ value, default: fallback, isDefault: value === fallback });
     expect(status.limits).toEqual({
@@ -361,7 +361,7 @@ describe("main: go-live readiness", () => {
     expect(first.verdict).toBe("not_ready");
     expect(first.check("connector.shopify.settings")).toMatchObject({ status: "fail", reason: "Shopify isn't syncing: missing SHOPIFY_SHOP_DOMAIN" });
     expect(first.check("connector.stripe.import")?.status).toBe("fail");
-    expect(first.check("connector.stripe.webhooks")).toMatchObject({ status: "pass", reason: "Stripe's webhooks are taken at /v1/webhooks/stripe, each checked against its signature" });
+    expect(first.check("connector.stripe.webhooks")).toMatchObject({ status: "pass", reason: "Stripe's webhooks are taken at /v1/webhooks/stripe, each checked against its signature; none has arrived yet" });
     expect(first.check("connector.shopify.webhooks")).toMatchObject({ status: "not_applicable" });
     expect(first.check("connector.shopify.webhooks")?.reason).toContain("SHOPIFY_WEBHOOK_SECRET");
 
@@ -377,6 +377,21 @@ describe("main: go-live readiness", () => {
     expect((await deliver("/v1/webhooks/shopify", {})).status).toBe(404);
     const stored = await db.current!.query<{ n: number }>("select count(*)::int as n from events where organization_id = $1 and source = 'stripe'", [process.env.ORGANIZATION_ID]);
     expect(stored.rows[0]!.n).toBe(1);
+    // Each answer is counted in the database's delivery health, after the answer: two accepted, one unauthorized.
+    await vi.waitFor(async () => {
+      const health = await db.current!.query<{ integration: string; last_rejected_reason: string; accepted: number; rejected: number }>(
+        `select w.integration, w.last_rejected_reason, sum(h.accepted)::int as accepted, sum(h.rejected)::int as rejected
+           from webhook_health w join webhook_health_hours h using (organization_id, integration) where w.organization_id = $1 group by 1, 2`,
+        [process.env.ORGANIZATION_ID],
+      );
+      expect(health.rows).toEqual([{ integration: "stripe", last_rejected_reason: "unauthorized", accepted: 2, rejected: 1 }]);
+    });
+    const delivered = await readiness();
+    expect(delivered.check("connector.stripe.webhooks")).toMatchObject({ status: "pass", reason: "Stripe's webhooks are taken at /v1/webhooks/stripe, each checked against its signature; the last was accepted just now" });
+    const support = (await (await fetch(`${base}/v1/support/status`, { headers: { authorization: `Bearer ${process.env.SUPPORT_API_KEY}` } })).json()) as SupportStatus;
+    expect(support.webhooks).toEqual([
+      { id: "stripe", receivingSince: expect.any(String), lastAcceptedAt: expect.any(String), lastRejectedAt: expect.any(String), lastRejectedReason: "unauthorized", last24h: { accepted: 2, rejected: 1, pings: 0, earlySyncs: 0 } },
+    ]);
     expect(first.check("verify")).toMatchObject({ status: "warn" });
     expect(first.check("monitoring")?.status).toBe("pass");
     // A Supabase database whose operator hasn't said the host takes backups, and has recorded none.

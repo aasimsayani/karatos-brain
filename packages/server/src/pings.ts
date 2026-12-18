@@ -25,6 +25,8 @@ import { FACTORIES } from "./connectors/index.js";
  * read-only sync the schedule runs, under the same lock. Pings close together
  * are coalesced and early syncs are capped per hour, so a burst of pings
  * makes at most one sync and a noisy vendor can't keep a connector syncing.
+ * The early syncs' start times are kept in delivery health (onStarted) and
+ * restored after a restart, so the hourly cap lasts across one.
  *
  * Nothing here calls a vendor: a verifier compares a signature or token from
  * the instance's own settings, and the sync runs after the answer is sent.
@@ -113,6 +115,11 @@ export interface PingSchedulerOptions {
   clearTimer?: (timer: unknown) => void;
   /** Receives each log line's fields: ids and outcomes only. */
   log?: (fields: Record<string, unknown>) => void;
+  /**
+   * Told each time an early sync starts, with the start times the hourly cap now counts, so delivery health can keep
+   * them and restore() them after a restart. It must not wait; a throw is ignored.
+   */
+  onStarted?: (id: string, startTimes: number[]) => void;
 }
 
 /**
@@ -155,6 +162,11 @@ export function createPingScheduler(options: PingSchedulerOptions) {
       return;
     }
     times.push(at);
+    try {
+      options.onStarted?.(id, [...times]);
+    } catch {
+      // Delivery health is best-effort; the sync has started either way.
+    }
     log({ integration: id, outcome: "sync_started" });
     run.catch((error: unknown) => log({ integration: id, outcome: "sync_failed", error: error instanceof Error ? error.name : "unknown" }));
   }
@@ -168,6 +180,17 @@ export function createPingScheduler(options: PingSchedulerOptions) {
         setTimer(() => fire(id), options.debounceMs),
       );
       return "scheduled";
+    },
+    /**
+     * Adds early-sync start times kept before a restart, so the hourly cap counts them. The debounce window isn't
+     * restored: the sync runner starts a full round as soon as the instance starts, which reads whatever an early sync
+     * that was waiting would have.
+     */
+    restore(id: string, startTimes: readonly number[]): void {
+      const at = now();
+      // NaN and times still to come are left out; recent() drops those more than an hour old.
+      const merged = new Set([...(started.get(id) ?? []), ...startTimes.filter((t) => t <= at)]);
+      started.set(id, [...merged].sort((a, b) => a - b));
     },
     /** Early syncs started for `id` in the last hour. */
     startedLastHour: (id: string) => recent(id, now()).length,

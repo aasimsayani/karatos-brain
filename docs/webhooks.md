@@ -16,7 +16,7 @@ The route only receives. It never calls a vendor and performs no write: a delive
 2. Set `PUBLIC_BASE_URL` to that address as vendors see it, such as `https://brain.example.test`. It must be https, with no query or fragment; a path is kept, for an instance served under one (`https://example.test/brain`). The instance never works the address out from the request's `Host` or `X-Forwarded-*` headers.
 3. Turn the integration on (`ENABLED_INTEGRATIONS`) and set its settings and its webhook secret, listed below.
 4. Restart the instance (or run `scripts/install.sh` again), then register `PUBLIC_BASE_URL/v1/webhooks/<integration>` with the vendor, as below.
-5. Check `GET /v1/readiness`: `connector.<id>.webhooks` passes once the route takes that integration's deliveries (or, for a notification-only connector, its pings), and warns when one webhook setting is set but another it needs isn't. The startup log names each turned-on integration whose webhooks are off and what they still need, never a value.
+5. Check `GET /v1/readiness`: `connector.<id>.webhooks` passes once the route takes that integration's deliveries (or, for a notification-only connector, its pings), and warns when one webhook setting is set but another it needs isn't. After the vendor's first delivery it says when the last one was accepted, and it warns when deliveries stop arriving or are all turned away: see [Delivery health](#delivery-health). The startup log names each turned-on integration whose webhooks are off and what they still need, never a value.
 
 ## What each vendor needs
 
@@ -81,6 +81,30 @@ The answer comes once the events are stored, within the few seconds vendors allo
 
 One JSON line per delivery to a turned-on integration: `{"msg":"webhook","integration":"shopify","outcome":"accepted","status":200,"events":3,"ingested":2,"duplicates":1,"deadLettered":0}`. Outcomes are `accepted`, `replay`, `rejected`, `handshake`, `handshake_rejected`, `too_large`, `rate_limited`, `method_not_allowed`, `dead_lettered`, `unavailable` and `failed`, and for pings `ping_scheduled`, `ping_coalesced`, `ping_capped`, `ping_ignored` (verified, but names nothing this instance reads, or no scheduler) and `ping_failed`. The ping scheduler logs `{"msg":"ping","integration":"xero","outcome":"sync_started"}` when an early sync starts, or `not_scheduled` or `sync_failed` with the error class; the sync runner logs the sync itself as `sync xero incremental early: …`. A line never holds a header, a body, a signature, a secret or an address. A request for an unknown id isn't logged.
 
+## Delivery health
+
+The instance keeps a small record of each integration's deliveries in its own database (the `webhook_health` and `webhook_health_hours` tables), so the store and support can see whether a vendor's deliveries are arriving once its URL is registered. For each integration the route takes:
+
+- when the route started taking its deliveries (`receivingSince`, set at startup and kept from the first time);
+- when a delivery was last accepted (`lastAcceptedAt`): any verified one, whether data, a ping, a replay the connector's guard drops, or a signed handshake;
+- when one was last turned away (`lastRejectedAt`) and the category why (`lastRejectedReason`): `unauthorized` (answered 401: unsigned or wrongly signed, or a handshake the connector turned down), `too_large` (413), `rate_limited` (429) or `processing_failed` (verified, but dead-lettered and answered 200, or answered 500 or 503);
+- counts for the last 24 hours, by the hour: `accepted`, `rejected`, `pings` (verified pings, also counted as accepted) and `earlySyncs` (early syncs pings started).
+
+Times, counts and categories only: never a body, a header, a signature, a secret or a delivery id. A `GET` handshake and a 405 aren't counted. Hours older than two days are dropped as the record is written.
+
+The record is written after the answer is sent, one write at a time for each integration, so a burst of deliveries becomes a few writes. It is best-effort: a write that fails is logged as `{"msg":"webhook_health","integration":"shopify","outcome":"health_write_failed","error":"TypeError"}` (the error class only) and dropped, and the answer is the same as if the record weren't kept.
+
+Where it shows:
+
+- `GET /v1/readiness`, in `connector.<id>.webhooks`. It passes with when the last delivery was accepted, or "none has arrived yet". It warns with code `quiet` when none has been accepted for more than 7 days (counted from when the route started taking them, if none ever was): the URL may not be registered with the vendor, or the vendor's own delivery log shows failures. It warns with code `rejected_<category>` when at least 3 deliveries in the last 24 hours were turned away and none was accepted. For `rejected_unauthorized` that usually means the signing setting doesn't match the secret in the vendor's webhook settings. Turned away is checked before quiet.
+- `GET /v1/support/status`, as `webhooks`: for each enabled integration with a record, its `receivingSince`, `lastAcceptedAt`, `lastRejectedAt`, `lastRejectedReason` and `last24h` counts. With `?readiness=1`, each of the warnings above has its own fixed phrase.
+
+### What lasts across a restart
+
+The same row keeps the route's per-minute rate window (when it opened and how many deliveries it has counted) and the start times of the pings' early syncs in the last hour. A restarted instance reads them once, before the first delivery's rate check, so `WEBHOOK_RATE_LIMIT_PER_MINUTE` and `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` keep counting instead of starting afresh. Because the window is written after each answer, a restart can lose the last few deliveries' counts; the limit is a guard against floods, not an exact quota.
+
+The ping debounce window isn't kept: the sync runner starts a full round as soon as the instance starts, which reads whatever a waiting early sync would have. The connectors' replay guards (Square, Wix, WooCommerce) still live in memory and start empty after a restart; a redelivery after one is stored once all the same, because the pipeline's idempotency keys make it a duplicate.
+
 ## Pings
 
 Some vendors' webhooks only say that something changed, without the record. For these the route checks the ping with the connector's own verifier (a small `<vendor>Ping` export next to the connector's webhook code), answers 200 at once, and asks the sync runner for an early incremental sync of that connector. Nothing from a ping's body is stored, and the request never waits for the sync.
@@ -90,7 +114,7 @@ The early sync is the same read-only incremental sync the schedule runs, built f
 Pings are coalesced and capped, in [`packages/server/src/pings.ts`](../packages/server/src/pings.ts):
 
 - The first ping for a connector opens a window of `WEBHOOK_PING_DEBOUNCE_SECONDS` (default 60). Pings inside it join it (`ping_coalesced`). When it ends, one early sync starts.
-- A connector gets at most `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` (default 6) early syncs in any hour. A ping past that is answered 200 and logged `ping_capped`; the scheduled sync reads the change.
+- A connector gets at most `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` (default 6) early syncs in any hour, a cap that lasts across a restart ([Delivery health](#what-lasts-across-a-restart)). A ping past that is answered 200 and logged `ping_capped`; the scheduled sync reads the change.
 - A verified ping that names nothing this instance reads (another company, store or tenant, a duplicate, an event type the connector doesn't read, Xero's intent-to-receive check) is answered 200 and logged `ping_ignored`.
 
 The usual per-integration rate limit (`WEBHOOK_RATE_LIMIT_PER_MINUTE`) applies first. A ping's body is read up to 256 KiB.
@@ -136,7 +160,7 @@ To take a new connector's pings, export a `<vendor>Ping` from its webhook code t
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `PUBLIC_BASE_URL` | unset | The https address vendors reach the instance at; the base of every webhook URL and of the URL Square signs |
-| `WEBHOOK_RATE_LIMIT_PER_MINUTE` | 600 | Deliveries each integration may make a minute before the route answers 429 |
+| `WEBHOOK_RATE_LIMIT_PER_MINUTE` | 600 | Deliveries each integration may make a minute before the route answers 429; the count lasts across a restart |
 | `WEBHOOK_PING_DEBOUNCE_SECONDS` | 60 | How long a first ping waits for others to join it before its early sync starts, 1 to 3600 |
 | `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` | 6 | Early syncs pings may start for one connector each hour, 1 to 60 |
 
