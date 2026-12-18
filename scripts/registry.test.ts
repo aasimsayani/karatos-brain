@@ -73,7 +73,7 @@ describe("the generator", () => {
   it("puts every catalog entry in exactly one docs table", () => {
     const tables = renderCatalogTables(INTEGRATIONS);
     for (const i of INTEGRATIONS) expect(tables.filter((l) => l.startsWith(`| ${i.name} |`)), i.id).toHaveLength(1);
-    expect(tables).toContain("| Shopify | R, W | Public API | Free sandbox | Yes | Built (Connector in @karatos/connectors: orders, refunds, fulfillments, products and customers, read-only) |");
+    expect(tables).toContain("| Shopify | R, W | Public API | Free sandbox | Yes | Built (Connector in @karatos/connectors: orders, refunds, fulfillments, products, customers and abandoned checkouts, read-only) |");
     const orphan = { ...INTEGRATIONS[0]!, domain: "nowhere" } as unknown as IntegrationSpec;
     expect(() => renderCatalogTables([orphan])).toThrow(RegistryError);
   });

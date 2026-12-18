@@ -1,10 +1,12 @@
 import type { Connector, SourceBatch, SyncContext, WriteAction } from "@karatos/core";
 import { checkCustomerRefKey } from "../custom_forms/customer.js";
-import { shopifyClient, type ShopifyClient, type ShopifyClientOptions } from "./client.js";
+import { ShopifyApiError, shopifyClient, type ShopifyClient, type ShopifyClientOptions } from "./client.js";
 import {
+  checkoutEvents,
   customerEvents,
   orderEvents,
   productEvents,
+  type ShopifyCheckout,
   type ShopifyCustomer,
   type ShopifyEvent,
   type ShopifyOrder,
@@ -15,11 +17,18 @@ import { shopifyWebhookEvents, type ShopifyWebhookDelivery } from "./webhooks.js
 
 /**
  * Reads orders (with refunds and fulfillments), products with their variants
- * and stock, and customers. Each stream is paged by `updated_at`, oldest
- * first, so the cursor can always resume exactly where the last batch ended.
+ * and stock, customers, and abandoned checkouts. Each stream is filtered by
+ * `updated_at` and the cursor keeps the latest seen, so the cursor can always
+ * resume exactly where the last batch ended.
+ *
+ * Abandoned checkouts need no scope beyond `read_orders`, which orders already
+ * need, but Shopify also asks that the store's staff account may manage
+ * abandoned checkouts and that the app has protected customer data access. An
+ * app without them is answered ACCESS_DENIED: the stream is then skipped, so
+ * orders, products and customers still sync.
  */
 
-export const SHOPIFY_STREAMS = ["orders", "products", "customers"] as const;
+export const SHOPIFY_STREAMS = ["orders", "products", "customers", "checkouts"] as const;
 export type ShopifyStream = (typeof SHOPIFY_STREAMS)[number];
 
 /** Declared so they can be gated and audited; none runs while writes are off, and no write scope is requested. */
@@ -81,6 +90,25 @@ export const SHOPIFY_QUERIES: Record<ShopifyStream, { query: string; first: numb
   }
 }`,
   },
+  // Abandoned checkouts can't be sorted by update; within one pass the filter fixes the set and ids page through it.
+  // Never read: the recovery URL (it completes the purchase), email, phone or addresses.
+  checkouts: {
+    first: 25,
+    query: `query Checkouts($first: Int!, $after: String, $query: String) {
+  checkouts: abandonedCheckouts(first: $first, after: $after, query: $query, sortKey: ID) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id name createdAt updatedAt completedAt
+      totalPriceSet { ${money} }
+      customer { id }
+      lineItems(first: 50) {
+        pageInfo { hasNextPage }
+        nodes { id sku quantity variant { id } originalUnitPriceSet { ${money} } }
+      }
+    }
+  }
+}`,
+  },
 };
 
 /**
@@ -98,8 +126,12 @@ export interface ShopifyCursor {
   stream: ShopifyStream | "done";
   /** Shopify's page cursor within that stream. */
   after: string | null;
-  /** Lower bound on `updated_at` per stream for this pass, fixed when the pass starts. */
-  since: Record<ShopifyStream, string>;
+  /**
+   * Lower bound on `updated_at` per stream for this pass, fixed when the pass starts. A checkpoint written
+   * before the checkouts stream existed has none for it, and that stream falls back to the history start or
+   * the lookback.
+   */
+  since: Record<Exclude<ShopifyStream, "checkouts">, string> & { checkouts?: string };
   /** Latest `updated_at` seen per stream; the next incremental pass starts there. */
   latest: Partial<Record<ShopifyStream, string>>;
   /** Set once a pass has read customers with linking on, so customers read before it was on are read again once. */
@@ -176,17 +208,25 @@ export function shopifyConnector(options: ShopifyConnectorOptions): Connector {
       const stream: ShopifyStream = cursor.stream;
       const { first }: { query: string; first: number } = SHOPIFY_QUERIES[stream];
       const query = stream === "customers" && customerKey !== undefined ? SHOPIFY_LINKED_CUSTOMERS_QUERY : SHOPIFY_QUERIES[stream].query;
-      const data: Record<ShopifyStream, Page<{ updatedAt?: string }>> = await client.query<Record<ShopifyStream, Page<{ updatedAt?: string }>>>(query, {
-        first,
-        after: cursor.after,
-        query: updatedSince(cursor.since[stream]),
-      });
+      // A checkpoint saved before checkouts were read has no lower bound for them: an import reads its whole history.
+      const since = cursor.since[stream] ?? (mode === "historical" ? historyStart() : new Date(now().getTime() - lookbackHours * 3_600_000).toISOString());
+      let data: Record<ShopifyStream, Page<{ updatedAt?: string }>>;
+      try {
+        data = await client.query<Record<ShopifyStream, Page<{ updatedAt?: string }>>>(query, { first, after: cursor.after, query: updatedSince(since) });
+      } catch (error) {
+        // Without the abandoned-checkout permission or protected customer data access, the rest still syncs.
+        if (stream !== "checkouts" || !(error instanceof ShopifyApiError) || error.code !== "ACCESS_DENIED") throw error;
+        cursor = { ...cursor, stream: "done", after: null };
+        yield { events: [], cursor: JSON.stringify(cursor) };
+        continue;
+      }
       const page: Page<{ updatedAt?: string }> = data[stream];
       if (!page || !Array.isArray(page.nodes)) throw new Error(`Shopify ${stream} response has no nodes`);
       const receivedAt = now().toISOString();
       const events: ShopifyEvent[] = page.nodes.flatMap((node) => {
         if (stream === "orders") return orderEvents(node as ShopifyOrder, receivedAt);
         if (stream === "products") return productEvents(node as ShopifyProduct, receivedAt);
+        if (stream === "checkouts") return checkoutEvents(node as ShopifyCheckout, receivedAt);
         return customerEvents(node as ShopifyCustomer, receivedAt, customerKey);
       });
 

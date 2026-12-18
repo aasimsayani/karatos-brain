@@ -37,6 +37,7 @@ const SHOPIFY_PAGES: Record<string, Recording> = {
   "Orders:eyJsYXN0X2lkIjoxMDAyfQ": shopifyRecordings[1]!,
   "Products:": shopifyRecordings[2]!,
   "Customers:": shopifyRecordings[3]!,
+  "Checkouts:": shopifyRecordings[4]!,
   "VerifyOrders:": shopifyRecordings[0]!,
   "VerifyOrders:eyJsYXN0X2lkIjoxMDAyfQ": shopifyRecordings[1]!,
   "VerifyRefunds:": shopifyRecordings[0]!,

@@ -1,4 +1,4 @@
-import type { MemoryStore, Signal } from "@karatos/core";
+import type { MemoryStore, Signal, StoredEvent } from "@karatos/core";
 import { BENCH_METAL_LOSS_SHARE, BENCH_STAGE_LIMIT_DAYS, benchJobs, LIMIT_STAGES, STAGE_NAMES, type BenchSettings, type LimitStage } from "@karatos/manufacturing";
 import {
   addDays,
@@ -10,12 +10,17 @@ import {
   CUSTOM_ORDER_AT_RISK_DAYS,
   CUSTOM_ORDER_STALLED_DAYS,
   customerLinks,
+  dailyPaceShares,
   daysBetween,
   dayBounds,
   INVENTORY_AGED_DAYS,
   INVOICE_OVERDUE_DAYS,
   latestBySubject,
   localDay,
+  PACE_ALERT_SHARE,
+  PACE_BASELINE_WEEKS,
+  PACE_FOCUS_CHANNEL,
+  PACE_SALE_TYPES,
   REPAIR_PICKUP_REMINDER_DAYS,
   REPAIR_UNCLAIMED_DAYS,
   REPLY_BUSINESS_HOURS,
@@ -47,6 +52,7 @@ export const CALIBRATED_SETTINGS = [
   "VIP_LAPSED_DAYS",
   "INVOICE_OVERDUE_DAYS",
   "CASH_DEPOSIT_LAG_DAYS",
+  "SALES_PACE_ALERT_PERCENT",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -80,6 +86,7 @@ const AT_RISK_DAYS_RANGE = { min: 1, max: 90 };
 const LAPSED_DAYS_RANGE = { min: 30, max: 1825 };
 const OVERDUE_DAYS_RANGE = { min: 1, max: 365 };
 const DEPOSIT_LAG_RANGE = { min: 1, max: 14 };
+const PACE_PERCENT_RANGE = { min: 10, max: 90 };
 
 const DAY_MS = 86_400_000;
 
@@ -90,6 +97,8 @@ export interface ThresholdSettings {
   bench?: BenchSettings;
   /** INVENTORY_AGED_DAYS through CASH_DEPOSIT_LAG_DAYS: the retail rules' day limits. */
   retailLimits?: RetailDayLimits;
+  /** SALES_PACE_ALERT_PERCENT. Absent: 50. */
+  salesPaceAlertPercent?: number;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -592,6 +601,10 @@ export interface ThresholdInput {
   customerSignals?: Signal[];
   /** FINANCE_KINDS. Absent: none. */
   financeSignals?: Signal[];
+  /** Completed sales from PACE_BASELINE_WEEKS weeks before the period to now, for SALES_PACE_ALERT_PERCENT. Absent: none. */
+  saleEvents?: readonly StoredEvent[];
+  /** The store day of the first sale the instance has, so a week before it isn't read as a week without sales. */
+  firstSaleDay?: string | null;
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -795,6 +808,26 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // Whole days only: today isn't over, and the alert's normal is a whole weekday's.
+  const shares = dailyPaceShares(input.saleEvents ?? [], period.timeZone, period.startDay, addDays(period.endDay, -1), input.firstSaleDay ?? null);
+  suggestions.push(
+    suggestion({
+      setting: "SALES_PACE_ALERT_PERCENT",
+      unit: "percent",
+      current: settings.salesPaceAlertPercent ?? PACE_ALERT_SHARE * 100,
+      sample: shares.map((d) => d.share * 100),
+      judged: shares.map((d) => d.share * 100),
+      // The alert is raised below the percent, so the worst tenth of the store's days sit under the suggestion.
+      raises: (pct, limit) => pct < limit,
+      suggest: (p10) => clamp(Math.floor(p10), PACE_PERCENT_RANGE),
+      tail: "low",
+      shown: round1,
+      what: `${PACE_FOCUS_CHANNEL} sales days with a normal to compare with`,
+      basis: `Each whole day's ${PACE_FOCUS_CHANNEL} sales as a percent of the same weekday's average over the ${PACE_BASELINE_WEEKS} weeks before it, for days in the period with enough history and orders; a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, so the alert would have been raised on the worst tenth of the store's days, from 10 to 90 percent. The alert itself compares part of a day, which swings more.`,
+      tooFew: `${PACE_FOCUS_CHANNEL} sales days with enough history to compare`,
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -808,7 +841,7 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
 
 /** Reads the organization's own history from the store and works out the suggestions. */
 export async function readThresholdSuggestions(
-  memory: Pick<MemoryStore, "recentSignals">,
+  memory: Pick<MemoryStore, "recentSignals"> & Partial<Pick<MemoryStore, "eventsBetween">>,
   organizationId: string,
   settings: ThresholdSettings,
   now: string,
@@ -821,6 +854,15 @@ export async function readThresholdSuggestions(
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, CUSTOMER_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, FINANCE_KINDS),
   ]);
+  // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
+  const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
+  const timeZone = settings.storeHours.timeZone;
+  const [sales, first] = memory.eventsBetween
+    ? await Promise.all([
+        memory.eventsBetween(organizationId, PACE_SALE_TYPES, dayBounds(addDays(period.startDay, -7 * PACE_BASELINE_WEEKS), timeZone).from, period.to, THRESHOLD_SIGNAL_LIMIT),
+        memory.eventsBetween(organizationId, PACE_SALE_TYPES, new Date(0).toISOString(), period.to, 1),
+      ])
+    : [[], []];
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
@@ -829,9 +871,11 @@ export async function readThresholdSuggestions(
     stockSignals: own(stockSignals),
     customerSignals: own(customerSignals),
     financeSignals: own(financeSignals),
+    saleEvents: sales.filter((e) => e.organizationId === organizationId),
+    firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, sales].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

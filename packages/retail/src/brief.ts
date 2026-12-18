@@ -1,5 +1,6 @@
 import type { Feedback, Impact, Recommendation, StoredEvent } from "@karatos/core";
 import { dollars } from "./department.js";
+import type { SalesPaceReport } from "./sales-pace.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 
 /**
@@ -43,6 +44,7 @@ export const BRIEF_UNUSUAL_RULES: readonly { rule: string; idPrefix: string }[] 
   { rule: "inventory.stock-agreement", idPrefix: "rec_inventory_stock_" },
   { rule: "clienteling.awaiting-reply", idPrefix: "rec_clienteling_awaiting_reply_" },
   { rule: "sales.high-return-rate", idPrefix: "rec_sales_returns_" },
+  { rule: "sales.online-pace", idPrefix: "rec_sales_pace_" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -191,6 +193,15 @@ export interface DailyBriefInput {
   sync?: BriefSyncInput;
   /** The lead desk as of the brief's build; absent when the instance has no lead desk. */
   leads?: LeadDeskSummary;
+  /** The day's sales pace (see sales-pace.ts) and its short summary; absent when the caller didn't work it out. */
+  pace?: BriefPace;
+}
+
+/** The brief's sales pace section: the day against a normal one, what can be recovered and what is moving. */
+export interface BriefPace {
+  /** A few lines, each figure cited, as ask answers "how are online sales?". */
+  summary: string;
+  report: SalesPaceReport;
 }
 
 /** Where a figure came from: the events it was counted from and the systems that sent them. */
@@ -292,6 +303,8 @@ export interface DailyBrief {
   waiting: BriefFinding[];
   /** Open recommendations beyond those listed. */
   moreWaiting: number;
+  /** The day's sales pace, when the instance worked it out and has sales. */
+  pace?: BriefPace;
   /** New inquiries: leads past their reply time, waiting, and gone quiet, as of when the brief was built. Absent without a lead desk. */
   leads?: LeadDeskSummary;
   /** The brief as plain text, for a log line or a webhook. */
@@ -596,6 +609,7 @@ function render(brief: Omit<DailyBrief, "text">): string {
     }
     lines.push(...s.notes);
   }
+  if (brief.pace) lines.push("", "Sales pace", brief.pace.summary);
   lines.push("", "Unusual");
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
@@ -635,6 +649,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     sync,
     waiting: others.slice(0, BRIEF_WAITING_SHOWN),
     moreWaiting: Math.max(0, others.length - BRIEF_WAITING_SHOWN),
+    // Pace is shown only beside sales figures: with no sales there is no normal to compare with.
+    ...(input.pace && sales.status !== "no_data" && input.pace.report.status !== "no_data" ? { pace: input.pace } : {}),
     ...(input.leads ? { leads: input.leads } : {}),
   };
   return { ...brief, text: render(brief) };
