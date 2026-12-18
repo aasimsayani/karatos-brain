@@ -126,8 +126,12 @@ export interface ShopifyCursor {
   stream: ShopifyStream | "done";
   /** Shopify's page cursor within that stream. */
   after: string | null;
-  /** Lower bound on `updated_at` per stream for this pass, fixed when the pass starts. */
-  since: Record<ShopifyStream, string>;
+  /**
+   * Lower bound on `updated_at` per stream for this pass, fixed when the pass starts. A checkpoint written
+   * before the checkouts stream existed has none for it, and that stream falls back to the history start or
+   * the lookback.
+   */
+  since: Record<Exclude<ShopifyStream, "checkouts">, string> & { checkouts?: string };
   /** Latest `updated_at` seen per stream; the next incremental pass starts there. */
   latest: Partial<Record<ShopifyStream, string>>;
   /** Set once a pass has read customers with linking on, so customers read before it was on are read again once. */

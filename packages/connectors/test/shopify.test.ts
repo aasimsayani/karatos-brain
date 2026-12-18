@@ -226,6 +226,11 @@ describe("Shopify connector against recorded responses", () => {
     const report = await runSync({ connector: connector(replayFetch(recordings)), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
     // Only the order with no updatedAt is dead-lettered; every department-owned payload validates.
     expect(report).toMatchObject({ ingested: 13, deadLettered: 1 });
+    // Each stream's records become its own events: two checkouts, and customers' profiles from the customers stream.
+    const types = memory.events.map((e) => e.type);
+    expect(types.filter((t) => t === "checkout.abandoned")).toHaveLength(2);
+    expect(memory.events.filter((e) => e.type === "checkout.abandoned").map((e) => e.payload.checkoutId)).toEqual(["shopify:checkout:9001", "shopify:checkout:9002"]);
+    expect(memory.events.filter((e) => e.type === "customer.profile_updated").every((e) => String(e.payload.customerId).startsWith("shopify:customer:"))).toBe(true);
   });
 
   it("reads abandoned checkouts without their recovery link or contact details, and records a completed one again", async () => {
@@ -260,6 +265,10 @@ describe("Shopify connector against recorded responses", () => {
     const report = await runSync({ connector: connector(denied), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
     expect(report).toMatchObject({ ingested: 11, deadLettered: 1 });
     expect(JSON.parse((await memory.getCheckpoint(TEST_ORG, "shopify", "historical"))!)).toMatchObject({ stream: "done" });
+    // The denied stream ends the pass cleanly: its last batch is empty and marks the pass done.
+    const batches = await collect(connector(denied).historicalImport({ organizationId: TEST_ORG, cursor: null }));
+    expect(batches.at(-1)!.events).toEqual([]);
+    expect(JSON.parse(batches.at(-1)!.cursor!)).toMatchObject({ stream: "done", after: null });
     // Any other error on checkouts, or a denial elsewhere, still stops the sync.
     const broken: typeof globalThis.fetch = async (input, init) => {
       const { query } = JSON.parse(String(init?.body)) as { query: string };
@@ -269,6 +278,18 @@ describe("Shopify connector against recorded responses", () => {
     await expect(collect(connector(broken).historicalImport({ organizationId: TEST_ORG, cursor: null }))).rejects.toThrow("Internal error");
     const deniedOrders: typeof globalThis.fetch = async () => Response.json({ errors: [{ message: "Access denied", extensions: { code: "ACCESS_DENIED" } }] });
     await expect(collect(connector(deniedOrders).historicalImport({ organizationId: TEST_ORG, cursor: null }))).rejects.toThrow("Access denied");
+  });
+
+  it("gives a pass saved mid-way before checkouts were read their own lower bound for checkouts", async () => {
+    // Written by a version without the checkouts stream: no lower bound for it.
+    const midPass = { stream: "checkouts", after: null, since: { orders: "2026-01-01T00:00:00Z", products: "2026-01-01T00:00:00Z", customers: "2026-01-01T00:00:00Z" }, latest: {} };
+    const incremental = recordingFetch([recordings[4]!]);
+    await collect(connector(incremental).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(midPass) }));
+    // An incremental pass looks back its 48 hours from now; an import reads the whole five years.
+    expect(incremental.sent.map((s) => s.variables.query)).toEqual([updatedSince("2026-01-08T00:00:00.000Z")]);
+    const historical = recordingFetch([recordings[4]!]);
+    await collect(connector(historical).historicalImport({ organizationId: TEST_ORG, cursor: JSON.stringify(midPass) }));
+    expect(historical.sent.map((s) => s.variables.query)).toEqual([updatedSince("2021-01-10T00:00:00.000Z")]);
   });
 
   it("leaves a finished import finished", async () => {

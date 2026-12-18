@@ -2,8 +2,8 @@ import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { InMemoryStore, type Signal } from "@karatos/core";
-import { addDays, zonedInstant, type DailyBrief, type SalesPaceReport } from "@karatos/retail";
+import { InMemoryStore, type MemoryStore, type Signal, type StoredEvent } from "@karatos/core";
+import { addDays, dailyPaceShares, PACE_MAX_EVENTS, zonedInstant, type DailyBrief, type SalesPaceReport } from "@karatos/retail";
 import {
   createBrainApp,
   createInstancePipeline,
@@ -99,7 +99,15 @@ describe("GET /v1/sales/pace", () => {
 
   it("turns down a day it can't read or one still to come, and callers without the instance key", async () => {
     const call = await serve(instance());
-    expect(((await (await call("/v1/sales/pace?date=yesterday")).json()) as { error: string }).error).toBe("date must be a day, such as 2026-11-18");
+    const unreadable = await call("/v1/sales/pace?date=yesterday");
+    expect(unreadable.status).toBe(400);
+    expect(((await unreadable.json()) as { error: string }).error).toBe("date must be a day, such as 2026-11-18");
+    // Today itself is a day that can be asked about.
+    expect((await call(`/v1/sales/pace?date=${DATE}`)).status).toBe(200);
+    // Read directly, a day still to come is turned down too; the first instant of today is not.
+    await expect(readSalesPace(instance().sources, addDays(DATE, 1))).rejects.toMatchObject({ status: 400 });
+    const midnight = instance(at(DATE, 0));
+    expect((await readSalesPace(midnight.sources, DATE)).asOf).toBe(at(DATE, 0));
     expect((await call(`/v1/sales/pace?date=${addDays(DATE, 1)}`)).status).toBe(400);
     expect((await call("/v1/sales/pace", null)).status).toBe(401);
     expect(() => paceDay("2026-02-30", new Date(NOW), TZ)).toThrow("date must be a day");
@@ -133,6 +141,46 @@ describe("GET /v1/sales/pace", () => {
     expect(all.today.lastYear).toMatchObject({ orders: 1, grossCents: 40_000 });
     expect(report.recoverable.lapsedBestCustomers.items.map((c) => c.customerId)).toEqual(["shopify:customer:50"]);
   });
+
+  it("reads orders, checkouts and analytics back far enough for their windows, and a year of stock", async () => {
+    const b = instance();
+    await b.baseline();
+    const ago = (days: number) => new Date(Date.parse(NOW) - days * 86_400_000).toISOString();
+    await b.send("order.updated", { orderId: "shopify:order:77", createdAt: ago(13.5), totalCents: 30_000, financialStatus: "PENDING" }, ago(13.5));
+    await b.send("checkout.abandoned", { checkoutId: "shopify:checkout:5", createdAt: ago(6.5), completedAt: null, totalCents: 40_000, lines: [] }, ago(6.5));
+    await b.send("analytics.product_views_reported", { itemId: "SKU-X", views: 10, addedToCart: 5, purchased: 0 }, ago(6.5), "google_analytics");
+    await b.send("product.updated", { productId: "shopify:product:1", title: "Old Ring", variants: [{ sku: "SKU-OLDSTOCK", inventoryQuantity: 3, priceCents: 1_000 }] }, ago(200));
+    const report = await readSalesPace(b.sources, DATE);
+    expect(report.recoverable.unpaidOrders.items.map((o) => o.orderId)).toEqual(["shopify:order:77"]);
+    expect(report.recoverable.abandonedCheckouts.items.map((c) => c.checkoutId)).toEqual(["shopify:checkout:5"]);
+    expect(report.recoverable.highIntent.items.map((i) => i.itemId)).toEqual(["SKU-X"]);
+    expect(report.movers.stockKnown).toBe(true);
+  });
+
+  it("says pace is partial only when a read finds more sales than it takes", async () => {
+    const one: StoredEvent = {
+      id: "evt_one",
+      organizationId: ORG,
+      source: "shopify",
+      type: "sale.completed",
+      occurredAt: at(DATE, 9),
+      receivedAt: at(DATE, 9),
+      idempotencyKey: "shopify:one",
+      payload: { saleId: "shopify:order:1", channel: "online", lines: [], totalCents: 1_000 },
+      sourceRef: { system: "shopify", recordId: "1" },
+      payloadSha256: "0".repeat(64),
+      payloadClearedAt: null,
+    };
+    // A store that hands back up to `found` copies of a sale for every sales read.
+    const store = (found: number) =>
+      ({
+        eventsBetween: async (_org: string, types: readonly string[], _from: string, _to: string, limit: number) => (types.includes("sale.completed") ? Array.from({ length: Math.min(limit, found) }, () => one) : []),
+        recentSignals: async () => [],
+      }) as unknown as MemoryStore;
+    const sources = (found: number) => ({ memory: store(found), organizationId: ORG, timeZone: TZ, now: () => new Date(NOW) });
+    expect((await readSalesPace(sources(PACE_MAX_EVENTS), DATE)).status).toBe("ok");
+    expect((await readSalesPace(sources(PACE_MAX_EVENTS + 1), DATE)).status).toBe("partial");
+  });
 });
 
 describe("the online pace rule", () => {
@@ -143,7 +191,7 @@ describe("the online pace rule", () => {
     const first = await b.pipeline.reason(ORG);
     const pace = first.filter((r) => r.id.startsWith("rec_sales_pace_"));
     expect(pace).toHaveLength(1);
-    expect(pace[0]).toMatchObject({ id: `rec_sales_pace_online_${DATE}`, rule: "sales.online-pace" });
+    expect(pace[0]).toMatchObject({ id: `rec_sales_pace_online_${DATE}`, rule: "sales.online-pace", confidence: 0.9 });
     expect(pace[0]!.summary).toContain("at 7% of a normal Thursday");
     const signals = b.memory.signals.filter((s) => s.kind === PACE_SIGNAL_KIND);
     expect(signals).toHaveLength(1);
@@ -154,6 +202,16 @@ describe("the online pace rule", () => {
     // A second run the same day records no second signal.
     await b.pipeline.reason(ORG);
     expect(b.memory.signals.filter((s) => s.kind === PACE_SIGNAL_KIND)).toHaveLength(1);
+
+    // Fewer weeks of history, less sure: four weeks give 0.7.
+    const short = instance();
+    for (let k = 1; k <= 4; k++) for (let i = 0; i < 6; i++) await short.sale(at(addDays(DATE, -7 * k), 9, i), 25_000);
+    await short.sale(at(DATE, 9), 1_000);
+    expect((await short.pipeline.reason(ORG)).find((r) => r.id.startsWith("rec_sales_pace_"))).toMatchObject({ confidence: 0.7 });
+    // The rule itself never calls its finding degraded; the pipeline does when the docs are stale.
+    const direct = await salesPaceReasoner({ memory: short.memory, timeZone: TZ }).reason({ organizationId: ORG, signals: [], documentation: { documentIds: [], stale: false }, now: NOW });
+    expect(direct).toHaveLength(1);
+    expect(direct[0]).toMatchObject({ degraded: false, confidence: 0.7 });
 
     // On pace: nothing.
     const ok = instance();
@@ -179,6 +237,11 @@ describe("the online pace rule", () => {
     expect(instancePaceSettings(loadInstanceConfig({ ...base, SALES_PACE_ALERT_PERCENT: "35", INVENTORY_AGED_DAYS: "120", VIP_LAPSED_DAYS: "200" }))).toEqual({ alertShare: 0.35, agedDays: 120, vipLapsedDays: 200 });
     expect(() => loadInstanceConfig({ ...base, SALES_PACE_ALERT_PERCENT: "95" })).toThrow("SALES_PACE_ALERT_PERCENT");
     expect(() => loadInstanceConfig({ ...base, SALES_PACE_ALERT_PERCENT: "5" })).toThrow("SALES_PACE_ALERT_PERCENT");
+    // 10 to 90, both ends included.
+    expect(instancePaceSettings(loadInstanceConfig({ ...base, SALES_PACE_ALERT_PERCENT: "10" })).alertShare).toBe(0.1);
+    expect(instancePaceSettings(loadInstanceConfig({ ...base, SALES_PACE_ALERT_PERCENT: "90" })).alertShare).toBe(0.9);
+    expect(() => loadInstanceConfig({ ...base, SALES_PACE_ALERT_PERCENT: "9" })).toThrow("SALES_PACE_ALERT_PERCENT");
+    expect(() => loadInstanceConfig({ ...base, SALES_PACE_ALERT_PERCENT: "91" })).toThrow("SALES_PACE_ALERT_PERCENT");
   });
 });
 
@@ -243,5 +306,49 @@ describe("calibrating SALES_PACE_ALERT_PERCENT", () => {
     // A store without event reads still gets the other suggestions.
     const signalsOnly = await readThresholdSuggestions({ recentSignals: b.memory.recentSignals.bind(b.memory) }, ORG, { storeHours: { timeZone: TZ, week: {} as never, closedDates: [] } }, NOW, 30);
     expect(signalsOnly.suggestions.find((s) => s.setting === "SALES_PACE_ALERT_PERCENT")!.sample).toBe(0);
+    // The largest share is the last day: $600 against a normal of $425 (four slow and four full weeks), 141.2%.
+    expect(pace.distribution!.max).toBe(141.2);
+    const stored = b.memory.events.map((e) => ({ ...e, payloadClearedAt: null }) as unknown as StoredEvent);
+    const shares = dailyPaceShares(stored, TZ, addDays(DATE, -29), addDays(DATE, -1), addDays(DATE, -100));
+    expect(shares).toHaveLength(29);
+    expect(pace.wouldRaise.current).toBe(shares.filter((d) => d.share < 0.5).length);
+  });
+
+  it("counts the days it would have raised, strictly below the percent, on Thursdays worked out by hand", async () => {
+    const b = instance();
+    // Eight full Thursdays of four $100 orders, before the 30 days ending today.
+    for (let k = 5; k <= 12; k++) for (let i = 0; i < 4; i++) await b.sale(at(addDays(DATE, -7 * k), 10, i), 10_000);
+    // 28 days back: $200 from two orders against $400, exactly 50%.
+    for (let i = 0; i < 2; i++) await b.sale(at(addDays(DATE, -28), 10, i), 10_000);
+    // 21 days back: normal is ($200 + 7 x $400) / 8 = $375; $186 is 49.6%.
+    for (let i = 0; i < 2; i++) await b.sale(at(addDays(DATE, -21), 10, i), 9_300);
+    // 14 days back: normal is ($186 + $200 + 6 x $400) / 8 = $348.25, and it sells exactly that: 100%.
+    await b.sale(at(addDays(DATE, -14), 10), 34_825);
+    // 7 days back: nothing sold, against a normal of 3.125 orders: 0%.
+    const report = await readThresholdSuggestions(b.memory, ORG, { storeHours: { timeZone: TZ, week: {} as never, closedDates: [] }, salesPaceAlertPercent: 50 }, NOW, 30);
+    const pace = report.suggestions.find((s) => s.setting === "SALES_PACE_ALERT_PERCENT")!;
+    expect(pace.sample).toBe(4);
+    expect(pace.distribution).toMatchObject({ max: 100 });
+    // 49.6% and 0% are below 50%; exactly 50% isn't.
+    expect(pace.wouldRaise).toMatchObject({ current: 2, of: 4 });
+    expect(pace.suggested).toBeNull();
+  });
+
+  it("keeps a suggestion within 10 to 90 percent", async () => {
+    const run = async (slowCents: number | null) => {
+      const b = instance();
+      for (let d = 1; d <= 90; d++) {
+        const day = addDays(DATE, -d);
+        if (d <= 29 && slowCents !== null) await b.sale(at(day, 10), slowCents);
+        else for (let i = 0; i < 4; i++) await b.sale(at(day, 10, i), 10_000);
+      }
+      const report = await readThresholdSuggestions(b.memory, ORG, { storeHours: { timeZone: TZ, week: {} as never, closedDates: [] } }, NOW, 30);
+      return report.suggestions.find((s) => s.setting === "SALES_PACE_ALERT_PERCENT")!;
+    };
+    // Every day at normal: the tenth percentile is 100%, held to 90.
+    expect(await run(null)).toMatchObject({ sample: 29, suggested: 90 });
+    // Every day of the period nearly empty: held to 10. The last 8 days drop out, because three or more of the
+    // weeks behind each are near-empty days too, leaving a normal under three orders.
+    expect(await run(100)).toMatchObject({ sample: 21, suggested: 10 });
   });
 });
