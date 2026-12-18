@@ -67,6 +67,8 @@ On the host, for each agent, set `SLACK_AGENT_<SLOT>_APP_ID`, `SLACK_AGENT_<SLOT
 
 Save the event request URL in Slack only after the redeploy, because Slack checks it straight away.
 
+An agent can be woken without events from its own app. Every app that delivers `message.channels` or `message.groups` sees the whole channel, so when a person's message mentions another set-up agent (by `SLACK_AGENT_<SLOT>_BOT_USER_ID`), the listener queues it for that agent too, audited as `relayed`. If the agent's own app delivers the same mention as well, it is dropped as a duplicate. This keeps working when an agent's app uses Socket Mode for an older runner, or its event subscription wasn't saved. A bot's message is never relayed.
+
 ## Turning it off and rolling back
 
 - Stop all agents being woken: set `SLACK_LISTENER_ENABLED=false` and redeploy. Deliveries are still acknowledged, nothing is queued and the agent API refuses. Set it back to `true` to resume.

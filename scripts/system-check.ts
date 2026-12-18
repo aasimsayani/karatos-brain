@@ -38,6 +38,8 @@ const SLACK_SECRET = randomBytes(16).toString("hex");
 const FORM_SECRET = randomBytes(32).toString("hex");
 const AGENT_SECRET = randomBytes(16).toString("hex");
 const AGENT_KEY = randomBytes(24).toString("hex");
+const KARATOS_SECRET = randomBytes(16).toString("hex");
+const KARATOS_KEY = randomBytes(24).toString("hex");
 const TEAM = "T0CHECK01";
 const OWNER = "U0OWNER001";
 const ADMIN = "U0ADMIN001";
@@ -62,6 +64,11 @@ const env: Record<string, string> = {
   SLACK_AGENT_OPS_APP_ID: "A0OPSCHECK",
   SLACK_AGENT_OPS_SIGNING_SECRET: AGENT_SECRET,
   SLACK_AGENT_OPS_API_KEY: AGENT_KEY,
+  SLACK_AGENT_OPS_BOT_USER_ID: "U0OPSBOT01",
+  SLACK_AGENT_KARATOS_APP_ID: "A0KARCHECK",
+  SLACK_AGENT_KARATOS_SIGNING_SECRET: KARATOS_SECRET,
+  SLACK_AGENT_KARATOS_API_KEY: KARATOS_KEY,
+  SLACK_AGENT_KARATOS_BOT_USER_ID: "U0KARBOT01",
   SLACK_FOUNDER_USER_IDS: OWNER,
 };
 
@@ -306,8 +313,14 @@ try {
   const nulMention = track("slack nul", await sendEvent(ev("Ev0CHECK3", { type: "app_mention", user: OWNER, channel: "C0CHECK01", ts: "1765900001.000300", text: "<@U0OPSBOT01> a\u0000b" })));
   const nulRow = await db.query("select text from slack_agent_tasks where organization_id = $1 and message_ts = '1765900001.000300'", [ORG]);
   check(nulMention.status === 200 && nulRow.rows[0]?.text === "<@U0OPSBOT01> ab", "a signed mention with a NUL character is queued without it, not failed", `${nulMention.status} ${JSON.stringify(nulRow.rows[0] ?? null)}`);
+  // KaratOS's app hears a founder mention of ops that ops's own app never delivers: ops is woken anyway, once.
+  const viaKaratos = JSON.stringify({ type: "event_callback", api_app_id: "A0KARCHECK", team_id: TEAM, event_id: "Ev0CHECK4", event: { type: "message", user: OWNER, channel: "C0CHECK01", ts: "1765900001.000400", text: "<@U0OPSBOT01> relayed?" }, authorizations: [{ is_bot: true, user_id: "U0KARBOT01" }] });
+  check((await sendEvent(viaKaratos, undefined, KARATOS_SECRET)).status === 200 && (await sendEvent(viaKaratos, undefined, KARATOS_SECRET)).status === 200, "KaratOS's signed delivery is taken, and its retry too");
+  const relayed = await db.query("select agent, is_founder_approval from slack_agent_tasks where organization_id = $1 and message_ts = '1765900001.000400'", [ORG]);
+  check(relayed.rows.length === 1 && relayed.rows[0].agent === "ops" && relayed.rows[0].is_founder_approval === true, "a founder's mention of ops heard only by KaratOS's app wakes ops, exactly once", JSON.stringify(relayed.rows));
+  check((await sendEvent(viaKaratos, undefined, AGENT_SECRET)).status === 401, "KaratOS's delivery signed with another app's secret: 401");
   const queue = await call("GET", "/v1/slack/agent/tasks", { key: AGENT_KEY });
-  check(queue.status === 200 && queue.body?.tasks?.length === 2, "the agent reads its own queue with its own key");
+  check(queue.status === 200 && queue.body?.tasks?.length === 3, "the agent reads its own queue with its own key");
   check((await call("GET", "/v1/slack/agent/tasks", { key: KEY })).status === 401, "the instance key can't read an agent's queue");
   const form = JSON.stringify({ id: "sub_check_1", form: "repair-intake", submittedAt: "2026-12-01T12:00:00Z", kind: "repair_intake", fields: { "item type": "Ring" } });
   const t = String(Math.floor(Date.now() / 1000));
