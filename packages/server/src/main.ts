@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { createApprovalService, createWorkService, DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore, PostgresWebhookReplayStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
@@ -23,6 +23,7 @@ import { createVerifier } from "./verify.js";
 import { instanceWebhooks, webhookRouteStatus } from "./webhooks.js";
 import { createPingScheduler } from "./pings.js";
 import { createWebhookHealth } from "./webhook-health.js";
+import { createWebhookReplay } from "./webhook-replay.js";
 import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
@@ -154,7 +155,10 @@ const sync = createSyncRunner({
 
 // Vendors' webhooks at /v1/webhooks/<integration>: each turned-on integration with its webhook settings. The others are
 // named with what they still need, never with values, and answer 404 like any unknown path. See docs/webhooks.md.
-const webhooks = instanceWebhooks(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID });
+// Replay guards (Square, Wix, WooCommerce, BigCommerce and Clover pings, Slack commands) keep a keyed digest of each id
+// they take, so a replay after a restart is answered as it was before one. See docs/webhooks.md#replays.
+const webhookReplay = createWebhookReplay({ store: new PostgresWebhookReplayStore(pool), organizationId: config.ORGANIZATION_ID, secret: config.INSTANCE_API_KEY });
+const webhooks = instanceWebhooks(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID }, webhookReplay);
 for (const { id, missing } of webhooks.skipped) console.log(`webhooks for ${id} off: missing ${missing.join(", ")}`);
 if (Object.keys(webhooks.receivers).length) console.log(`webhooks taken for ${Object.keys(webhooks.receivers).join(", ")}`);
 // Pings (webhooks that only say "something changed") ask for an early incremental sync of their connector: coalesced
@@ -254,6 +258,7 @@ const server = createServer(
             members: config.SLACK_COMMAND_MEMBERS,
             channels: config.SLACK_COMMAND_CHANNELS,
             approvals: workStore,
+            replay: webhookReplay,
           },
         }
       : {}),
@@ -357,7 +362,7 @@ brief.start();
 const shutdown = () => {
   // No early sync starts after shutdown begins; one already running is waited for by sync.stop().
   pings.stop();
-  server.close(() => void Promise.all([webhookHealth.settled(), agentRuntime?.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
+  server.close(() => void Promise.all([webhookHealth.settled(), webhookReplay.settled(), agentRuntime?.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

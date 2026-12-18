@@ -141,8 +141,9 @@ export const WIX_STALE_DELIVERY_MS = 48 * 3_600_000;
 
 /**
  * Remembers recent event IDs so a replayed or duplicated delivery is handled
- * once. In memory only: the event keys stop a replay from storing anything
- * twice even after a restart.
+ * once. In memory only; the instance's webhook route keeps a lasting guard
+ * instead (see docs/webhooks.md#replays), and the event keys stop a replay
+ * from storing anything twice even after a restart.
  */
 export class WixReplayGuard {
   private readonly seen = new Map<string, number>();

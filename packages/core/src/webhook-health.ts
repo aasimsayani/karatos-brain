@@ -21,6 +21,8 @@ export interface WebhookHealthCounts {
   pings: number;
   /** Early syncs pings started. */
   earlySyncs: number;
+  /** Verified deliveries (and pings) a replay guard had already taken, also counted in accepted. */
+  replays: number;
 }
 
 /** One hour's counts, the hour named by its start (UTC, on the hour). */
@@ -88,7 +90,7 @@ export interface WebhookHealthStore {
   readWebhookHealth(organizationId: string, now: Date): Promise<WebhookHealthRecord[]>;
 }
 
-const zero = (): WebhookHealthCounts => ({ accepted: 0, rejected: 0, pings: 0, earlySyncs: 0 });
+const zero = (): WebhookHealthCounts => ({ accepted: 0, rejected: 0, pings: 0, earlySyncs: 0, replays: 0 });
 const later = (a: string | null, b: string) => (a === null || Date.parse(b) > Date.parse(a) ? new Date(b).toISOString() : a);
 
 interface Kept {
@@ -127,7 +129,7 @@ export class InMemoryWebhookHealthStore implements WebhookHealthStore {
     for (const h of u.hours ?? []) {
       const hour = webhookHealthHour(h.hour);
       const c = r.hours.get(hour) ?? zero();
-      r.hours.set(hour, { accepted: c.accepted + h.accepted, rejected: c.rejected + h.rejected, pings: c.pings + h.pings, earlySyncs: c.earlySyncs + h.earlySyncs });
+      r.hours.set(hour, { accepted: c.accepted + h.accepted, rejected: c.rejected + h.rejected, pings: c.pings + h.pings, earlySyncs: c.earlySyncs + h.earlySyncs, replays: c.replays + h.replays });
     }
     const cutoff = Date.parse(u.at) - WEBHOOK_HEALTH_KEEP_HOURS * HOUR_MS;
     for (const hour of [...r.hours.keys()]) if (Date.parse(hour) < cutoff) r.hours.delete(hour);
@@ -155,6 +157,7 @@ export class InMemoryWebhookHealthStore implements WebhookHealthStore {
         last24h.rejected += c.rejected;
         last24h.pings += c.pings;
         last24h.earlySyncs += c.earlySyncs;
+        last24h.replays += c.replays;
       }
       out.push({
         integration,
