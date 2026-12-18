@@ -70,7 +70,7 @@ The instance key isn't needed and opens nothing more here: each delivery is trus
 1. The integration is looked up among those turned on with every webhook setting. Anything else is 404 before the body is read.
 2. The per-integration rate limit is checked.
 3. The raw body is read, up to its cap: 1 MiB by default, 256 KiB for Attentive and 2 MB for Wix, the caps those connectors declare. It is never parsed or re-encoded before the signature check, which gets the exact bytes received, every header as sent (a header sent twice counts as missing, so a second signature can't be slipped in) and, for Square, the public URL.
-4. The connector's own verifier checks it, in constant time; the timestamped schemes (Stripe, Slack, Klaviyo, custom forms, Attentive's signed body timestamp, Wix's token times) also turn down a stale delivery. Square, Wix and WooCommerce deliveries then pass the connector's replay guard.
+4. The connector's own verifier checks it, in constant time; the timestamped schemes (Stripe, Slack, Klaviyo, custom forms, Attentive's signed body timestamp, Wix's token times) also turn down a stale delivery. Square, Wix and WooCommerce deliveries then pass a replay guard that lasts across a restart (see [Replays](#replays)).
 5. The connector's own `handleWebhook` (or, for website forms, `formWebhookEvents`) turns it into events, the same ones the sync makes, under the same idempotency keys.
 6. Each event goes through the same pipeline as a scheduled sync: stamped with the instance's organization and the connector's source, validated (an invalid one is dead-lettered, as in a sync), stored once by its key, normalized and read for signals. A delivery for a record the sync already read, or a vendor's retry, is a duplicate.
 7. If anything after the signature check fails (a body that isn't JSON, a connector error, the store), the delivery is dead-lettered with reason `webhook_processing_failed`, its integration, size and SHA-256, and answered 200, so the vendor doesn't retry it for days. The body itself isn't kept: it can hold what the connector would never store, such as message text or contact details. The scheduled sync reads the same records, and most vendors can resend from their dashboard.
@@ -79,7 +79,7 @@ The answer comes once the events are stored, within the few seconds vendors allo
 
 ## Logs
 
-One JSON line per delivery to a turned-on integration: `{"msg":"webhook","integration":"shopify","outcome":"accepted","status":200,"events":3,"ingested":2,"duplicates":1,"deadLettered":0}`. Outcomes are `accepted`, `replay`, `rejected`, `handshake`, `handshake_rejected`, `too_large`, `rate_limited`, `method_not_allowed`, `dead_lettered`, `unavailable` and `failed`, and for pings `ping_scheduled`, `ping_coalesced`, `ping_capped`, `ping_ignored` (verified, but names nothing this instance reads, or no scheduler) and `ping_failed`. The ping scheduler logs `{"msg":"ping","integration":"xero","outcome":"sync_started"}` when an early sync starts, or `not_scheduled` or `sync_failed` with the error class; the sync runner logs the sync itself as `sync xero incremental early: …`. A line never holds a header, a body, a signature, a secret or an address. A request for an unknown id isn't logged.
+One JSON line per delivery to a turned-on integration: `{"msg":"webhook","integration":"shopify","outcome":"accepted","status":200,"events":3,"ingested":2,"duplicates":1,"deadLettered":0}`. Outcomes are `accepted`, `replay` (verified, but a replay guard had already taken it), `rejected`, `handshake`, `handshake_rejected`, `too_large`, `rate_limited`, `method_not_allowed`, `dead_lettered`, `unavailable` and `failed`, and for pings `ping_scheduled`, `ping_coalesced`, `ping_capped`, `ping_ignored` (verified, but names nothing this instance reads, or no scheduler), `ping_replay` (a BigCommerce or Clover ping a replay guard had already taken) and `ping_failed`. The ping scheduler logs `{"msg":"ping","integration":"xero","outcome":"sync_started"}` when an early sync starts, or `not_scheduled` or `sync_failed` with the error class; the sync runner logs the sync itself as `sync xero incremental early: …`. A line never holds a header, a body, a signature, a secret or an address. A request for an unknown id isn't logged.
 
 ## Delivery health
 
@@ -88,7 +88,7 @@ The instance keeps a small record of each integration's deliveries in its own da
 - when the route started taking its deliveries (`receivingSince`, set at startup and kept from the first time);
 - when a delivery was last accepted (`lastAcceptedAt`): any verified one, whether data, a ping, a replay the connector's guard drops, or a signed handshake;
 - when one was last turned away (`lastRejectedAt`) and the category why (`lastRejectedReason`): `unauthorized` (answered 401: unsigned or wrongly signed, or a handshake the connector turned down), `too_large` (413), `rate_limited` (429) or `processing_failed` (verified, but dead-lettered and answered 200, or answered 500 or 503);
-- counts for the last 24 hours, by the hour: `accepted`, `rejected`, `pings` (verified pings, also counted as accepted) and `earlySyncs` (early syncs pings started).
+- counts for the last 24 hours, by the hour: `accepted`, `rejected`, `pings` (verified pings, also counted as accepted), `earlySyncs` (early syncs pings started) and `replays` (verified deliveries and pings a [replay guard](#replays) had already taken, also counted as accepted).
 
 Times, counts and categories only: never a body, a header, a signature, a secret or a delivery id. A `GET` handshake and a 405 aren't counted. Hours older than two days are dropped as the record is written.
 
@@ -103,7 +103,30 @@ Where it shows:
 
 The same row keeps the route's per-minute rate window (when it opened and how many deliveries it has counted) and the start times of the pings' early syncs in the last hour. A restarted instance reads them once, before the first delivery's rate check, so `WEBHOOK_RATE_LIMIT_PER_MINUTE` and `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` keep counting instead of starting afresh. Because the window is written after each answer, a restart can lose the last few deliveries' counts; the limit is a guard against floods, not an exact quota.
 
-The ping debounce window isn't kept: the sync runner starts a full round as soon as the instance starts, which reads whatever a waiting early sync would have. The connectors' replay guards (Square, Wix, WooCommerce) still live in memory and start empty after a restart; a redelivery after one is stored once all the same, because the pipeline's idempotency keys make it a duplicate.
+The ping debounce window isn't kept: the sync runner starts a full round as soon as the instance starts, which reads whatever a waiting early sync would have. The replay guards last across a restart too, in their own table: see [Replays](#replays).
+
+## Replays
+
+Some vendors sign no timestamp (Square, WooCommerce) or retry for days (Wix, BigCommerce, Clover), so a captured delivery that is correctly signed can be sent again while it still checks out. For these, a replay guard takes each delivery id once while the vendor could still send it, and a replay is answered 200 `{"received": true}` with nothing stored and no early sync, logged `replay` (or `ping_replay`) and counted in [delivery health](#delivery-health) as accepted and as a replay.
+
+| Guard | What it takes | Kept for |
+|---|---|---|
+| Square | The notification's `event_id` | 25 hours (Square retries for 24) |
+| Wix | The event's `id`, in either case | 49 hours (Wix retries for about 47) |
+| WooCommerce | `X-WC-Webhook-Delivery-ID`; a delivery without a readable one is treated as a replay | 25 hours |
+| BigCommerce pings | The notification's `hash` | 49 hours and 5 minutes (its replay window and clock skew) |
+| Clover pings | Each change's merchant, object, type and time; a ping is a replay when every change it lists was taken | 24 hours and 5 minutes |
+| [Slack commands](slack-commands.md) | The request's signature | 10 minutes (twice Slack's 5-minute window) |
+
+Each guard is checked on the request, in memory, and what it takes is kept in the instance's database (the `webhook_replays` table): only an HMAC-SHA256 digest of the integration and the id, under a key derived from `INSTANCE_API_KEY`, and when it may be forgotten. Never a body, a header, a signature, a secret or the id itself. A restarted instance reads the table once, before the first delivery is checked, so a replay after a restart is answered and counted as it would have been before. Expired rows are dropped as each integration's guard writes, and past 10,000 per integration the ones soonest to expire go first; a guard keeps the same 10,000 in memory.
+
+It is written after the answer, one write at a time per integration, and is best-effort like delivery health: a failed read or write is logged as `{"msg":"webhook_replay","outcome":"replay_read_failed","error":"TypeError"}` or `replay_write_failed` (the error class only), the guard goes on in memory, and a fresh delivery is answered exactly as it would be without the table. After a failed read the next delivery tries again, at most once a minute.
+
+Limits:
+
+- A delivery taken in the moment between its answer and the write, just before the instance stops, isn't kept; a replay of it after the restart is processed again, and the pipeline's idempotency keys still store nothing twice.
+- Changing `INSTANCE_API_KEY` changes the digest key, so what was kept is no longer recognized; for at most the longest window above, a replay is processed again (and again stored nothing twice).
+- Meta's and Attentive's dedupers drop repeated events inside the connector, not deliveries: after a restart a repeated event reaches the pipeline, whose idempotency keys make it a duplicate, and the answer and counts are the same. Klaviyo's events are keyed the same way.
 
 ## Pings
 

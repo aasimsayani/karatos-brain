@@ -9,7 +9,7 @@ It is off until an owner sets it up, and it can be turned off at any time by rem
 ## What happens to one command
 
 1. **Slack sends it.** The command app posts the command to `/v1/slack/commands`.
-2. **The instance checks it is Slack's.** The `X-Slack-Signature` must be the HMAC-SHA256 of the raw body under the app's signing secret, compared in constant time; the timestamp must be within five minutes; and each signature is taken once, so a captured request can't be replayed. Anything else gets 401. Bodies over 8 KB get 413.
+2. **The instance checks it is Slack's.** The `X-Slack-Signature` must be the HMAC-SHA256 of the raw body under the app's signing secret, compared in constant time; the timestamp must be within five minutes; and each signature is taken once, so a captured request can't be replayed, even after a restart (a keyed digest of each signature is kept for ten minutes; see [Replays](webhooks.md#replays)). Anything else gets 401. Bodies over 8 KB get 413.
 3. **The instance checks who it is.** The workspace must be `SLACK_COMMAND_TEAM_ID`, the person must be listed in `SLACK_COMMAND_MEMBERS` with a role, and the command must come from a direct message with the app or a channel listed in `SLACK_COMMAND_CHANNELS`. Roles are worked out on the server from the verified Slack user id; nothing a person types can change them. Each member may send 30 commands in ten minutes.
 4. **A persistent task is made.** A read command opens a [session](sessions-and-tasks.md) and queues a task in Postgres, both keyed by Slack's trigger id, so a retry from Slack is one task.
 5. **The workflow runs it.** The instance claims the task as the agent `slack-command` and runs the same read-only operation, with the same checks, as `POST /v1/tasks/:id/run`.

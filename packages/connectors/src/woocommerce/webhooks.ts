@@ -54,8 +54,9 @@ export const WOOCOMMERCE_STALE_DELIVERY_MS = 24 * 3_600_000;
 
 /**
  * Remembers recent delivery IDs so a replayed delivery is handled once. In
- * memory only: the event keys stop a replay from storing anything twice
- * even after a restart.
+ * memory only; the instance's webhook route keeps a lasting guard instead
+ * (see docs/webhooks.md#replays), and the event keys stop a replay from
+ * storing anything twice even after a restart.
  */
 export class WooCommerceReplayGuard {
   private readonly seen = new Map<string, number>();

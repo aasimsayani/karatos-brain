@@ -2,9 +2,10 @@ import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryStore, InMemoryWorkStore, type Reasoner } from "@karatos/core";
+import { BrainPipeline, InMemoryStore, InMemoryWebhookReplayStore, InMemoryWorkStore, type Reasoner } from "@karatos/core";
 import {
   createBrainApp,
+  createWebhookReplay,
   formatTaskResult,
   isSlackResponseUrl,
   parseSlackChannels,
@@ -203,6 +204,39 @@ describe("POST /v1/slack/commands", () => {
     expect((await s.raw("", {}, "GET")).status).toBe(405);
     expect((await s.raw("x".repeat(9000), s.signed("x".repeat(9000)))).status).toBe(413);
     expect(s.work.sessions.size).toBe(0);
+  });
+
+  it("turns away a signed request replayed after a restart, with a lasting replay guard, and answers fresh ones even when it can't be kept", async () => {
+    const store = new InMemoryWebhookReplayStore();
+    // The same clock as the commands', so what is kept hasn't expired by the guard's own time.
+    const now = () => new Date("2026-12-13T15:00:00.000Z");
+    const replay = () => createWebhookReplay({ store, organizationId: ORG, secret: KEY, log: () => {}, now });
+    const firstReplay = replay();
+    const first = await start({ replay: firstReplay });
+    const body = first.form("help");
+    const headers = first.signed(body);
+    expect((await first.raw(body, headers)).status).toBe(200);
+    expect((await first.raw(body, headers)).status).toBe(401);
+    await firstReplay.settled();
+    // Kept for twice Slack's five-minute window.
+    expect((await store.readWebhookReplays(ORG, first.clock.now)).map((r) => [r.integration, r.expiresAt])).toEqual([["slack_commands", new Date(first.clock.now.getTime() + 600_000).toISOString()]]);
+    // A restart: new guards over the same store. The very same request is still a replay; a new one is taken.
+    const second = await start({ replay: replay() });
+    expect((await second.raw(body, headers)).status).toBe(401);
+    const other = second.form("help", { trigger_id: "trig.other" });
+    expect((await second.raw(other, second.signed(other))).status).toBe(200);
+    // A store that can't be read or written changes nothing for a fresh request.
+    const broken = createWebhookReplay({
+      store: { saveWebhookReplays: async () => Promise.reject(new Error("down")), readWebhookReplays: async () => Promise.reject(new Error("down")) },
+      organizationId: ORG,
+      secret: KEY,
+      log: () => {},
+    });
+    const third = await start({ replay: broken });
+    const fresh = third.form("help", { trigger_id: "trig.fresh" });
+    expect((await third.raw(fresh, third.signed(fresh))).status).toBe(200);
+    expect((await third.raw(fresh, third.signed(fresh))).status).toBe(401);
+    await broken.settled();
   });
 
   it("refuses another workspace, people who aren't members, broad channels and bad follow-up addresses", async () => {

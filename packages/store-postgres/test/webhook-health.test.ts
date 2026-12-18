@@ -7,7 +7,7 @@ const ORG = "example-jewelers";
 const OTHER = "other-jewelers";
 const NOW = new Date("2026-12-18T12:30:00.000Z");
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString();
-const counts = (accepted: number, rejected = 0, pings = 0, earlySyncs = 0) => ({ accepted, rejected, pings, earlySyncs });
+const counts = (accepted: number, rejected = 0, pings = 0, earlySyncs = 0, replays = 0) => ({ accepted, rejected, pings, earlySyncs, replays });
 
 async function postgres(): Promise<WebhookHealthStore> {
   const { client } = await freshDatabase();
@@ -52,6 +52,13 @@ describe.each(stores)("webhook delivery health (%s)", (_name, make) => {
     });
     // An hour later, the oldest hour has left the window and the one to come has arrived.
     expect((await store.readWebhookHealth(ORG, new Date(NOW.getTime() + 3_600_000)))[0]!.last24h).toEqual(counts(74, 73, 71, 70));
+  });
+
+  it("adds replays by the hour, like the other counts", async () => {
+    const store = await make();
+    await store.saveWebhookHealth(update({ hours: [{ hour: hoursAgo(0), ...counts(2, 0, 1, 0, 2) }] }));
+    await store.saveWebhookHealth(update({ hours: [{ hour: hoursAgo(0), ...counts(3, 0, 0, 0, 1) }, { hour: hoursAgo(2), ...counts(1, 0, 0, 0, 1) }] }));
+    expect((await store.readWebhookHealth(ORG, NOW))[0]!.last24h).toEqual(counts(6, 0, 1, 0, 4));
   });
 
   it("drops hours more than two days before a write", async () => {
@@ -136,7 +143,7 @@ describe("the webhook_health tables", () => {
       "early_syncs",
       "updated_at",
     ]);
-    expect(await columns("webhook_health_hours")).toEqual(["organization_id", "integration", "hour", "accepted", "rejected", "pings", "early_syncs"]);
+    expect(await columns("webhook_health_hours")).toEqual(["organization_id", "integration", "hour", "accepted", "rejected", "pings", "early_syncs", "replays"]);
     const store = new PostgresWebhookHealthStore(client);
     await expect(store.saveWebhookHealth(update({ lastRejected: { at: hoursAgo(0), reason: "bad body" as never } }))).rejects.toThrow();
     await expect(store.saveWebhookHealth(update({ integration: "Shop ify" }))).rejects.toThrow();
@@ -144,6 +151,7 @@ describe("the webhook_health tables", () => {
     await store.saveWebhookHealth(update());
     await expect(store.saveWebhookHealth(update({ hours: [{ hour: hoursAgo(0), ...counts(-1) }] }))).rejects.toThrow();
     await expect(store.saveWebhookHealth(update({ rateWindow: { start: hoursAgo(0), count: -1 } }))).rejects.toThrow();
+    await expect(store.saveWebhookHealth(update({ hours: [{ hour: hoursAgo(0), ...counts(0, 0, 0, 0, -1) }] }))).rejects.toThrow();
     const rls = await client.query<{ relname: string; relrowsecurity: boolean }>("select relname, relrowsecurity from pg_class where relname in ('webhook_health', 'webhook_health_hours') order by relname");
     expect(rls.rows).toEqual([
       { relname: "webhook_health", relrowsecurity: true },

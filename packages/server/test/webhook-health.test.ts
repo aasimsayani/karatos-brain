@@ -37,7 +37,7 @@ const AT = new Date("2026-12-18T12:30:00.000Z");
 const secret = (name: string) => [name, "test", "0".repeat(24)].join("-");
 const mac = (key: string, body: string) => createHmac("sha256", key).update(body).digest("base64");
 const guid = (c: string) => `${c.repeat(8)}-${c.repeat(4)}-4${c.repeat(3)}-8${c.repeat(3)}-${c.repeat(12)}`;
-const counts = (accepted: number, rejected = 0, pings = 0, earlySyncs = 0) => ({ accepted, rejected, pings, earlySyncs });
+const counts = (accepted: number, rejected = 0, pings = 0, earlySyncs = 0, replays = 0) => ({ accepted, rejected, pings, earlySyncs, replays });
 
 const SHOPIFY = { SHOPIFY_SHOP_DOMAIN: "demo.myshopify.com", SHOPIFY_ADMIN_ACCESS_TOKEN: "test-admin-token-value", SHOPIFY_WEBHOOK_SECRET: secret("shop") };
 const TENANT = guid("b");
@@ -287,7 +287,7 @@ describe("the webhook route's delivery health", () => {
     }
   });
 
-  it("counts a replayed delivery and a signed handshake as accepted, and a handshake the connector turns down as unauthorized", async () => {
+  it("counts a replayed delivery as accepted and as a replay, a signed handshake as accepted, and a handshake the connector turns down as unauthorized", async () => {
     const store = new InMemoryWebhookHealthStore();
     const health = healthOf(store);
     const receivers = {
@@ -303,7 +303,7 @@ describe("the webhook route's delivery health", () => {
     // A GET handshake isn't a delivery: it counts against the rate limit, but not as accepted or turned away.
     expect((await clientFetch(`${app.base}/v1/webhooks/challenge`)).status).toBe(200);
     await health.settled();
-    expect(await read(store, "replay")).toMatchObject({ last24h: counts(1) });
+    expect(await read(store, "replay")).toMatchObject({ last24h: counts(1, 0, 0, 0, 1) });
     expect(await read(store, "handshake")).toMatchObject({ last24h: counts(1) });
     expect(await read(store, "declined")).toMatchObject({ last24h: counts(0, 1), lastRejectedReason: "unauthorized" });
     expect(await read(store, "challenge")).toMatchObject({ last24h: counts(0), lastAcceptedAt: null, lastRejectedAt: null, rateWindow: { start: AT.toISOString(), count: 1 } });
@@ -605,8 +605,10 @@ describe("support status: webhook delivery health", () => {
     await health.receiving(["shopify", "xero", "stripe"], new Date(ago(DAY)));
     health.record("shopify", "accepted");
     health.record("shopify", "unauthorized");
+    health.record("shopify", "replay");
     health.rate("shopify", { start: AT.getTime(), count: 2 });
     health.record("xero", "ping");
+    health.record("xero", "ping_replay");
     health.earlySyncStarted("xero", [AT.getTime()]);
     // Turned off since: not shown.
     health.record("stripe", "accepted");
@@ -615,8 +617,8 @@ describe("support status: webhook delivery health", () => {
     await health.settled();
     const status = await supportStatus(ORG, options(store), []);
     expect(status.webhooks).toEqual([
-      { id: "shopify", receivingSince: ago(DAY), lastAcceptedAt: AT.toISOString(), lastRejectedAt: AT.toISOString(), lastRejectedReason: "unauthorized", last24h: counts(1, 1) },
-      { id: "xero", receivingSince: ago(DAY), lastAcceptedAt: AT.toISOString(), lastRejectedAt: null, lastRejectedReason: null, last24h: counts(1, 0, 1, 1) },
+      { id: "shopify", receivingSince: ago(DAY), lastAcceptedAt: AT.toISOString(), lastRejectedAt: AT.toISOString(), lastRejectedReason: "unauthorized", last24h: counts(2, 1, 0, 0, 1) },
+      { id: "xero", receivingSince: ago(DAY), lastAcceptedAt: AT.toISOString(), lastRejectedAt: null, lastRejectedReason: null, last24h: counts(2, 0, 2, 1, 1) },
       { id: "other", receivingSince: null, lastAcceptedAt: AT.toISOString(), lastRejectedAt: null, lastRejectedReason: null, last24h: counts(1) },
     ]);
     // The rate window and early-sync times the instance keeps aren't shown.
