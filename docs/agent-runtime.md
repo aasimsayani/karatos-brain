@@ -10,6 +10,8 @@ The [Slack listener](slack-agents.md) turns an @mention of an agent's bot into a
 6. **The lead sums up** once every specialist has answered, or been reported unavailable.
 7. **KaratOS reports the result.** With the `karatos` slot's bot token set, KaratOS posts what happened: each step, how long it took, and any approval still waiting on a founder.
 
+A request that mentions leads or inquiries ("what leads are waiting?") gets the [lead desk](lead-desk.md)'s summary beside it, read-only, so the agent answers from the desk rather than guessing. If the desk can't be read, the request goes ahead without it.
+
 `GET /v1/agents/conversations` and `GET /v1/agents/conversations/:id` (instance key) show every request, its steps, their status and pending approvals.
 
 Run `STAGING_DB_URL=postgresql://… npm run agent-runtime:staging` after `npm run build` to see all of it against a real Postgres, with stand-ins for Slack and the model providers: it kills the instance mid-request, restarts it, and checks the request still finishes with nothing posted twice.

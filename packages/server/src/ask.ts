@@ -75,6 +75,11 @@ export async function readAnswer(sources: AskSources, question: string): Promise
     });
   }
 
+  if (intent === "leads") {
+    const [leads, latestSynced] = await Promise.all([sources.leads ? sources.leads() : Promise.resolve(undefined), latest()]);
+    return answerQuestion(question, route, { ...data, latestSynced, ...(leads ? { leads } : {}) });
+  }
+
   if (intent === "sync_health") return answerQuestion(question, route, { ...data, ...(sources.sync ? { sync: sources.sync() } : {}) });
 
   const since = new Date(now.getTime() - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000).toISOString();

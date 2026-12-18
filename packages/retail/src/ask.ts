@@ -1,5 +1,6 @@
 import type { DocSearchHit, Feedback, FileSearchHit, Recommendation, StoredEvent } from "@karatos/core";
 import { dollars } from "./department.js";
+import type { LeadDeskSummary, LeadLine } from "./lead-desk.js";
 import {
   addDays,
   BRIEF_OPEN_LOOKBACK_DAYS,
@@ -40,7 +41,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "sales" | "payouts" | "stock" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "sales" | "payouts" | "stock" | "leads" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -59,6 +60,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "sales", example: "What sold this week?", answers: "sales, refunds and net for a period, by channel and by system" },
   { intent: "payouts", example: "Which payouts are late?", answers: "payouts that are late, short, missing, failed or still pending" },
   { intent: "stock", example: "What's low on stock?", answers: "items to reorder and items whose stock counts disagree between systems" },
+  { intent: "leads", example: "What leads are waiting?", answers: "new inquiries from forms, messages, missed calls and bookings: past due for a first reply, waiting, or gone quiet" },
   { intent: "awaiting_reply", example: "Who is waiting on a reply?", answers: "customers who wrote or called and haven't heard back" },
   { intent: "open_recommendations", example: "What's waiting on me?", answers: "open recommendations, highest dollar impact first" },
   { intent: "sync_health", example: "Is everything syncing?", answers: "connectors that failed, went stale, haven't run or aren't syncing" },
@@ -75,6 +77,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   sales: BRIEF_SALE_TYPES,
   payouts: ["payout.updated", "balance.transaction_recorded", "payment.charge_updated", "payment.refund_updated"],
   stock: ["inventory.counted", "inventory.received", "inventory.adjusted", "product.updated"],
+  leads: ["forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked"],
   awaiting_reply: ["communication.message_logged", "communication.call_logged"],
   open_recommendations: [],
   sync_health: [],
@@ -142,6 +145,7 @@ const ISO = "(\\d{4}-\\d{2}-\\d{2})";
 const INTENT_WORDS: readonly [AskIntent, RegExp][] = [
   ["sync_health", /\b(sync|syncs|syncing|synced|connectors?|integrations?)\b/],
   ["payouts", /\b(pay ?outs?|settlements?|deposits?|paid out)\b/],
+  ["leads", /\b(leads?|inquiry|inquiries|enquiry|enquiries|prospects?)\b/],
   [
     "awaiting_reply",
     /\b(repl(y|ies|ied)|respon(d|se|ses|ded)|unanswered|call(ed)? ?back|text(ed)? back|get back to|got back to|missed calls?|heard back)\b|\bwaiting (on|for) (a |an |our |my )?(answer|reply|response|call)/,
@@ -342,6 +346,8 @@ export interface AskData {
   docs?: { passages: readonly DocSearchHit[] };
   /** For files: the business files file search found, closest first. Absent when the instance has no file search. */
   files?: { hits: readonly FileSearchHit[] };
+  /** For leads: the lead desk as it stands now. Absent when the instance has no lead desk. */
+  leads?: LeadDeskSummary;
 }
 
 /** One number in an answer, with the events and systems it was counted from. */
@@ -381,6 +387,8 @@ export interface AskAnswer {
   passages?: DocSearchHit[];
   /** For files: the files the answer lists, each with its system, link, folder and modified time. */
   files?: FileSearchHit[];
+  /** For leads: the lead desk as it stands now. */
+  leads?: LeadDeskSummary;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   notes: string[];
@@ -662,6 +670,33 @@ function answerFiles(question: string, data: AskData): AskAnswer {
   return { ...answer, files: [...files], notes: [note], text: ["From the business's files, closest first:", ...lines, note].join("\n") };
 }
 
+// Leads ------------------------------------------------------------------------
+
+function leadCitation(lines: readonly LeadLine[]): Citation {
+  return { eventIds: [...new Set(lines.flatMap((l) => l.eventIds))], systems: sortedUnique(lines.map((l) => l.source)) };
+}
+
+function answerLeads(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = base(question, data, "leads", "answered");
+  if (!data.leads) return { ...answer, status: "no_data", text: "The lead desk isn't set up on this instance, so I can't list its leads." };
+  if (period) answer.notes.push(`Leads are as they stand now; the period asked about (${period.label}) doesn't narrow them.`);
+  const leads = data.leads;
+  const total = Object.values(leads.counts).reduce((n, c) => n + c, 0);
+  if (total === 0 && !data.latestSynced) {
+    return { ...answer, status: "no_data", leads, text: "Nothing has synced for that yet: no forms, messages, calls or bookings have come into this instance." };
+  }
+  const facts: AskFact[] = [];
+  for (const [label, lines] of [
+    ["leads past due for a first reply", leads.pastDue],
+    ["leads waiting, not yet due", leads.dueSoon],
+    ["leads gone quiet", leads.goneQuiet],
+  ] as const) {
+    const citation = leadCitation(lines);
+    if (has(citation)) facts.push({ label, value: lines.length, unit: "count", citation });
+  }
+  return { ...answer, leads, facts, text: [leads.text, ...answer.notes].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 /** Answers a routed question from the data the server read for it. Pure: the same input always gives the same answer. */
@@ -676,6 +711,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
   if (intent === "sync_health") return answerSync(question, data, period);
   if (intent === "docs") return answerDocs(question, data);
   if (intent === "files") return answerFiles(question, data);
+  if (intent === "leads") return { ...answerLeads(question, data, period), ...(period ? { period } : {}) };
   const answer = answerFindings(question, intent, data, period);
   return period ? { ...answer, period } : answer;
 }

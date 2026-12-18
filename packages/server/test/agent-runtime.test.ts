@@ -17,6 +17,7 @@ import {
   type SlackAgent,
 } from "@karatos/core";
 import {
+  AGENT_CONTEXT_MAX,
   agentApprovalRequester,
   createAgentRuntime,
   scrubBroadcasts,
@@ -210,6 +211,45 @@ describe("parseAgentOutput", () => {
 });
 
 describe("agent runtime", () => {
+  it("puts what the instance knows beside a request, such as the lead desk for a question about leads, and leaves out context that fails", async () => {
+    const asked: string[] = [];
+    const t = await start({
+      script: { gpt: () => JSON.stringify({ reply: "Two leads are past due.", delegate: [], approval: null }) },
+      runtime: {
+        context: async (request) => {
+          asked.push(request);
+          return request.includes("leads") ? `The lead desk: 1 open lead, past due. ${"x".repeat(AGENT_CONTEXT_MAX)}` : null;
+        },
+      },
+    });
+    expect(await t.mentionGpt("what leads are waiting?")).toBe(200);
+    await t.runtime.idle();
+    expect(asked).toEqual([`<@${BOT.gpt}> what leads are waiting?`]);
+    const user = t.calls[0]!.req.user;
+    expect(user).toContain("What KaratOS knows that bears on this, read-only from synced data (it has sent nothing to any customer):\nThe lead desk: 1 open lead, past due.");
+    // Cut to AGENT_CONTEXT_MAX characters.
+    expect(user).not.toContain("x".repeat(AGENT_CONTEXT_MAX - 30));
+
+    const quiet = await start({ script: { gpt: () => JSON.stringify({ reply: "ok", delegate: [], approval: null }) }, runtime: { context: async () => null } });
+    expect(await quiet.mentionGpt("which bracelets sold?")).toBe(200);
+    await quiet.runtime.idle();
+    expect(quiet.calls[0]!.req.user).not.toContain("What KaratOS knows");
+
+    const failing = await start({
+      script: { gpt: () => JSON.stringify({ reply: "ok", delegate: [], approval: null }) },
+      runtime: {
+        context: async () => {
+          throw new Error("store down");
+        },
+      },
+    });
+    expect(await failing.mentionGpt("what leads are waiting?")).toBe(200);
+    await failing.runtime.idle();
+    expect(failing.calls).toHaveLength(1);
+    expect(failing.calls[0]!.req.user).not.toContain("What KaratOS knows");
+    expect(failing.slack.by("gpt").some((m) => m.text.includes("ok"))).toBe(true);
+  });
+
   it("runs a founder's mention to completion with no one else's help: GPT leads, Grok and the admin agent answer, GPT sums up", async () => {
     const t = await start();
     expect(await t.mentionGpt()).toBe(200);

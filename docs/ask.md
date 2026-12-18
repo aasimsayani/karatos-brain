@@ -9,6 +9,7 @@ You can ask an instance a question in plain words, such as "what sold this week?
 | Sales | "What sold this week?", "How much did we make yesterday?", "Refunds last month" | `sale.completed` and `sale.returned` events dated in the period: sales, gross, refunds and net, by channel and by system. These are the same figures the [daily brief](daily-brief.md) counts |
 | Payouts | "Which payouts are late?", "Did the Stripe deposit come in?" | Open findings of the `finance.payout-match` rule: payouts that are late, never paid out, paid short, still pending, failed or have no record |
 | Stock | "What's low on stock?", "Do the inventory counts agree?" | Open findings of `inventory.reorder` (low on stock) and `inventory.stock-agreement` (counts that disagree between systems) |
+| Leads | "What leads are waiting?", "Any new inquiries?" | The [lead desk](lead-desk.md) as it stands now: new inquiries past their reply time, waiting, and gone quiet, each citing the events behind it |
 | Customers waiting | "Who is waiting on a reply?", "Any missed calls?" | Open findings of `clienteling.awaiting-reply` and the missed-call rule |
 | What's waiting on you | "What's waiting on me?", "Open recommendations" | Every open recommendation, highest dollar impact first |
 | Sync health | "Is everything syncing?", "Which connectors failed?" | The sync runner's last result for each connector: failed, stale (more than 24 hours old), not run yet, or turned on but not syncing |

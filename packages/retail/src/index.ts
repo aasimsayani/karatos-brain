@@ -30,6 +30,7 @@ export * from "./views.js";
 export * from "./view-eval.js";
 export * from "./view-parse.js";
 export * from "./view-compose.js";
+export * from "./lead-desk.js";
 export {
   DEFAULT_PAYOUT_SCHEDULE_DAYS,
   money,
@@ -72,6 +73,8 @@ export {
   DEFAULT_STORE_HOURS,
   STORE_HOURS,
   StoreHoursError,
+  addBusinessHours,
+  BUSINESS_HOURS_SEARCH_DAYS,
   businessHoursBetween,
   describeStoreHours,
   formatStoreHours,

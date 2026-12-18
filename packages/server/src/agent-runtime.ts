@@ -98,7 +98,15 @@ export interface AgentRuntimeOptions {
   maxRequestsPerHour?: number;
   /** Waits between tries; tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * What the instance knows that bears on a request, read-only, put in front of each agent with the request, such as
+   * the lead desk's waiting leads when someone asks about leads. Null when nothing does. One that fails is left out.
+   */
+  context?: (request: string) => Promise<string | null>;
 }
+
+/** The most context, in characters, put in front of an agent with a request. */
+export const AGENT_CONTEXT_MAX = 6_000;
 
 const OutputShape = z.object({
   reply: z.string().default(""),
@@ -328,6 +336,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       if (thread.length) parts.push("The Slack thread so far:", ...thread.slice(-30).map((m) => `[${who(m)}] ${m.text.slice(0, 2_000)}`), "");
     }
     parts.push(`The request, from <@${conversation.requestedBy}>${conversation.isFounderRequest ? " (a founder)" : ""}:`, conversation.request.slice(0, MAX_REQUEST), "");
+    if (options.context) {
+      const known = await options.context(conversation.request.slice(0, MAX_REQUEST)).catch(() => null);
+      if (known) parts.push("What KaratOS knows that bears on this, read-only from synced data (it has sent nothing to any customer):", known.slice(0, AGENT_CONTEXT_MAX), "");
+    }
     if (step.kind === "specialist") parts.push(`Your task from ${nameOf(conversation.leadAgent)}:`, step.request);
     if (step.kind === "synthesis") {
       parts.push("What the specialists said:");

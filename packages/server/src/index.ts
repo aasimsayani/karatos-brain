@@ -29,3 +29,4 @@ export * from "./webhook-replay.js";
 export * from "./slack-web.js";
 export * from "./agent-models.js";
 export * from "./agent-runtime.js";
+export * from "./lead-desk.js";

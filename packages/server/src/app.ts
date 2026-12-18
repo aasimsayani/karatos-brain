@@ -1,6 +1,6 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
-import { COLLAB_CONVERSATION_STATUSES, collabStepView, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
+import { COLLAB_CONVERSATION_STATUSES, collabStepView, LEAD_CLOSE_NOTE_MAX, LEAD_STATUSES, type LeadStatus, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
 import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
@@ -19,6 +19,7 @@ import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, THRESHOLD_MIN_DAYS, type ThresholdSettings } from "./thresholds.js";
 import { readReadiness, supportReadiness, type ReadinessOptions, type SupportReadiness } from "./readiness.js";
 import { sendWebhookReply, WEBHOOK_PATH_PREFIX, webhookHandler, type BrainWebhookSettings } from "./webhooks.js";
+import { LeadDeskError, type LeadDesk } from "./lead-desk.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -113,6 +114,12 @@ export interface BrainAppOptions {
    * See docs/webhooks.md.
    */
   webhooks?: BrainWebhookSettings;
+  /**
+   * The lead desk at GET /v1/leads, GET /v1/leads/:id and POST /v1/leads/:id/close, a Leads section in the daily
+   * brief, and lead questions to /v1/ask. Read-only toward customers: nothing is drafted or sent. Instance key only.
+   * Without it those routes answer 503. See docs/lead-desk.md.
+   */
+  leads?: LeadDesk;
 }
 
 export interface BrainBriefOptions {
@@ -517,12 +524,56 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
         return [200, { conversation, steps, pendingApprovals: steps.flatMap((s) => (s.approvalId ? [s.approvalId] : [])) }];
       },
     ],
+    [
+      "GET",
+      /^\/v1\/leads$/,
+      async (_req, _params, url) => [200, await ops.leads(url.searchParams.get("status"), url.searchParams.get("limit"))],
+    ],
+    [
+      "GET",
+      /^\/v1\/leads\/([^/]+)$/,
+      async (_req, [id]) => {
+        const lead = await leadDesk(options).get(idFrom(id!));
+        if (!lead) throw new HttpError(404, "lead not found");
+        return [200, { lead }];
+      },
+    ],
+    [
+      "POST",
+      /^\/v1\/leads\/([^/]+)\/close$/,
+      async (req, [id]) => {
+        const desk = leadDesk(options);
+        const parsed = CloseLeadBody.safeParse(await readJson(req, Math.min(limit, LEAD_CLOSE_MAX_BODY_BYTES)));
+        if (!parsed.success) throw new HttpError(400, "the body must be {\"actor\": who is closing it}, optionally with a \"note\"", parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })));
+        try {
+          const lead = await desk.close(idFrom(id!), parsed.data.actor, parsed.data.note);
+          if (!lead) throw new HttpError(404, "lead not found");
+          return [200, { lead }];
+        } catch (error) {
+          if (error instanceof LeadDeskError) throw new HttpError(error.status, error.message);
+          throw error;
+        }
+      },
+    ],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
   ];
 
   return table.map(([method, pattern, handler, access]) => ({ method, pattern, handler, access: access ?? "instance" }));
 }
+
+function leadDesk(options: BrainAppOptions): LeadDesk {
+  if (!options.leads) throw new HttpError(503, "the lead desk isn't set up on this instance");
+  return options.leads;
+}
+
+/** The largest body POST /v1/leads/:id/close reads. */
+export const LEAD_CLOSE_MAX_BODY_BYTES = 2_048;
+
+const CloseLeadBody = z.object({ actor: z.string().trim().min(1).max(100), note: z.string().max(LEAD_CLOSE_NOTE_MAX).optional() }).strict();
+
+/** Most leads GET /v1/leads lists. */
+export const LEADS_MAX_LIMIT = 200;
 
 function conversationsStore(options: BrainAppOptions): CollabStore {
   if (!options.agentConversations) throw new HttpError(503, "the agent runtime isn't set up on this instance");
@@ -549,6 +600,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.brief?.sync ? { sync: options.brief.sync } : {}),
     ...(options.docs ? { docs: options.docs } : {}),
     ...(options.files ? { files: options.files } : {}),
+    ...(options.leads ? { leads: () => options.leads!.summary() } : {}),
   });
   return {
     async reason(): Promise<Required<ReasonPass>> {
@@ -586,12 +638,31 @@ export function brainOperations(options: BrainAppOptions) {
       if (!isDay(date)) throw new HttpError(400, "date must be a day, such as 2026-11-18");
       if (date > localDay(at.getTime(), timeZone())) throw new HttpError(400, "date can't be after today in the store's time zone");
       const brief = await readDailyBrief(
-        { memory: options.memory, organizationId: options.organizationId, timeZone: timeZone(), now: () => at, ...(options.brief?.sync ? { sync: options.brief.sync } : {}) },
+        {
+          memory: options.memory,
+          organizationId: options.organizationId,
+          timeZone: timeZone(),
+          now: () => at,
+          ...(options.brief?.sync ? { sync: options.brief.sync } : {}),
+          ...(options.leads ? { leads: () => options.leads!.summary() } : {}),
+        },
         date,
       );
       return { brief };
     },
     ask: async (question: unknown) => ({ answer: await readAnswer(askSources(), questionFrom(question)) }),
+    /** The lead desk's leads, latest first seen first, optionally of some statuses, with its summary and settings. Read-only toward customers. */
+    async leads(rawStatus: string | null, rawLimit: string | null) {
+      const desk = leadDesk(options);
+      const statuses = rawStatus === null ? undefined : rawStatus.split(",").map((s) => s.trim());
+      if (statuses && (statuses.length === 0 || statuses.some((s) => !(LEAD_STATUSES as readonly string[]).includes(s)))) {
+        throw new HttpError(400, `status must be one or more of ${LEAD_STATUSES.join(", ")}, separated by commas`);
+      }
+      const limit = rawLimit === null ? 50 : Number(rawLimit);
+      if (!/^\d+$/.test(rawLimit ?? "50") || limit < 1 || limit > LEADS_MAX_LIMIT) throw new HttpError(400, `limit must be a whole number from 1 to ${LEADS_MAX_LIMIT}`);
+      const { leads, summary } = await desk.list(statuses ? { status: statuses as LeadStatus[] } : {}, limit);
+      return { leads, summary, settings: desk.settings };
+    },
     /**
      * The passages closest to a query, with where each came from and its score. Read-only. `corpus` picks
      * the documentation (docs, the default), the business's own files (files), or both (all).

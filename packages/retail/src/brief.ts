@@ -1,5 +1,6 @@
 import type { Feedback, Impact, Recommendation, StoredEvent } from "@karatos/core";
 import { dollars } from "./department.js";
+import type { LeadDeskSummary } from "./lead-desk.js";
 
 /**
  * The daily brief: a short morning summary of one store day, worked out only
@@ -188,6 +189,8 @@ export interface DailyBriefInput {
   feedback: readonly Feedback[];
   /** Sync results; absent when the caller doesn't know them. */
   sync?: BriefSyncInput;
+  /** The lead desk as of the brief's build; absent when the instance has no lead desk. */
+  leads?: LeadDeskSummary;
 }
 
 /** Where a figure came from: the events it was counted from and the systems that sent them. */
@@ -289,6 +292,8 @@ export interface DailyBrief {
   waiting: BriefFinding[];
   /** Open recommendations beyond those listed. */
   moreWaiting: number;
+  /** New inquiries: leads past their reply time, waiting, and gone quiet, as of when the brief was built. Absent without a lead desk. */
+  leads?: LeadDeskSummary;
   /** The brief as plain text, for a log line or a webhook. */
   text: string;
 }
@@ -595,6 +600,7 @@ function render(brief: Omit<DailyBrief, "text">): string {
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
   lines.push(...sync.map(syncLine));
+  if (brief.leads) lines.push("", "Leads", brief.leads.text);
   lines.push("", "Waiting on you");
   if (!brief.waiting.length) lines.push("No open recommendations.");
   lines.push(...brief.waiting.map(findingText));
@@ -616,7 +622,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
   const sync = syncSection(input.sync, input.generatedAt);
   // A failed, skipped or not-yet-run connector has brought nothing in; a healthy or merely stale one has.
   const synced = sync.known && (sync.healthy.length > 0 || sync.problems.some((p) => p.problem === "stale"));
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced;
+  const leadCount = input.leads ? Object.values(input.leads.counts).reduce((n, c) => n + c, 0) : 0;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -628,6 +635,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     sync,
     waiting: others.slice(0, BRIEF_WAITING_SHOWN),
     moreWaiting: Math.max(0, others.length - BRIEF_WAITING_SHOWN),
+    ...(input.leads ? { leads: input.leads } : {}),
   };
   return { ...brief, text: render(brief) };
 }
