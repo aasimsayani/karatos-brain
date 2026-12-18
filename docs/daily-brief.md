@@ -6,6 +6,8 @@ Each morning an instance builds a short summary of the store's previous day from
 2. **Anything unusual.** These are open findings of the payout, stock-count, waiting-customer and return-rate rules, plus any connector that failed, went stale, hasn't run or isn't syncing.
 3. **Recommendations waiting on you.** These are the other open recommendations, with the highest dollar impact first.
 
+On an instance with the [lead desk](lead-desk.md), a **Leads** section comes before "Waiting on you": new inquiries past their reply time, those still waiting, and those gone quiet with a suggested follow-up, as the desk stood when the brief was built (`brief.leads`). If the desk can't be read, the brief is built without the section and the instance logs why.
+
 The brief only reports what was synced. It never estimates a missing figure. When the instance has no data, the brief says so in words and shows no zeros.
 
 ## Where it comes from

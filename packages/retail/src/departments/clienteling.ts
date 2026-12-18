@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
 import { ASSUMPTIONS, daysBetween, dollars, entityFrom, estimate, extractor, latestBySubject, measured, pct, recommend, signalFrom, value } from "../department.js";
 import { awaitingReply, customerMatchExtractor } from "./customer-match.js";
+import { leadDeskExtractor } from "../lead-desk.js";
 
 const ProfileUpdated = z.object({
   customerId: z.string().min(1),
@@ -284,6 +285,7 @@ export const clienteling: DepartmentModule = {
       }
     }),
     customerMatchExtractor,
+    leadDeskExtractor,
   ],
   reasoners: [
     upcomingOccasionsReasoner(),

@@ -192,17 +192,8 @@ const HOUR_MS = 3_600_000;
 const SLOT_MS = QUARTER_MINUTES * 60_000;
 const WEEKDAYS: Readonly<Record<string, number>> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
-/**
- * How many of the store's open hours fall between two times. Time is
- * counted in quarter hours, which every time zone's offset and every
- * opening time is a whole number of, so each quarter is open or closed as
- * a whole. Each quarter is read on the store's clock, so the hours stay
- * the same across a clock change, and a closed date shuts the whole day.
- */
-export function businessHoursBetween(fromIso: string, toIso: string, hours: StoreHours = STORE_HOURS): number {
-  const from = Date.parse(fromIso);
-  const to = Date.parse(toIso);
-  if (!(to > from)) return 0;
+/** Tells whether each quarter hour, by its start, falls in the store's open hours, on the store's own clock. */
+function openQuarters(hours: StoreHours): (slot: number) => boolean {
   const format = new Intl.DateTimeFormat("en-US", {
     timeZone: hours.timeZone,
     year: "numeric",
@@ -214,14 +205,58 @@ export function businessHoursBetween(fromIso: string, toIso: string, hours: Stor
     hourCycle: "h23",
   });
   const closed = new Set(hours.closedDates);
-  let open = 0;
-  for (let slot = Math.floor(from / SLOT_MS) * SLOT_MS; slot < to; slot += SLOT_MS) {
+  return (slot) => {
     const parts = Object.fromEntries(format.formatToParts(slot).map((p) => [p.type, p.value]));
-    if (closed.has(`${parts.year}-${parts.month}-${parts.day}`)) continue;
+    if (closed.has(`${parts.year}-${parts.month}-${parts.day}`)) return false;
     const minute = Number(parts.hour) * 60 + Number(parts.minute);
     const ranges = hours.week[WEEKDAYS[parts.weekday!]!] ?? [];
-    if (!ranges.some((r) => minute >= r.open && minute < r.close)) continue;
+    return ranges.some((r) => minute >= r.open && minute < r.close);
+  };
+}
+
+/**
+ * How many of the store's open hours fall between two times. Time is
+ * counted in quarter hours, which every time zone's offset and every
+ * opening time is a whole number of, so each quarter is open or closed as
+ * a whole. Each quarter is read on the store's clock, so the hours stay
+ * the same across a clock change, and a closed date shuts the whole day.
+ */
+export function businessHoursBetween(fromIso: string, toIso: string, hours: StoreHours = STORE_HOURS): number {
+  const from = Date.parse(fromIso);
+  const to = Date.parse(toIso);
+  if (!(to > from)) return 0;
+  const isOpen = openQuarters(hours);
+  let open = 0;
+  for (let slot = Math.floor(from / SLOT_MS) * SLOT_MS; slot < to; slot += SLOT_MS) {
+    if (!isOpen(slot)) continue;
     open += Math.min(to, slot + SLOT_MS) - Math.max(from, slot);
   }
   return open / HOUR_MS;
+}
+
+/** How far ahead addBusinessHours looks for enough open hours before it gives up. */
+export const BUSINESS_HOURS_SEARCH_DAYS = 366;
+
+/**
+ * The time at which `openHours` of the store's open hours have passed since
+ * `fromIso`, counted the way businessHoursBetween counts them, so the two
+ * agree. A time outside open hours waits for the store to open. Null when
+ * the store isn't open that long within BUSINESS_HOURS_SEARCH_DAYS.
+ */
+export function addBusinessHours(fromIso: string, openHours: number, hours: StoreHours = STORE_HOURS): string | null {
+  const from = Date.parse(fromIso);
+  if (Number.isNaN(from)) throw new RangeError("the start must be a time");
+  if (!(openHours >= 0)) throw new RangeError("the open hours to add can't be negative");
+  let remaining = Math.round(openHours * HOUR_MS);
+  if (remaining === 0) return new Date(from).toISOString();
+  const isOpen = openQuarters(hours);
+  const limit = from + BUSINESS_HOURS_SEARCH_DAYS * 24 * HOUR_MS;
+  for (let slot = Math.floor(from / SLOT_MS) * SLOT_MS; slot < limit; slot += SLOT_MS) {
+    if (!isOpen(slot)) continue;
+    const start = Math.max(from, slot);
+    const span = slot + SLOT_MS - start;
+    if (span >= remaining) return new Date(start + remaining).toISOString();
+    remaining -= span;
+  }
+  return null;
 }

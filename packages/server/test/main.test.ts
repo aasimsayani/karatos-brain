@@ -151,6 +151,12 @@ describe("main: the running instance", () => {
     const { recommendations } = (await reasoned.json()) as { recommendations: { id: string; summary: string }[] };
     const waiting = recommendations.find((r) => r.id.startsWith("rec_clienteling_awaiting_reply_others_"));
     expect(waiting?.summary).toContain("waited 3 or more business hours");
+    // The lead desk, kept in Postgres: that text is a lead, past due at the default 2-hour target on these hours.
+    const leads = (await (await fetch(`http://127.0.0.1:${port}/v1/leads`, { headers: instance })).json()) as { leads: { status: string; pastDue: boolean; source: string; pastDueSignaledAt: string | null }[]; settings: Record<string, number> };
+    expect(leads.settings).toEqual({ replyTargetHours: 2, quietDays: 3, lookbackDays: 60 });
+    expect(leads.leads).toEqual([expect.objectContaining({ status: "waiting", pastDue: true, source: "Quo", pastDueSignaledAt: expect.any(String) })]);
+    const pastDue = (await (await fetch(`http://127.0.0.1:${port}/v1/signals?kind=lead.past_due`, { headers: instance })).json()) as { signals: unknown[] };
+    expect(pastDue.signals).toHaveLength(1);
     // The bench rules read the instance's own limits: a job two days in casting is past BENCH_STAGE_LIMIT_DAYS=casting=1,
     // and 0.40 g lost of 10 g is inside BENCH_METAL_LOSS_PERCENT=5 though past the default 3%.
     const castAt = new Date(Date.now() - 2.5 * 86_400_000).toISOString();
