@@ -47,7 +47,7 @@ Used by: R is retail, W is wholesale, M is manufacturing. Test with says how we 
 | Valigara | R, W, M | Unknown | Unknown | No | Planned |
 | WooCommerce | R | Public API | Free sandbox | Yes | Built (A REST API key with Read permission over https; the connector sends only GET requests to five read endpoints. Sales, refunds, products and stock use the same events as Shopify, Square and Clover) |
 | BigCommerce | R, W | Public API | Free sandbox | Yes | Built (A store-level API account with read-only scopes. BigCommerce can't report a token's scopes, so the connector sends only GET requests to its listed paths. Sales, refunds, products and stock use the same events as Shopify, Square and Clover) |
-| Wix | R | Public API | Free sandbox | Yes | Built (A self-managed Wix app holding read permissions only; the connector checks the permissions the site granted and stops on any Manage permission, and sends only eight listed read requests. Webhooks need the app (an API key gets none). Sales, products and stock use the same events as Shopify, Square and Clover) |
+| Wix | R | Public API | Free sandbox | Yes | Built (A self-managed Wix app holding read permissions only; the connector checks the permissions the site granted and stops on any Manage permission, and sends only nine listed read requests. Webhooks need the app (an API key gets none). Sales, products and stock use the same events as Shopify, Square and Clover) |
 | Adobe Commerce (Magento) | R, W | Public API | Free sandbox | No | Planned (Orders, products, stock and customers through the REST API. Tested against a local Magento Open Source install, which is free) |
 | Punchmark | R | Partner | Partner | No | Planned |
 | Etsy | R, M | Public API | Paid account | No | Built (Connects with the shop owner's refresh token, granted transactions_r and listings_r only. After every refresh the connector asks Etsy which scopes the token has and stops if any could change data. Etsy has no sandbox: a developer's own shop confirms the mock built from Etsy's docs) |
@@ -478,7 +478,7 @@ A request for a path or method the docs don't list throws `UndocumentedRequestEr
 - The WatchBase Data Feed API (v1) brand list, a brand's watch list with updated-since, and one watch's specs, with the key in the query string
 - WatchTraderHub's Custom Integration API (v1): the integration, listing, part and order reads, with bearer keys, cursors and updated_after
 - The Whatnot Seller API's order, order item, product and variant lists (REST v2), with bearer tokens, scopes, cursors and direction
-- A Wix site's read endpoints (eCommerce orders, Catalog V3 and V1, Contacts V5) with the app token, its permissions and cursor paging
+- A Wix site's read endpoints (eCommerce orders and abandoned checkouts, Catalog V3 and V1, Contacts V5) with the app token, its permissions and cursor paging
 - A WooCommerce store's REST API v3 read endpoints with its key permissions and page headers
 - Xero's Accounting API endpoints with its token refresh
 - Yext's Management API v2 location, review and listing lists and synchronous analytics reports, enforcing the API key header, the version date, the account, the app's access to each endpoint, page sizes, update-date ranges, page tokens tied to their query, and a report's metrics, dimensions and dates
@@ -725,6 +725,8 @@ Reads the store's Amazon seller account in one marketplace through the Selling P
 
 **Testing.** The tests run against a mock built from Amazon's docs (`packages/testkit/src/mocks/amazon.ts`), which checks the LWA refresh, the access token header, the user-agent, the app's roles, date ranges and their two-minute rule, the 180-day transaction limit, page sizes, page tokens tied to their query, the 30-second life of a stock token, the listings search's page size, sort and 1,000-listing limit, a next reports page asked for by its token alone, the 90 days reports are kept, and a document address that lasts five minutes and is never sent the access token. The listings and reports parts are built from Amazon's searchListingsItems (https://developer-docs.amazon/sp-api/reference/searchlistingsitems), getReports (https://developer-docs.amazon/sp-api/reference/getreports), getReportDocument (https://developer-docs.amazon/sp-api/reference/getreportdocument) and settlement report (https://developer-docs.amazon/sp-api/docs/report-type-values-settlement.md) pages, the roles page (https://developer-docs.amazon/sp-api/docs/listings-items-api.md for listings), and Amazon's published models for the response shapes those pages leave out (https://raw.githubusercontent.com/amzn/selling-partner-api-models/main/models/listings-items-api-model/listingsItems_2021-08-01.json, https://raw.githubusercontent.com/amzn/selling-partner-api-models/main/models/reports-api-model/reports_2021-06-30.json and https://raw.githubusercontent.com/amzn/selling-partner-api-models/main/models/finances-api-model/finances_2024-06-19.json). What they don't spell out, to check on the first live run: the settlement file's date format, that `DEFAULT` is the only seller-fulfilled channel code, that a refund's ProductContext `quantityShipped` is the quantity refunded, and that settlement reports list the marketplace they settle. For the nightly run, add a private app's sandbox credentials as the GitHub Actions secrets `SANDBOX_AMAZON_SP_CLIENT_ID`, `SANDBOX_AMAZON_SP_CLIENT_SECRET` and `SANDBOX_AMAZON_SP_REFRESH_TOKEN`.
 
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order waiting on payment when its fulfillment status is `PENDING` (placed, payment not yet authorized). `PENDING_AVAILABILITY` is a preorder, not a payment wait, and isn't listed. Amazon collects the payment, so the next step is not to ship until Amazon shows it paid. The Selling Partner API documents no read of shoppers' carts.
+
 ### Asana
 
 Reads Asana's REST API (`https://app.asana.com/api/1.0`) with an access token: the workspaces the token's user belongs to, each workspace's projects (archived ones too) with their sections, each project's tasks, and the comments on each task read.
@@ -964,6 +966,8 @@ Reads the BigCommerce REST Management API at `https://api.bigcommerce.com/stores
 
 **Testing.** Until a BigCommerce sandbox store is set up, the tests run against a mock built from BigCommerce's docs (`packages/testkit/src/mocks/bigcommerce.ts`), which answers 401 without the store's token, serves v2 times in RFC 2822 and empty v2 pages as 204, returns variants and record SKUs only when asked, sends the rate-limit headers and queued 429s, and enforces the documented filters, sorts and page limits. Its assumptions are listed in the mock and checked on the first sandbox run. For the nightly run, create a free BigCommerce sandbox store (a trial store, or a sandbox from the partner program), create a store-level API account in it with the read-only scopes above, and add `SANDBOX_BIGCOMMERCE_STORE_HASH` and `SANDBOX_BIGCOMMERCE_ACCESS_TOKEN` as GitHub Actions secrets. The token doesn't expire, so the run keeps working.
 
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order waiting on payment by its `status_id`: Incomplete (0, the shopper reached payment but didn't finish), Pending (1), Awaiting Payment (7) and Manual Verification Required (12), shown in the status name BigCommerce gives. Declined (6) and Cancelled (5) are closed. An order that later reaches a paid status, or has a sale, counts as paid since. Abandoned carts aren't read: BigCommerce documents no way to list them. `GET /v3/abandoned-carts/{token}` needs the token from a recovery email link, and the cart read (`GET /v3/carts/{cartId}`) needs a cart ID that only the `store/cart/abandoned` webhook gives. The connector's BigCommerce webhooks are pings that keep nothing from their body, so there is no list of cart IDs to read, and reading carts would also need the Carts read-only scope (`store_cart_read_only`), which the API account isn't asked for.
+
 ### BILL
 
 Reads a business's supplier bills, their approvals, the vendors it pays and the payments it sends from BILL's v3 API, for the finance and buying departments.
@@ -1150,6 +1154,8 @@ Reads the Clover REST API (v3) for one merchant. Read-only rests on the client: 
 **Webhooks.** Clover doesn't sign notifications. `verifyCloverWebhook` compares `X-Clover-Auth` with the app's auth code in constant time; anything else is answered 401. `cloverVerificationCode` reads the one-off code Clover posts when the webhook URL is saved, for the owner to paste into the app's settings. `cloverWebhookChanges` lists this merchant's order, payment, item, item stock and customer changes, dropping notifications more than a day old, and `CloverWebhookDeduper` counts a repeated one once. A notification names what changed without the record, so it is a prompt to sync, not data. The instance takes these pings at `PUBLIC_BASE_URL/v1/webhooks/clover` through `cloverPing`: a verified one is answered 200 at once and asks for an early incremental sync, coalesced with others within `WEBHOOK_PING_DEBOUNCE_SECONDS` and capped at `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` (see [webhooks](../webhooks.md#pings)); a duplicate or another merchant's notification runs nothing. Clover's one-off verification POST carries no auth code, so the route answers it 401 and never shows or logs the code: see the setup note in [webhooks](../webhooks.md#pings); the scheduled sync still reads every change.
 
 **Testing.** The tests run against a mock built from Clover's docs (`packages/testkit/src/mocks/clover.ts`), which rotates refresh tokens and refuses the old one, answers 401 without a valid token or for another merchant, trims order, payment and refund ranges to 90 days, enforces Clover's filter fields, paging and expansions, and returns nested records only when expanded. Its assumptions are listed in the mock and checked on the first sandbox run. For the nightly run, create a free Clover developer account, open its test merchant's dashboard, create an API token with only the Read permissions above, and add `SANDBOX_CLOVER_MERCHANT_ID`, `SANDBOX_CLOVER_API_TOKEN` and `SANDBOX_CLOVER_CUSTOMER_REF_KEY` (any 64 hex characters) as GitHub Actions secrets. The API token doesn't rotate, so the run keeps working.
+
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order waiting on payment when its `paymentState` is `OPEN` or `PARTIALLY_PAID`, with the next step to take the payment or void it at the register. An order with no `state` is hidden in Clover and isn't listed. Clover's REST API documents no read of abandoned carts or checkouts, so none is read.
 
 ### Custom forms
 
@@ -1369,6 +1375,8 @@ Every inventory item gives `product.updated` in the Etsy and Shopify shape: `pro
 
 **Testing.** The tests run against a mock built from eBay's docs (`packages/testkit/src/mocks/ebay.ts`), which checks the client credentials, that a refresh asks only for scopes the seller agreed to, the token's scope on each call, the order filter, limit and offset, and the listings' limit, page number and SKU. Its listings part is built from eBay's Inventory API reference (https://developer.ebay.com/develop/api/sell/inventory_api.md) and offer type (https://developer.ebay.com/api-docs/sell/inventory/types/slr:EbayOfferDetailsWithAll); what those pages don't spell out is listed in the mock's assumptions, to check on the first live run. For the nightly run, make a sandbox keyset and a sandbox test user, get that user's refresh token with `sell.fulfillment.readonly` and `sell.inventory.readonly` only, and add `SANDBOX_EBAY_CLIENT_ID`, `SANDBOX_EBAY_CLIENT_SECRET` and `SANDBOX_EBAY_REFRESH_TOKEN` as GitHub Actions secrets.
 
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order waiting on payment when its `orderPaymentStatus` is `PENDING` or `FAILED` and it isn't cancelled. eBay collects the buyer's payment, so the next step is not to ship until eBay shows it paid; there is no one to chase. The Fulfillment API returns only orders that completed checkout, so there are no abandoned carts to read.
+
 ### EDI with retail partners
 
 Reads the X12 files a wholesaler or manufacturer exchanges with its retail partners, from the folder where the business's VAN or SFTP mailbox keeps them. Partners send purchase orders, inventory and sell-through; the business sends acknowledgments, ship notices and invoices back, and the mailbox keeps a copy of each. KaratOS reads both sides of the folder and never sends a document, so there are no webhooks and nothing to write back.
@@ -1430,6 +1438,8 @@ No buyer id, name, email address or shipping address is kept, nor gift or checko
 **Writes.** Changing a listing's stock or price and marking an order shipped are declared behind the write gate and turned down while writes are off; no write scope is asked for.
 
 **Testing.** Etsy has no sandbox. The mock (`packages/testkit/src/mocks/etsy.ts`) is built from Etsy's docs and its OpenAPI spec, and its assumptions list what the first live run on a developer's own shop must confirm, among them the token-scopes answer's shape and that a transaction's price is per item.
+
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists a receipt that isn't paid (`is_paid` false) and isn't cancelled as waiting on payment. Etsy collects the payment, so the next step is not to ship until Etsy shows it paid. Etsy's Open API documents no read of shoppers' carts.
 
 ### Extend product protection
 
@@ -3029,7 +3039,7 @@ Reads the GraphQL Admin API (`https://<store>.myshopify.com/admin/api/<version>/
 
 Only what the departments use is kept: no email addresses, phone numbers or street addresses.
 
-**Abandoned checkouts.** They need no scope beyond `read_orders`, but Shopify also asks for the app's protected customer data access and, for a staff-made app, the abandoned checkouts permission. Where Shopify answers `ACCESS_DENIED`, the connector skips the stream for that sync and the rest of the sync goes on, so a store without that access simply has no abandoned checkouts in sales pace. A checkout's recovery link, email, phone number and addresses are never read. KaratOS never contacts the customer; sales pace only lists the checkout as a suggestion. An instance that upgrades into this stream with a checkpoint already in place reads only the last 48 hours of checkouts on its first pass.
+**Abandoned checkouts.** They need no scope beyond `read_orders`, but Shopify also asks for the app's protected customer data access and, for a staff-made app, the abandoned checkouts permission. Where Shopify answers `ACCESS_DENIED`, the connector skips the stream for that sync and the rest of the sync goes on, so a store without that access simply has no abandoned checkouts in sales pace. A checkout's recovery link, email, phone number and addresses are never read. KaratOS never contacts the customer; sales pace only lists the checkout as a suggestion. An instance that upgrades into this stream with a checkpoint already in place reads only the last 48 hours of checkouts on its first pass. Sales pace lists an order waiting on payment when its financial status is `PENDING`, `AUTHORIZED`, `PARTIALLY_PAID` or `EXPIRED` (an authorization that lapsed before it was captured), and it isn't cancelled.
 
 **Linking customers.** With `SHOPIFY_LINK_CUSTOMERS=on`, the customers query and the customer webhooks also read each customer's default email address and phone number, only to hash them into `contactRefs` on `customer.profile_updated`: the `form_customer:` references custom forms, Klaviyo, Quo, WhatsApp and the other systems make for the same details, under `CUSTOMER_REF_KEY`. The details themselves are never kept. Orders keep their `shopify:customer:` id, which the profile links to those references, so clienteling sees a customer's orders beside their texts, messages and email (see [customers waiting on a reply](../departments/README.md#customers-waiting-on-a-reply)). A linked profile's key ends in `:linked`, and the first sync after linking is turned on reads every customer again, so customers read before get their references once. A line with no SKU uses `shopify-variant-<id>` instead. No sale is recorded for an order with more than 50 lines (its `order.updated` says `linesComplete: false`) or with a price that can't be read. A record that arrives without its timestamp is dead-lettered with the raw record kept.
 
@@ -3141,6 +3151,8 @@ Reads the Square API on `connect.squareup.com` (or `connect.squareupsandbox.com`
 
 **Testing.** Until a Square developer account is set up, the tests run against a mock built from Square's docs (`packages/testkit/src/mocks/square.ts`), which refreshes tokens with the documented scope intersection, reports each token's scopes, answers 401 without a valid token and 403 without the scope, ties each cursor to its query, and enforces the documented limits and defaults. Its assumptions are listed in the mock and checked on the first sandbox run. For the nightly run, create a free Square developer account, open its sandbox seller, authorize the app on the sandbox with the read scopes above, and add `SANDBOX_SQUARE_APPLICATION_ID`, `SANDBOX_SQUARE_APPLICATION_SECRET` and `SANDBOX_SQUARE_REFRESH_TOKEN` as GitHub Actions secrets.
 
+**Recoverable sales.** An order's `order.updated` carries `amountDueCents`, Square's `net_amount_due_money`. [Sales pace](../sales-pace.md) lists an `OPEN` order with money still due as waiting on payment (a Square Online order paid at checkout is open with nothing due until it is fulfilled, so it isn't listed). `DRAFT` orders can't be paid yet and `CANCELED` ones are closed. Counter orders get "take the payment or void it" as their next step. Abandoned checkouts aren't read: Square's API reference documents no read of abandoned carts or checkouts, for Square Online or otherwise.
+
 ### Squarespace Commerce
 
 Reads a Squarespace store's products, stock and orders through its Commerce APIs (Products v2, Inventory 1.0 and Orders 1.0). Read-only two ways over: the API key is made with Read Only permission for Orders, Inventory and Products, which Squarespace lets each API have, and the client sends only GET requests for those three lists.
@@ -3161,6 +3173,8 @@ Reads a Squarespace store's products, stock and orders through its Commerce APIs
 **Writes.** Setting a variant's stock and fulfilling an order are declared, each needing approval, and turned off. The key has no write permission, so they can't run until a key with it is made.
 
 **Testing.** The tests run against a mock built from Squarespace's reference (`packages/testkit/src/mocks/squarespace.ts`). It checks the key, its permissions, the User-Agent, cursors and the modified window. Its assumptions are listed so the first run against a paid site can confirm them.
+
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order waiting on payment when its payment state is `pending`, `authorized`, `partially_paid` or `failed`, unless it is a test order or its fulfillment is `canceled`. `not_charged` isn't listed, since Squarespace doesn't document what leaves an order uncharged. Squarespace's Commerce APIs (Orders, Products, Inventory, Transactions, Profiles and the rest) have no abandoned checkout endpoint, so abandoned checkouts aren't read.
 
 ### Stripe
 
@@ -3584,9 +3598,11 @@ No buyer id, username or display name is kept, nor item or product descriptions,
 
 **Testing.** Whatnot's REST API has no sandbox. The mock (`packages/testkit/src/mocks/whatnot.ts`) is built from Whatnot's API reference, and its assumptions list what the first live run on a seller's account must confirm, among them the key orders and products are sorted by and that the product lists need `read:inventory`.
 
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order whose status is `pending` or `failed`, and isn't cancelled, as waiting on payment. Whatnot collects the payment, so the next step is not to ship until Whatnot shows it paid. Whatnot's API documents no read of abandoned checkouts.
+
 ### Wix
 
-Reads one Wix site through the Wix REST APIs (`https://www.wixapis.com`), signed in as a self-managed Wix app installed on the site. Many Wix reads are POST requests (`.../query`, `.../search`), so the method says nothing about whether a request changes data. Read-only is enforced in the client instead: it sends only eight exact method and path pairs, each with its own body keys, and anything else is stopped before a request is made:
+Reads one Wix site through the Wix REST APIs (`https://www.wixapis.com`), signed in as a self-managed Wix app installed on the site. Many Wix reads are POST requests (`.../query`, `.../search`), so the method says nothing about whether a request changes data. Read-only is enforced in the client instead: it sends only nine exact method and path pairs, each with its own body keys, and anything else is stopped before a request is made:
 
 | Request | What for |
 | --- | --- |
@@ -3598,6 +3614,7 @@ Reads one Wix site through the Wix REST APIs (`https://www.wixapis.com`), signed
 | `POST /stores/v1/products/query` | Catalog V1 products, with their variants and stock |
 | `POST /ecom/v1/orders/search` | eCommerce orders |
 | `POST /contacts/v5/contacts/query` | Contacts |
+| `POST /ecom/v1/abandoned-checkout/query` | Abandoned checkouts, for [sales pace](../sales-pace.md) |
 
 The token comes from `POST /oauth2/token`. The writes it may do later (update inventory, update products) are declared and stay behind the write gate.
 
@@ -3612,7 +3629,7 @@ The token comes from `POST /oauth2/token`. The writes it may do later (update in
 
 **The app's permissions.** Before the first read of each run, the connector reads `instance.permissions` and stops if any permission isn't a read: anything naming Manage, Write, Edit, Create, Delete, Update, Modify, Remove, Send, Charge or Refund, anything without Read, and anything it can't parse. The one exception is Manage Your App (`SCOPE.DC.MANAGE-YOUR-APP`). Wix needs it for that very call, and it reaches only the app's own install. If Wix doesn't list the permissions, or answers for a different instance, the connector stops too. The app needs these read permissions:
 
-- Read Orders (`SCOPE.DC-STORES.READ-ORDERS`);
+- Read Orders (`SCOPE.DC-STORES.READ-ORDERS`), which covers abandoned checkouts too, so they need no permission beyond what orders need;
 - Read Products and Read Inventory for Catalog V3 (`SCOPE.STORES.PRODUCT_READ`, `SCOPE.STORES.INVENTORY_ITEM_READ`, and `SCOPE.STORES.PRODUCT_READ_ADMIN` to include hidden products);
 - Read Catalog Version (`SCOPE.STORES.CATALOG_READ_LIMITED`);
 - Read Products for Catalog V1 (`SCOPE.DC-STORES.READ-PRODUCTS`);
@@ -3624,8 +3641,9 @@ The token comes from `POST /oauth2/token`. The writes it may do later (update in
 2. V3 inventory items.
 3. Orders.
 4. Contacts.
+5. Abandoned checkouts (Query Abandoned Checkouts).
 
-A site without Wix Stores gives orders and contacts only. The historical import reads the whole catalog, all stock and every contact, and five years of orders by when they last changed. Search Orders leaves out pending and rejected orders unless they are named, so the filter names every status. Each stream is filtered with `updatedDate` `$gte` (V1: `lastUpdated`) and sorted oldest change first. V3, eCommerce and contacts page with Wix's cursor: the first request carries the filter and sort, and later ones carry only the cursor, as Wix documents. The checkpoint keeps the cursor, so a crash resumes at the next page. If Wix no longer takes a saved cursor, the stream starts again from the newest change it had read. V1 pages by offset, so after each page the next request starts at the newest change on it, and only a page of products changed at the same instant is paged by offset. Incremental passes start five minutes before the newest change the last pass saw, per stream; with no checkpoint they look back 48 hours.
+A site without Wix Stores gives orders, contacts and abandoned checkouts only. The historical import reads the whole catalog, all stock and every contact, and five years of orders and abandoned checkouts by when they last changed. A checkpoint saved before abandoned checkouts were read starts them at the orders' time. Search Orders leaves out pending and rejected orders unless they are named, so the filter names every status. Each stream is filtered with `updatedDate` `$gte` (V1: `lastUpdated`) and sorted oldest change first. V3, eCommerce and contacts page with Wix's cursor: the first request carries the filter and sort, and later ones carry only the cursor, as Wix documents. The checkpoint keeps the cursor, so a crash resumes at the next page. If Wix no longer takes a saved cursor, the stream starts again from the newest change it had read. V1 pages by offset, so after each page the next request starts at the newest change on it, and only a page of products changed at the same instant is paged by offset. Incremental passes start five minutes before the newest change the last pass saw, per stream; with no checkpoint they look back 48 hours.
 
 **Events.** The same types and shapes as the Shopify, Square, Clover, WooCommerce and BigCommerce connectors:
 
@@ -3635,10 +3653,12 @@ A site without Wix Stores gives orders and contacts only. The historical import 
 - Products give `product.updated` with each variant's SKU and price; V1 variants also carry their stock.
 - `inventory.counted` is sent for each V3 inventory item, or V1 variant, whose quantity Wix tracks. A negative count is dead-lettered.
 - Contacts give `customer.profile_updated`, with marketing consent on only when the main email's subscription is `SUBSCRIBED`.
+- Abandoned checkouts give `checkout.abandoned`, in the Shopify connector's shape: the checkout, when it was started, its total and currency, the buyer's keyed customer reference (none for a guest), and each line's SKU, quantity and price. Each is keyed by checkout and by when it last changed, so one Wix later marks `RECOVERED` is stored again with its recovery time as `completedAt` and is no longer counted as left. [Sales pace](../sales-pace.md) lists those still left, and counts as come back any whose buyer has bought since, on Wix or on any storefront identity matching links to them.
+- An order's payment status (`NOT_PAID`, `PENDING`, `PARTIALLY_PAID`, `PENDING_MERCHANT` or `DECLINED`) puts it on sales pace's list of orders waiting on payment, unless the order is cancelled or rejected.
 
 A line without a SKU becomes `wix-variant-<id>`, `wix-product-<id>` or `wix-line-<order>-<line>`. Each event is keyed by record and by when it changed. A sale is keyed by its order alone, and a product by its variants too, so a replay is a duplicate.
 
-**Privacy.** A contact becomes `wix:customer:<hmac>`: an HMAC-SHA256 of the app instance and the contact's ID, keyed with `CUSTOMER_REF_KEY`. Square, Clover, WooCommerce, BigCommerce and custom forms use the same key. One buyer's orders and profile link up, and two sites never share references. The profile's name is a label made from that reference. Nothing else is kept: no names, email addresses, phone numbers, billing, shipping or recipient addresses, buyer notes, custom fields, order activities, extended fields or labels.
+**Privacy.** A contact becomes `wix:customer:<hmac>`: an HMAC-SHA256 of the app instance and the contact's ID, keyed with `CUSTOMER_REF_KEY`. Square, Clover, WooCommerce, BigCommerce and custom forms use the same key. One buyer's orders and profile link up, and two sites never share references. The profile's name is a label made from that reference. Nothing else is kept: no names, email addresses, phone numbers, billing, shipping or recipient addresses, buyer notes, custom fields, order activities, extended fields or labels. From an abandoned checkout, the checkout URL (it completes the purchase), the buyer's email, names, phone, company and tax ID, the visitor ID, the cart ID and the automation activities are never kept, so any follow-up is made from Wix itself. KaratOS sends nothing to the shopper.
 
 **Rate limits.** Wix allows about 200 requests a minute per app instance. On 429 the client waits, with exponential backoff and jitter or `Retry-After` up to a minute, three times. It then hands the error to `runSync`, and the next run resumes from the checkpoint.
 
@@ -3659,7 +3679,8 @@ Wix retries a delivery for up to about 47 hours and may send one event more than
 - caps page sizes as documented;
 - pages with keyset cursors and answers 400 to a cursor request that carries a filter or sort;
 - leaves out pending and rejected orders by default;
-- answers V3 endpoints only on a V3 site, and the V1 endpoint only on a V1 site.
+- answers V3 endpoints only on a V3 site, and the V1 endpoint only on a V1 site;
+- answers Query Abandoned Checkouts with Read Orders, its documented filters and sorts, and paging metadata without `hasNext`, with checkouts that carry the contact details and checkout URL a real one does, so tests check none is kept.
 
 Its assumptions are listed in the mock and checked on the first sandbox run. For the nightly run:
 
@@ -3671,6 +3692,7 @@ Its assumptions are listed in the mock and checked on the first sandbox run. For
 
 - Refund dates and amounts come from the order, not from Wix's order transactions, which aren't read. A refund's time is the order's last change when it was first seen, and a partial refund of a line is split evenly across its units.
 - V3 variant prices and V1 product changes reach `product.updated` only when the product's own date moves.
+- Abandoned checkouts are read on each sync, not from Wix's Abandoned Checkout Created and Recovered webhooks, so one shows within a sync interval. A checkout Wix deletes stays at its last state; it drops out of the 7-day list on its own.
 
 ### WooCommerce
 
@@ -3700,6 +3722,8 @@ Reads a store's WooCommerce REST API v3 (`https://<store>/wp-json/wc/v3/`) with 
 **Testing.** Until a test store is set up, the tests run against a mock built from WooCommerce's docs (`packages/testkit/src/mocks/woocommerce.ts`), which checks Basic auth and the key's permission as WooCommerce does, caps `per_page` at 100, sends the page headers, keeps the documented defaults, filters exclusively, and runs its clock five hours behind GMT so local and GMT times differ. Its assumptions are listed in the mock and checked on the first sandbox run. For the nightly run, set up a WooCommerce test store on a public https address (a staging copy or a free WordPress test site), add some synthetic products, orders, refunds and customers, create a Read key, and add `SANDBOX_WOOCOMMERCE_STORE_URL`, `SANDBOX_WOOCOMMERCE_CONSUMER_KEY` and `SANDBOX_WOOCOMMERCE_CONSUMER_SECRET` as GitHub Actions secrets.
 
 **Known gaps.** A variation's own stock change may not move its product's modified date, so an incremental pass can miss it until the product next changes; sales still reach inventory through orders. The store-wide refunds list needs a recent WooCommerce; an older store answers `rest_no_route` and the connector says to update.
+
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order waiting on payment when its status is `pending` (Pending payment: received, nothing paid), `on-hold` (awaiting payment confirmation) or `failed` (declined, nothing taken). `cancelled` orders are closed. An order that later reaches `processing` or `completed`, or has a sale, counts as paid since. Abandoned carts aren't read: WooCommerce core has no abandoned cart API, and the block checkout's draft orders (`checkout-draft`) aren't among the statuses the REST API lists. The connector doesn't depend on any abandoned cart plugin.
 
 ### Xero
 

@@ -148,6 +148,8 @@ export function squareOrderEvents(order: SquareRecord, ctx: SquareContext): Squa
       channel,
       currency: currencyOf(order.total_money),
       totalCents,
+      // What is still to pay: an open order with money due is waiting on payment.
+      amountDueCents: squareCents(order.net_amount_due_money) ?? undefined,
       lineCount: lines.length,
       // Square returns every line of an order.
       linesComplete: true,

@@ -26,3 +26,5 @@ No buyer id, name, email address or shipping address is kept, nor gift or checko
 **Writes.** Changing a listing's stock or price and marking an order shipped are declared behind the write gate and turned down while writes are off; no write scope is asked for.
 
 **Testing.** Etsy has no sandbox. The mock (`packages/testkit/src/mocks/etsy.ts`) is built from Etsy's docs and its OpenAPI spec, and its assumptions list what the first live run on a developer's own shop must confirm, among them the token-scopes answer's shape and that a transaction's price is per item.
+
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists a receipt that isn't paid (`is_paid` false) and isn't cancelled as waiting on payment. Etsy collects the payment, so the next step is not to ship until Etsy shows it paid. Etsy's Open API documents no read of shoppers' carts.

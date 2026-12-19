@@ -23,3 +23,5 @@ No buyer id, username or display name is kept, nor item or product descriptions,
 **Writes.** Cancelling an order is declared behind the write gate, needing approval each time and at most five a day, and turned down while writes are off. The token has no write scope and the client has no way to send it.
 
 **Testing.** Whatnot's REST API has no sandbox. The mock (`packages/testkit/src/mocks/whatnot.ts`) is built from Whatnot's API reference, and its assumptions list what the first live run on a seller's account must confirm, among them the key orders and products are sorted by and that the product lists need `read:inventory`.
+
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order whose status is `pending` or `failed`, and isn't cancelled, as waiting on payment. Whatnot collects the payment, so the next step is not to ship until Whatnot shows it paid. Whatnot's API documents no read of abandoned checkouts.

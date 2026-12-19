@@ -32,7 +32,7 @@ import { INVENTORY_AGED_DAYS } from "./departments/inventory.js";
 export const PACE_SALE_TYPES = ["sale.completed"] as const;
 /** Orders' latest states, for orders still waiting on payment. */
 export const PACE_ORDER_TYPES = ["order.updated"] as const;
-/** Abandoned checkouts, from a storefront that reports them (Shopify). */
+/** Abandoned checkouts, from a storefront that reports them (Shopify and Wix). */
 export const PACE_CHECKOUT_TYPES = ["checkout.abandoned"] as const;
 /** What stock and price each piece has: storefront products, counts and receipts. */
 export const PACE_STOCK_TYPES = ["product.updated", "inventory.counted", "inventory.received"] as const;
@@ -288,7 +288,7 @@ export interface SalesPaceReport {
   alert: PaceAlert | null;
   recoverable: {
     abandonedCheckouts: RecoverableList<AbandonedCheckout> & { recoveredSince: number; available: boolean };
-    unpaidOrders: RecoverableList<UnpaidOrder>;
+    unpaidOrders: RecoverableList<UnpaidOrder> & { paidSince: number };
     highIntent: RecoverableList<HighIntentPiece> & { available: boolean };
     lapsedBestCustomers: RecoverableList<LapsedCustomer>;
   };
@@ -464,31 +464,86 @@ function compare(
 // ---------------------------------------------------------------------------
 // Recoverable sales
 
-/** Payment states that say an order hasn't been paid in full yet, across the storefronts' own words. */
-const UNPAID_STATES: ReadonlySet<string> = new Set([
-  // Shopify, Wix and Squarespace financial statuses.
-  "pending",
-  "authorized",
-  "partially_paid",
-  "not_paid",
-  "unpaid",
-  // WooCommerce order statuses.
-  "on-hold",
-  // BigCommerce order statuses.
-  "awaiting payment",
-  "incomplete",
+/** Payment states, lowercased, that say an order hasn't been paid in full yet, for a system this list doesn't name. */
+const UNPAID_STATES: ReadonlySet<string> = new Set(["pending", "authorized", "partially_paid", "not_paid", "unpaid", "on-hold", "awaiting payment", "incomplete"]);
+
+const states = (...s: string[]): ReadonlySet<string> => new Set(s);
+const cancelled = (p: Record<string, unknown>) => str(p.cancelledAt) !== null || p.cancelled === true;
+/** The field's value when it is one of the states (compared lowercased), as the system wrote it; null otherwise. */
+function stateIn(p: Record<string, unknown>, field: string, unpaid: ReadonlySet<string>): string | null {
+  const s = str(p[field]);
+  return s && unpaid.has(s.toLowerCase()) ? s : null;
+}
+
+/** BigCommerce's unpaid order statuses by status_id: Incomplete, Pending, Awaiting Payment and Manual Verification Required. */
+const BIGCOMMERCE_UNPAID: ReadonlyMap<number, string> = new Map([
+  [0, "Incomplete"],
+  [1, "Pending"],
+  [7, "Awaiting Payment"],
+  [12, "Manual Verification Required"],
 ]);
 
-/** Why an order is waiting on payment, or null when it isn't (or it was cancelled). */
-export function unpaidState(payload: Record<string, unknown>): string | null {
-  if (str(payload.cancelledAt) || payload.cancelled === true) return null;
+/**
+ * How each storefront and marketplace says an order is still waiting on payment, in its own words and in the
+ * order.updated field its connector writes. Each answers the state to show, or null when the order is paid,
+ * cancelled, or in a state that isn't waiting on the buyer's money. See docs/sales-pace.md for each system's states.
+ */
+const UNPAID_BY_SYSTEM: Readonly<Record<string, (p: Record<string, unknown>) => string | null>> = {
+  // displayFinancialStatus. EXPIRED is an authorization that lapsed before it was captured.
+  shopify: (p) => (cancelled(p) ? null : stateIn(p, "financialStatus", states("pending", "authorized", "partially_paid", "expired"))),
+  // paymentStatus. PENDING_MERCHANT is money the provider holds until the store finishes its setup; a REJECTED order is closed.
+  wix: (p) => (cancelled(p) || str(p.status) === "REJECTED" ? null : stateIn(p, "financialStatus", states("not_paid", "pending", "partially_paid", "pending_merchant", "declined"))),
+  // Pending payment, On hold (awaiting confirmation) and Failed (declined, nothing taken).
+  woocommerce: (p) => (cancelled(p) ? null : stateIn(p, "status", states("pending", "on-hold", "failed"))),
+  bigcommerce: (p) => {
+    const id = p.statusId;
+    if (typeof id !== "number" || !BIGCOMMERCE_UNPAID.has(id)) return null;
+    return str(p.status) ?? BIGCOMMERCE_UNPAID.get(id)!;
+  },
+  // An open order with money still due; a completed one is paid in full and a draft can't be paid yet.
+  square: (p) => (str(p.state) === "OPEN" && (nonNegInt(p.amountDueCents) ?? 0) > 0 ? "awaiting payment" : null),
+  // paymentState; an order with no state is hidden and never shown at the register.
+  clover: (p) => (str(p.state) === null ? null : stateIn(p, "financialStatus", states("open", "partially_paid"))),
+  // paymentState, lowercased by the connector. Test orders and cancelled ones are left out.
+  squarespace: (p) => (p.testMode === true || str(p.fulfillment) === "canceled" ? null : stateIn(p, "payment", states("pending", "authorized", "partially_paid", "failed"))),
+  ebay: (p) => (cancelled(p) ? null : stateIn(p, "paymentStatus", states("pending", "failed"))),
+  // Pending: placed, payment not yet authorized.
+  amazon: (p) => stateIn(p, "status", states("pending")),
+  etsy: (p) => (cancelled(p) || p.paid !== false ? null : "not paid"),
+  whatnot: (p) => (cancelled(p) ? null : stateIn(p, "status", states("pending", "failed"))),
+};
+
+/** Marketplaces collect the buyer's payment themselves, so the store has no one to chase. */
+const MARKETPLACES: ReadonlyMap<string, string> = new Map([
+  ["amazon", "Amazon"],
+  ["ebay", "eBay"],
+  ["etsy", "Etsy"],
+  ["whatnot", "Whatnot"],
+]);
+
+/**
+ * Why an order is waiting on payment, or null when it isn't (or it was cancelled). `system` is the source that
+ * synced it; a system without its own rule is read by the shared words most storefronts use.
+ */
+export function unpaidState(payload: Record<string, unknown>, system?: string): string | null {
+  const rule = system !== undefined && Object.hasOwn(UNPAID_BY_SYSTEM, system) ? UNPAID_BY_SYSTEM[system]! : null;
+  if (rule) return rule(payload);
+  if (cancelled(payload)) return null;
   for (const field of ["financialStatus", "status"]) {
-    const s = str(payload[field]);
-    if (s && UNPAID_STATES.has(s.toLowerCase())) return s;
+    const s = stateIn(payload, field, UNPAID_STATES);
+    if (s) return s;
   }
   // Etsy says paid as a flag.
   if (payload.paid === false) return "not paid";
   return null;
+}
+
+/** What to do about one order waiting on payment, by where it was placed. */
+function unpaidSuggestion(system: string, label: string, total: number, state: string, channel: string | null): string {
+  const marketplace = MARKETPLACES.get(system);
+  if (marketplace) return `Order ${label} for ${dollars(total)} on ${marketplace} is still ${state.toLowerCase()}: ${marketplace} collects the payment, so there is no one to chase; don't ship it until ${marketplace} shows it paid.`;
+  if (channel === "store") return `Order ${label} for ${dollars(total)} is still ${state.toLowerCase()} at the register: take the payment or void it.`;
+  return `Order ${label} for ${dollars(total)} is still ${state.toLowerCase()}: check the payment and, if it failed, contact the customer.`;
 }
 
 function abandonedCheckouts(input: SalesPaceInput, asOf: number, sales: readonly Sale[], customerOf: (ref: string) => string) {
@@ -538,18 +593,29 @@ function abandonedCheckouts(input: SalesPaceInput, asOf: number, sales: readonly
   };
 }
 
-function unpaidOrders(input: SalesPaceInput, asOf: number, allSales: readonly Sale[]): RecoverableList<UnpaidOrder> {
+function unpaidOrders(input: SalesPaceInput, asOf: number, allSales: readonly Sale[]): RecoverableList<UnpaidOrder> & { paidSince: number } {
   const since = asOf - RECOVER_ORDER_DAYS * DAY_MS;
   const paid = new Set(allSales.flatMap((s) => (s.saleId ? [`${s.system}:${s.saleId}`] : [])));
+  // Orders seen waiting on payment at any version read: one paid since came back on its own.
+  const waited = new Set<string>();
+  for (const e of input.orders.events) {
+    const id = str(e.payload.orderId);
+    if (id && e.payloadClearedAt === null && unpaidState(e.payload, e.source) !== null) waited.add(`${e.source}:${id}`);
+  }
   const items: UnpaidOrder[] = [];
+  let paidSince = 0;
   for (const e of latestBy(input.orders.events, "orderId")) {
     const p = e.payload;
     const created = Date.parse(str(p.createdAt) ?? e.occurredAt);
     const total = nonNegInt(p.totalCents);
-    const state = unpaidState(p);
+    const state = unpaidState(p, e.source);
     const orderId = str(p.orderId)!;
-    if (state === null || total === null || total === 0 || Number.isNaN(created) || created < since || created >= asOf) continue;
-    if (paid.has(`${e.source}:${orderId}`)) continue;
+    const key = `${e.source}:${orderId}`;
+    if (total === null || total === 0 || Number.isNaN(created) || created < since || created >= asOf) continue;
+    if (state === null || paid.has(key)) {
+      if (waited.has(key) && (paid.has(key) || !cancelled(p))) paidSince++;
+      continue;
+    }
     const name = str(p.name);
     items.push({
       orderId,
@@ -560,11 +626,11 @@ function unpaidOrders(input: SalesPaceInput, asOf: number, allSales: readonly Sa
       customerId: str(p.customerId),
       totalCents: total,
       eventId: e.id,
-      suggestion: `Order ${name ?? orderId} for ${dollars(total)} is still ${state.toLowerCase()}: check the payment and, if it failed, contact the customer.`,
+      suggestion: unpaidSuggestion(e.source, name ?? orderId, total, state, str(p.channel)),
     });
   }
   items.sort((a, b) => b.totalCents - a.totalCents || a.createdAt.localeCompare(b.createdAt));
-  return { items: items.slice(0, PACE_SHOWN), count: items.length, valueCents: items.reduce((n, i) => n + i.totalCents, 0), partial: input.orders.truncated };
+  return { items: items.slice(0, PACE_SHOWN), count: items.length, valueCents: items.reduce((n, i) => n + i.totalCents, 0), partial: input.orders.truncated, paidSince };
 }
 
 function highIntent(input: SalesPaceInput, asOf: number) {
@@ -802,9 +868,9 @@ function render(r: Omit<SalesPaceReport, "text">): string {
   lines.push(
     ac.available
       ? `Abandoned checkouts, last ${RECOVER_CHECKOUT_DAYS} days: ${ac.count} worth ${dollars(ac.valueCents)}; ${ac.recoveredSince} came back on their own.`
-      : "Abandoned checkouts: none have synced (only Shopify reports them).",
+      : "Abandoned checkouts: none have synced (Shopify and Wix report them).",
     ...ac.items.map((i) => `- ${i.suggestion} [event ${i.eventId}; ${i.system}]`),
-    `Orders waiting on payment, last ${RECOVER_ORDER_DAYS} days: ${rec.unpaidOrders.count} worth ${dollars(rec.unpaidOrders.valueCents)}.`,
+    `Orders waiting on payment, last ${RECOVER_ORDER_DAYS} days: ${rec.unpaidOrders.count} worth ${dollars(rec.unpaidOrders.valueCents)}; ${rec.unpaidOrders.paidSince} paid since.`,
     ...rec.unpaidOrders.items.map((i) => `- ${i.suggestion} [event ${i.eventId}; ${i.system}]`),
     rec.highIntent.available
       ? `Pieces added to carts and not bought, last ${RECOVER_INTENT_DAYS} days: ${rec.highIntent.count}.`
