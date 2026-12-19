@@ -12,6 +12,8 @@ The [Slack listener](slack-agents.md) turns an @mention of an agent's bot into a
 
 A request that mentions leads or inquiries ("what leads are waiting?") gets the [lead desk](lead-desk.md)'s summary beside it, read-only, so the agent answers from the desk rather than guessing, with the [lead scorecard](lead-desk.md#the-scorecard)'s one line on the last 28 days after it. A request that asks how the store is doing with its leads ("how are we doing on leads?", "how fast do we answer inquiries?") gets the whole scorecard first, then the desk's summary. If the desk can't be read, the request goes ahead without it.
 
+A request about ads, advertising, marketing, campaigns, ROAS or ad spend ("is our advertising working?", "which campaigns are paying off?") gets [marketing return](marketing-return.md) after any lead desk context: the line on the last 7 days and the whole report, with the store's own figures beside each platform's claims. If it can't be read, the request goes ahead without it.
+
 `GET /v1/agents/conversations` and `GET /v1/agents/conversations/:id` (instance key) show every request, its steps, their status and pending approvals.
 
 Run `STAGING_DB_URL=postgresql://… npm run agent-runtime:staging` after `npm run build` to see all of it against a real Postgres, with stand-ins for Slack and the model providers: it kills the instance mid-request, restarts it, and checks the request still finishes with nothing posted twice.

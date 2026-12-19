@@ -13,6 +13,7 @@
  * texts, messages and emails. The details themselves are never kept.
  */
 import { formCustomerRefs } from "../custom_forms/customer.js";
+import { orderAttribution } from "./attribution.js";
 
 export interface Money {
   shopMoney: { amount: string; currencyCode?: string };
@@ -35,6 +36,13 @@ export interface ShopifyRefund {
   };
 }
 
+/** One visit of the shopper's before the order, as Shopify's customer journey records it. */
+export interface ShopifyVisit {
+  landingPage?: string | null;
+  referrerUrl?: string | null;
+  utmParameters?: { source?: string | null; medium?: string | null; campaign?: string | null } | null;
+}
+
 export interface ShopifyOrder {
   id: string;
   name: string;
@@ -52,6 +60,11 @@ export interface ShopifyOrder {
   lineItems: { nodes: ShopifyLineItem[]; pageInfo?: { hasNextPage: boolean } };
   refunds: ShopifyRefund[];
   fulfillments: { id: string; status: string; createdAt: string; updatedAt?: string }[];
+  /**
+   * The shopper's first and last visits before the order, for where it came from (see attribution.ts). Absent on
+   * records read before it was asked for, and null while Shopify is still working it out.
+   */
+  customerJourneySummary?: { firstVisit?: ShopifyVisit | null; lastVisit?: ShopifyVisit | null } | null;
 }
 
 export interface ShopifyVariant {
@@ -159,6 +172,13 @@ export function orderEvents(order: ShopifyOrder, receivedAt: string): ShopifyEve
   const linesComplete = !order.lineItems?.pageInfo?.hasNextPage;
   const channel = order.sourceName === "pos" ? "store" : "online";
   const customerId = order.customer ? customerRef(order.customer.id) : undefined;
+  // The last visit is the one that led to the order; an order with one visit has only the first.
+  const journey = order.customerJourneySummary;
+  const visit = journey?.lastVisit ?? journey?.firstVisit;
+  const attribution =
+    channel === "online"
+      ? orderAttribution({ landingPage: visit?.landingPage, referrer: visit?.referrerUrl, utm: visit?.utmParameters ?? {}, sourceName: order.sourceName })
+      : undefined;
   const events: ShopifyEvent[] = [
     event(`order:${id}:${order.updatedAt}`, "order.updated", order.updatedAt, receivedAt, {
       orderId: saleRef(order.id ?? ""),
@@ -173,6 +193,7 @@ export function orderEvents(order: ShopifyOrder, receivedAt: string): ShopifyEve
       lineCount: lines.length,
       linesComplete,
       ...(customerId ? { customerId } : {}),
+      ...(attribution ? { attribution } : {}),
     }),
   ];
 
@@ -193,6 +214,7 @@ export function orderEvents(order: ShopifyOrder, receivedAt: string): ShopifyEve
         lines: saleLines,
         totalCents,
         payments: [{ method: paymentMethod(order.paymentGatewayNames?.[0]), amountCents: totalCents }],
+        ...(attribution ? { attribution } : {}),
       }),
     );
   }

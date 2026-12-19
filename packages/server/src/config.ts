@@ -47,6 +47,7 @@ import {
   type RetailDayLimits,
   type StoreHours,
   LEAD_QUIET_DAYS,
+  MARKETING_NO_SALES_DAYS,
   LEAD_REPLY_TARGET_HOURS,
   type LeadDeskSettings,
 } from "@karatos/retail";
@@ -254,6 +255,8 @@ export const InstanceConfigSchema = z
   WARRANTY_REVIEW_DAYS: z.coerce.number().int().min(7).max(365).default(WARRANTY_REVIEW_DAYS),
   /** Days of recent sales inventory's reorder rule counts. */
   REORDER_SALES_DAYS: z.coerce.number().int().min(14).max(365).default(REORDER_SALES_DAYS),
+  /** Days in a row a paid ad channel can spend with no order the store can trace to it before marketing return signals it, 2 to 56. See docs/marketing-return.md. */
+  MARKETING_NO_SALES_DAYS: z.coerce.number().int().min(2).max(56).default(MARKETING_NO_SALES_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
   SALES_PACE_ALERT_PERCENT: z.coerce.number().int().min(10).max(90).default(PACE_ALERT_SHARE * 100),
   /**
@@ -509,6 +512,7 @@ export type TunableSetting =
   | "SALES_PACE_ALERT_PERCENT"
   | "LEAD_REPLY_TARGET_HOURS"
   | "LEAD_QUIET_DAYS"
+  | "MARKETING_NO_SALES_DAYS"
   | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
@@ -542,6 +546,7 @@ export function instanceLimits(
     SALES_PACE_ALERT_PERCENT: plain(config.SALES_PACE_ALERT_PERCENT, PACE_ALERT_SHARE * 100),
     LEAD_REPLY_TARGET_HOURS: plain(config.LEAD_REPLY_TARGET_HOURS, LEAD_REPLY_TARGET_HOURS),
     LEAD_QUIET_DAYS: plain(config.LEAD_QUIET_DAYS, LEAD_QUIET_DAYS),
+    MARKETING_NO_SALES_DAYS: plain(config.MARKETING_NO_SALES_DAYS, MARKETING_NO_SALES_DAYS),
     ...retail,
   };
 }

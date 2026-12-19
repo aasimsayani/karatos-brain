@@ -20,6 +20,9 @@ import {
   LEAD_REPLY_TARGET_HOURS,
   LEAD_SIGNAL_KINDS,
   localDay,
+  MARKETING_AD_TYPES,
+  MARKETING_NO_SALES_DAYS,
+  noSalesRunLengths,
   PACE_ALERT_SHARE,
   PACE_BASELINE_WEEKS,
   PACE_FOCUS_CHANNEL,
@@ -57,6 +60,7 @@ export const CALIBRATED_SETTINGS = [
   "CASH_DEPOSIT_LAG_DAYS",
   "SALES_PACE_ALERT_PERCENT",
   "LEAD_REPLY_TARGET_HOURS",
+  "MARKETING_NO_SALES_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -91,6 +95,7 @@ const LAPSED_DAYS_RANGE = { min: 30, max: 1825 };
 const OVERDUE_DAYS_RANGE = { min: 1, max: 365 };
 const DEPOSIT_LAG_RANGE = { min: 1, max: 14 };
 const PACE_PERCENT_RANGE = { min: 10, max: 90 };
+const NO_SALES_DAYS_RANGE = { min: 2, max: 56 };
 
 const DAY_MS = 86_400_000;
 
@@ -105,6 +110,8 @@ export interface ThresholdSettings {
   salesPaceAlertPercent?: number;
   /** LEAD_REPLY_TARGET_HOURS. Absent: 2. */
   leadReplyTargetHours?: number;
+  /** MARKETING_NO_SALES_DAYS. Absent: 7. */
+  marketingNoSalesDays?: number;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -641,6 +648,8 @@ export interface ThresholdInput {
   firstSaleDay?: string | null;
   /** LEAD_SIGNAL_KINDS, for LEAD_REPLY_TARGET_HOURS. Absent: none. */
   leadSignals?: Signal[];
+  /** Ad platforms' daily campaign rows over the period, for MARKETING_NO_SALES_DAYS, with saleEvents. Absent: none. */
+  adEvents?: readonly StoredEvent[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -882,6 +891,25 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // Whole days only, as the rule counts them: today's spend and orders are still coming in.
+  const dry = noSalesRunLengths(input.adEvents ?? [], input.saleEvents ?? [], period.timeZone, period.startDay, addDays(period.endDay, -1));
+  suggestions.push(
+    suggestion({
+      setting: "MARKETING_NO_SALES_DAYS",
+      unit: "days",
+      current: settings.marketingNoSalesDays ?? MARKETING_NO_SALES_DAYS,
+      sample: dry.filter((r) => r.ended).map((r) => r.days),
+      judged: dry.map((r) => r.days),
+      raises: (days, limit) => days >= limit,
+      // One day past the usual dry spell that still ended in a sale, from 2 to 56.
+      suggest: (p90) => clamp(Math.ceil(p90) + 1, NO_SALES_DAYS_RANGE),
+      shown: (n) => n,
+      what: "runs of paid ad spend days with no order traced to the channel",
+      basis: `Days in a row a paid ad channel spent with no order the store could trace to it, for runs in the period that ended with a traced order; a suggestion is one day more than the ${THRESHOLD_PERCENTILE * 100}th percentile, from 2 to 56, so the signal is raised only once spend has gone longer without a sale than the store's spend usually does before one.`,
+      tooFew: "dry spells of ad spend that ended with a traced order",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -912,12 +940,14 @@ export async function readThresholdSuggestions(
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
   const timeZone = settings.storeHours.timeZone;
-  const [sales, first] = memory.eventsBetween
+  const [sales, first, ads] = memory.eventsBetween
     ? await Promise.all([
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, dayBounds(addDays(period.startDay, -7 * PACE_BASELINE_WEEKS), timeZone).from, period.to, THRESHOLD_SIGNAL_LIMIT),
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, new Date(0).toISOString(), period.to, 1),
+        // Ad rows are dated at midnight UTC of their account's day: a day either side is read, and the days kept are the period's.
+        memory.eventsBetween(organizationId, MARKETING_AD_TYPES, new Date(Date.parse(period.from) - DAY_MS).toISOString(), new Date(Date.parse(period.to) + DAY_MS).toISOString(), THRESHOLD_SIGNAL_LIMIT),
       ])
-    : [[], []];
+    : [[], [], []];
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
@@ -927,11 +957,12 @@ export async function readThresholdSuggestions(
     customerSignals: own(customerSignals),
     financeSignals: own(financeSignals),
     leadSignals: own(leadSignals),
+    adEvents: ads.filter((e) => e.organizationId === organizationId),
     saleEvents: sales.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, sales].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, sales, ads].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

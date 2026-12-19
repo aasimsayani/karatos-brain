@@ -416,6 +416,7 @@ describe("GET /v1/support/status", () => {
         SALES_PACE_ALERT_PERCENT: { value: 50, default: 50, isDefault: true },
         LEAD_REPLY_TARGET_HOURS: { value: 2, default: 2, isDefault: true },
         LEAD_QUIET_DAYS: { value: 3, default: 3, isDefault: true },
+        MARKETING_NO_SALES_DAYS: { value: 7, default: 7, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

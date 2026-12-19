@@ -1,6 +1,6 @@
 import type { StoredEvent } from "@karatos/core";
 import type { AskPeriod } from "./ask.js";
-import { addDays, localDay } from "./brief.js";
+import { addDays, dayBounds, localDay } from "./brief.js";
 import { measureById, VIEW_DEFAULT_LIMIT, VIEW_MAX_EVENTS, VIEW_SNAPSHOT_LOOKBACK_DAYS, type ViewDimension, type ViewMeasure, type ViewSpec, type ViewUnit } from "./views.js";
 
 /**
@@ -127,6 +127,14 @@ const READERS: Readonly<Record<string, Reader>> = {
   },
   messages: (e, base) => (str(e.payload.messageId) ? one(base, 1, { direction: str(e.payload.direction) ?? "unknown" }) : null),
   calls: (e, base) => (str(e.payload.callId) ? one(base, 1, { direction: str(e.payload.direction) ?? "unknown" }) : null),
+  ad_spend: (e, base) => {
+    const c = nonNegInt(e.payload.costCents);
+    return c === undefined ? null : one(base, c);
+  },
+  ad_reported_sales: (e, base) => {
+    if (nonNegInt(e.payload.costCents) === undefined) return null;
+    return one(base, nonNegInt(e.payload.conversionValueCents) ?? 0);
+  },
   missed_calls: (e, base) => {
     if (!str(e.payload.callId)) return null;
     return e.payload.missed === true ? one(base, 1, { direction: str(e.payload.direction) ?? "unknown" }) : [];
@@ -140,6 +148,32 @@ const LATEST_BY: Readonly<Record<string, (e: StoredEvent) => string | undefined>
   abandoned_checkouts: (e) => str(e.payload.checkoutId),
   abandoned_checkout_value: (e) => str(e.payload.checkoutId),
 };
+
+/** A daily row's own key: its account, campaign and day, so a revised day replaces the version before it. */
+const dailyKey = (e: StoredEvent) => {
+  const day = str(e.payload.day);
+  const campaign = str(e.payload.campaignId);
+  return day && campaign ? `${str(e.payload.accountId) ?? str(e.payload.customerId) ?? ""}\u0000${campaign}\u0000${day}` : undefined;
+};
+
+/** For a daily measure: each record's latest version, the one received last, and the store day it counts in. */
+function dailyLatest(events: readonly StoredEvent[], fromDay: string, toDay: string): { list: StoredEvent[]; unkeyed: StoredEvent[] } {
+  const latest = new Map<string, StoredEvent>();
+  const unkeyed: StoredEvent[] = [];
+  for (const e of events) {
+    const k = e.payloadClearedAt === null ? dailyKey(e) : undefined;
+    if (k === undefined) {
+      unkeyed.push(e);
+      continue;
+    }
+    const day = str(e.payload.day)!;
+    if (day < fromDay || day > toDay) continue;
+    const key = `${e.source}\u0000${k}`;
+    const known = latest.get(key);
+    if (!known || e.receivedAt > known.receivedAt || (e.receivedAt === known.receivedAt && e.id > known.id)) latest.set(key, e);
+  }
+  return { list: [...latest.values()], unkeyed };
+}
 
 const OPEN_REPAIR = new Set(["received", "at_bench", "sent_out"]);
 
@@ -189,6 +223,8 @@ export function viewReads(spec: ViewSpec, period: AskPeriod): ViewRead[] {
   return spec.measures.map((id) => {
     const m = measureById(id)!;
     const from = m.kind === "snapshot" ? new Date(Date.parse(period.to) - VIEW_SNAPSHOT_LOOKBACK_DAYS * 86_400_000).toISOString() : period.from;
+    // A daily row is dated at midnight UTC of its day, which can fall outside the store's bounds for it: a day either side is read.
+    if (m.daily) return { measure: id, types: m.eventTypes, from: new Date(Date.parse(period.from) - 86_400_000).toISOString(), to: new Date(Date.parse(period.to) + 86_400_000).toISOString() };
     return { measure: id, types: m.eventTypes, from, to: period.to };
   });
 }
@@ -303,6 +339,24 @@ export function evaluateView(spec: ViewSpec, period: AskPeriod, data: ViewData):
         if (!keep(item.part)) continue;
         out.push(item);
         for (const e of item.events) {
+          allEvents.add(e.id);
+          allSystems.add(e.source);
+        }
+      }
+    } else if (m.daily) {
+      // Dated by the vendor's day, not an instant: each counts in the store day of that name, at noon so it buckets there.
+      const { list, unkeyed } = dailyLatest(events.filter((e) => m.eventTypes.includes(e.type)), period.fromDay, period.toDay);
+      uncounted += unkeyed.length;
+      for (const e of list) {
+        const at = Date.parse(dayBounds(str(e.payload.day)!, data.timeZone).from) + 12 * 3_600_000;
+        const parts = READERS[m.id]!(e, { at, dims: { system: e.source }, amount: 0, count: 0 });
+        if (parts === null) {
+          uncounted++;
+          continue;
+        }
+        for (const p of parts) {
+          if (!keep(p)) continue;
+          out.push({ part: p, events: [e] });
           allEvents.add(e.id);
           allSystems.add(e.source);
         }

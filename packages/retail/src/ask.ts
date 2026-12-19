@@ -3,6 +3,7 @@ import { dollars } from "./department.js";
 import { PACE_SALE_TYPES, paceAnswer, type SalesPaceReport } from "./sales-pace.js";
 import type { LeadDeskSummary, LeadLine } from "./lead-desk.js";
 import { asksLeadScorecard, type LeadScorecard } from "./lead-scorecard.js";
+import { asksMarketingReturn, marketingAnswerText, marketingFacts, MARKETING_AD_TYPES, MARKETING_SALE_TYPES, type MarketingReturn } from "./marketing-return.js";
 import {
   addDays,
   BRIEF_OPEN_LOOKBACK_DAYS,
@@ -43,7 +44,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -65,6 +66,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "stock", example: "What's low on stock?", answers: "items to reorder and items whose stock counts disagree between systems" },
   { intent: "leads", example: "What leads are waiting?", answers: "new inquiries from forms, messages, missed calls and bookings: past due for a first reply, waiting, or gone quiet" },
   { intent: "lead_scorecard", example: "How are we doing on leads?", answers: "how well inquiries turn into sales: leads in, first reply times, answered within target, gone quiet, won and won revenue, by channel and kind, against the period before" },
+  { intent: "marketing_return", example: "Is our advertising working?", answers: "which marketing brings in sales: ad spend, orders and revenue the store traced to each channel and campaign, return on ad spend and cost per order, beside what each platform reports, for the last 7 and 28 days against the period before" },
   { intent: "awaiting_reply", example: "Who is waiting on a reply?", answers: "customers who wrote or called and haven't heard back" },
   { intent: "open_recommendations", example: "What's waiting on me?", answers: "open recommendations, highest dollar impact first" },
   { intent: "sync_health", example: "Is everything syncing?", answers: "connectors that failed, went stale, haven't run or aren't syncing" },
@@ -84,6 +86,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   stock: ["inventory.counted", "inventory.received", "inventory.adjusted", "product.updated"],
   leads: ["forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked"],
   lead_scorecard: ["forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked"],
+  marketing_return: [...MARKETING_AD_TYPES, ...MARKETING_SALE_TYPES],
   awaiting_reply: ["communication.message_logged", "communication.call_logged"],
   open_recommendations: [],
   sync_health: [],
@@ -198,7 +201,10 @@ export function fileSearchText(question: string): string {
 function intentOf(text: string): AskIntent | null {
   // "How are we doing on leads?" is about the scorecard, before the words that name the lead desk itself.
   if (asksLeadScorecard(text)) return "lead_scorecard";
-  return INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
+  const found = INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
+  // "Which ads bring sales?" is about marketing return, unless it asks whether an ad connector is syncing.
+  if (found !== "sync_health" && asksMarketingReturn(text)) return "marketing_return";
+  return found;
 }
 
 /** Monday on or before a day. Weeks start on Monday. */
@@ -364,6 +370,8 @@ export interface AskData {
   leads?: LeadDeskSummary;
   /** For lead_scorecard: the lead scorecard as of now. Absent when the instance has no lead desk. */
   leadScorecard?: LeadScorecard;
+  /** For marketing_return: the marketing return report as of now. */
+  marketing?: MarketingReturn;
 }
 
 /** One number in an answer, with the events and systems it was counted from. */
@@ -409,6 +417,8 @@ export interface AskAnswer {
   leads?: LeadDeskSummary;
   /** For lead_scorecard: the whole scorecard the answer is drawn from. */
   leadScorecard?: LeadScorecard;
+  /** For marketing_return: the whole report the answer is drawn from. */
+  marketing?: MarketingReturn;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   notes: string[];
@@ -757,6 +767,21 @@ function answerLeadScorecard(question: string, data: AskData, period: AskPeriod 
   return { ...answer, leadScorecard: card, facts, text: [card.text, ...answer.notes].join("\n") };
 }
 
+function answerMarketing(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "marketing_return", "answered"), ...(period ? { period } : {}) };
+  const report = data.marketing;
+  if (!report || report.status === "no_data") {
+    return {
+      ...answer,
+      status: "no_data",
+      ...(report ? { marketing: report } : {}),
+      text: "Nothing has synced for that yet: no ad spend, online orders or email campaigns have come into this instance. Connect Google Ads, Meta Ads or TikTok Ads and an online store to see which marketing brings in sales.",
+    };
+  }
+  if (period) answer.notes.push(`Marketing return covers the last 7 and 28 whole days against the period before each; the period asked about (${period.label}) doesn't narrow it.`);
+  return { ...answer, marketing: report, facts: marketingFacts(report), text: [marketingAnswerText(report), ...answer.notes].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 /** Answers a routed question from the data the server read for it. Pure: the same input always gives the same answer. */
@@ -773,6 +798,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
   if (intent === "docs") return answerDocs(question, data);
   if (intent === "files") return answerFiles(question, data);
   if (intent === "lead_scorecard") return answerLeadScorecard(question, data, period);
+  if (intent === "marketing_return") return answerMarketing(question, data, period);
   if (intent === "leads") return { ...answerLeads(question, data, period), ...(period ? { period } : {}) };
   const answer = answerFindings(question, intent, data, period);
   return period ? { ...answer, period } : answer;

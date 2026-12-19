@@ -2,6 +2,7 @@ import type { Feedback, Impact, Recommendation, StoredEvent } from "@karatos/cor
 import { dollars } from "./department.js";
 import type { SalesPaceReport } from "./sales-pace.js";
 import type { LeadCallouts, LeadScore } from "./lead-scorecard.js";
+import type { BriefMarketingReturn } from "./marketing-return.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 
 /**
@@ -46,6 +47,7 @@ export const BRIEF_UNUSUAL_RULES: readonly { rule: string; idPrefix: string }[] 
   { rule: "clienteling.awaiting-reply", idPrefix: "rec_clienteling_awaiting_reply_" },
   { rule: "sales.high-return-rate", idPrefix: "rec_sales_returns_" },
   { rule: "sales.online-pace", idPrefix: "rec_sales_pace_" },
+  { rule: "marketing.spend-without-sales", idPrefix: "rec_marketing_spend_without_sales_" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -198,6 +200,8 @@ export interface DailyBriefInput {
   pace?: BriefPace;
   /** The lead scorecard as of the brief's build (see lead-scorecard.ts); absent when the instance has no lead desk. */
   leadScorecard?: BriefLeadScorecard;
+  /** Marketing return as of the brief's build (see marketing-return.ts); absent when there is nothing to go on. */
+  marketing?: BriefMarketingReturn;
 }
 
 /**
@@ -326,6 +330,8 @@ export interface DailyBrief {
   leads?: LeadDeskSummary;
   /** How the store is turning inquiries into sales, when it has had leads in the last 56 days. Absent without a lead desk. */
   leadScorecard?: BriefLeadScorecard;
+  /** Which marketing brings in sales, when there is ad spend, online orders or email in the last 56 days. */
+  marketing?: BriefMarketingReturn;
   /** The brief as plain text, for a log line or a webhook. */
   text: string;
 }
@@ -635,6 +641,7 @@ function render(brief: Omit<DailyBrief, "text">): string {
   lines.push(...sync.map(syncLine));
   if (brief.leads) lines.push("", "Leads", brief.leads.text);
   if (brief.leadScorecard) lines.push("", brief.leadScorecard.weekly ? "Lead scorecard, weekly" : "Lead scorecard", brief.leadScorecard.text);
+  if (brief.marketing) lines.push("", brief.marketing.weekly ? "Marketing return, weekly" : "Marketing return", brief.marketing.text);
   lines.push("", "Waiting on you");
   if (!brief.waiting.length) lines.push("No open recommendations.");
   lines.push(...brief.waiting.map(findingText));
@@ -658,7 +665,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
   const synced = sync.known && (sync.healthy.length > 0 || sync.problems.some((p) => p.problem === "stale"));
   const leadCount = input.leads ? Object.values(input.leads.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.marketing !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -674,6 +681,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...(input.pace && sales.status !== "no_data" && input.pace.report.status !== "no_data" ? { pace: input.pace } : {}),
     ...(input.leads ? { leads: input.leads } : {}),
     ...(input.leadScorecard ? { leadScorecard: input.leadScorecard } : {}),
+    ...(input.marketing ? { marketing: input.marketing } : {}),
   };
   return { ...brief, text: render(brief) };
 }

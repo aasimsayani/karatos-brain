@@ -48,6 +48,8 @@ export const VIEW_EXAMPLES = [
  * "number of refunds" never also reads as refunds.
  */
 const MEASURE_WORDS: readonly [string, RegExp][] = [
+  ["ad_reported_sales", /\b(?:ad|ads|advertising) (?:reported )?(?:sales|revenue|conversions?|conversion value)\b|\bconversion value\b/],
+  ["ad_spend", /\b(?:ad|ads|advertising|marketing) (?:spend|spending|costs?)\b|\bspend on (?:ads|advertising)\b|\bad budget\b/],
   ["average_sale", /\baverage (?:sale|order|ticket|transaction)s?(?: (?:value|size))?\b|\baov\b/],
   ["net_sales", /\bnet (?:sales|revenue|takings)\b|\bnet\b/],
   ["units_received", /\b(?:units|items|pieces|stock|inventory) received\b|\breceiving\b|\breceipts?\b/],
