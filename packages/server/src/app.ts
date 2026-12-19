@@ -1,7 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
-import { COLLAB_CONVERSATION_STATUSES, collabStepView, LEAD_CLOSE_NOTE_MAX, LEAD_STATUSES, type LeadStatus, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
-import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type PaceSettings } from "@karatos/retail";
+import { COLLAB_CONVERSATION_STATUSES, collabStepView, LEAD_CLOSE_NOTE_MAX, MONEY_LIST_NOTE_MAX, LEAD_STATUSES, type LeadStatus, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
+import { addDays, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type PaceSettings } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
 import type { FileSearch } from "./file-search.js";
@@ -21,6 +21,7 @@ import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, T
 import { readReadiness, supportReadiness, type ReadinessOptions, type SupportReadiness } from "./readiness.js";
 import { sendWebhookReply, WEBHOOK_PATH_PREFIX, webhookHandler, type BrainWebhookSettings } from "./webhooks.js";
 import { LeadDeskError, type LeadDesk } from "./lead-desk.js";
+import { MoneyListError, type MoneyListService } from "./money-list.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -121,6 +122,13 @@ export interface BrainAppOptions {
    * Without it those routes answer 503. See docs/lead-desk.md.
    */
   leads?: LeadDesk;
+  /**
+   * The money list at GET /v1/money-list and POST /v1/money-list/:id/done and /snooze, a Money list section in the
+   * daily brief, and "what should we do today to make money?" in /v1/ask. Read-only toward customers and vendors:
+   * marking an item changes only the instance's own record. Instance key only. Without it those routes answer 503.
+   * See docs/money-list.md.
+   */
+  moneyList?: MoneyListService;
 }
 
 export interface BrainBriefOptions {
@@ -572,6 +580,13 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
         }
       },
     ],
+    [
+      "GET",
+      /^\/v1\/money-list$/,
+      async (_req, _params, url) => [200, await ops.moneyList(url.searchParams.get("limit"))],
+    ],
+    ["POST", /^\/v1\/money-list\/([^/]+)\/done$/, (req, [id]) => markMoneyList(options, req, idFrom(id!), "done", limit)],
+    ["POST", /^\/v1\/money-list\/([^/]+)\/snooze$/, (req, [id]) => markMoneyList(options, req, idFrom(id!), "snoozed", limit)],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
   ];
@@ -583,6 +598,36 @@ function leadDesk(options: BrainAppOptions): LeadDesk {
   if (!options.leads) throw new HttpError(503, "the lead desk isn't set up on this instance");
   return options.leads;
 }
+
+function moneyList(options: BrainAppOptions): MoneyListService {
+  if (!options.moneyList) throw new HttpError(503, "the money list isn't set up on this instance");
+  return options.moneyList;
+}
+
+/** POST /v1/money-list/:id/done and /snooze: marks an entry or one opportunity in the instance's own record. Nothing is sent. */
+async function markMoneyList(options: BrainAppOptions, req: IncomingMessage, id: string, state: "done" | "snoozed", limit: number): Promise<[number, unknown]> {
+  const list = moneyList(options);
+  const parsed = (state === "done" ? DoneBody : SnoozeBody).safeParse(await readJson(req, Math.min(limit, MONEY_LIST_MAX_BODY_BYTES)));
+  if (!parsed.success) {
+    const shape = state === "done" ? "{\"actor\": who did it}, optionally with a \"note\"" : "{\"actor\": who is snoozing it}, optionally with \"until\" (a day or a time) and a \"note\"";
+    throw new HttpError(400, `the body must be ${shape}`, parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })));
+  }
+  const body = parsed.data as { actor: string; note?: string; until?: string };
+  try {
+    const marked = await list.mark(id, state, { actor: body.actor, ...(body.note !== undefined ? { note: body.note } : {}), ...(body.until !== undefined ? { until: body.until } : {}) });
+    if (!marked) throw new HttpError(404, "nothing on the money list has that id");
+    return [200, marked];
+  } catch (error) {
+    if (error instanceof MoneyListError) throw new HttpError(error.status, error.message);
+    throw error;
+  }
+}
+
+/** The largest body POST /v1/money-list/:id/done or /snooze reads. */
+export const MONEY_LIST_MAX_BODY_BYTES = 2_048;
+
+const DoneBody = z.object({ actor: z.string().trim().min(1).max(100), note: z.string().max(MONEY_LIST_NOTE_MAX).optional() }).strict();
+const SnoozeBody = z.object({ actor: z.string().trim().min(1).max(100), until: z.string().min(1).max(40).optional(), note: z.string().max(MONEY_LIST_NOTE_MAX).optional() }).strict();
 
 /** The largest body POST /v1/leads/:id/close reads. */
 export const LEAD_CLOSE_MAX_BODY_BYTES = 2_048;
@@ -619,6 +664,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.docs ? { docs: options.docs } : {}),
     ...(options.files ? { files: options.files } : {}),
     ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecardReport: () => options.leads!.scorecard() } : {}),
+    ...(options.moneyList ? { moneyListReport: () => options.moneyList!.list(10) } : {}),
   });
   return {
     async reason(): Promise<Required<ReasonPass>> {
@@ -664,6 +710,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.brief?.sync ? { sync: options.brief.sync } : {}),
           ...(options.brief?.pace ? { pace: options.brief.pace } : {}),
           ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecard: (day: string) => options.leads!.briefScorecard(day) } : {}),
+          ...(options.moneyList ? { moneyList: () => options.moneyList!.brief() } : {}),
         },
         date,
       );
@@ -695,6 +742,16 @@ export function brainOperations(options: BrainAppOptions) {
       if (!/^\d+$/.test(rawLimit ?? "50") || limit < 1 || limit > LEADS_MAX_LIMIT) throw new HttpError(400, `limit must be a whole number from 1 to ${LEADS_MAX_LIMIT}`);
       const { leads, summary } = await desk.list(statuses ? { status: statuses as LeadStatus[] } : {}, limit);
       return { leads, summary, settings: desk.settings };
+    },
+    /**
+     * The money list: the actions most likely to bring in revenue today, ranked by expected value times urgency, once
+     * per customer, less what people marked done or snoozed. Read-only toward customers and vendors.
+     */
+    async moneyList(rawLimit: string | null) {
+      const list = moneyList(options);
+      const limit = rawLimit === null ? MONEY_LIST_DEFAULT_LIMIT : Number(rawLimit);
+      if (!/^\d+$/.test(rawLimit ?? "1") || limit < 1 || limit > MONEY_LIST_MAX_LIMIT) throw new HttpError(400, `limit must be a whole number from 1 to ${MONEY_LIST_MAX_LIMIT}`);
+      return { moneyList: await list.list(limit) };
     },
     /** The lead scorecard: how the store turns inquiries into sales, by week and over the last 28 days. Read-only. */
     async leadScorecard(rawWeeks: string | null) {

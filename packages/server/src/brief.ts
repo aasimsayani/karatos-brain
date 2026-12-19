@@ -15,6 +15,7 @@ import {
   type PaceSettings,
   type LeadDeskSummary,
   type BriefLeadScorecard,
+  type BriefMoneyList,
 } from "@karatos/retail";
 import { readBriefPace } from "./sales-pace.js";
 
@@ -48,6 +49,11 @@ export interface BriefSources {
    * when there were no leads to score. Absent: no scorecard section. One that fails leaves the section out and is logged.
    */
   leadScorecard?: (date: string) => Promise<BriefLeadScorecard | null>;
+  /**
+   * The money list as of the brief's build: its top entries and the value at stake, or null when there is nothing on
+   * it. Absent: no money list section. One that fails leaves the section out and is logged.
+   */
+  moneyList?: () => Promise<BriefMoneyList | null>;
 }
 
 async function readDay(memory: MemoryStore, organizationId: string, bounds: { from: string; to: string }): Promise<BriefEvents> {
@@ -73,7 +79,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -88,6 +94,12 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     sources.leadScorecard
       ? sources.leadScorecard(date).catch((error: unknown) => {
           console.error(`brief ${date}: the lead scorecard couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
+          return null;
+        })
+      : null,
+    sources.moneyList
+      ? sources.moneyList().catch((error: unknown) => {
+          console.error(`brief ${date}: the money list couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
           return null;
         })
       : null,
@@ -106,6 +118,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(sources.sync ? { sync: sources.sync() } : {}),
     ...(leads ? { leads } : {}),
     ...(leadScorecard ? { leadScorecard } : {}),
+    ...(moneyList ? { moneyList } : {}),
   });
 }
 

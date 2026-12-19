@@ -3,6 +3,7 @@ import { dollars } from "./department.js";
 import { PACE_SALE_TYPES, paceAnswer, type SalesPaceReport } from "./sales-pace.js";
 import type { LeadDeskSummary, LeadLine } from "./lead-desk.js";
 import { asksLeadScorecard, type LeadScorecard } from "./lead-scorecard.js";
+import { asksMoneyList, MONEY_SALE_TYPES, type MoneyList } from "./money-list.js";
 import {
   addDays,
   BRIEF_OPEN_LOOKBACK_DAYS,
@@ -43,7 +44,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -59,6 +60,7 @@ export const ASK_FINDINGS_SHOWN = 10;
 
 /** What the instance can answer, with a question that asks it. Listed when a question isn't understood. */
 export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answers: string }[] = [
+  { intent: "money_list", example: "What should we do today to make money?", answers: "the money list: the specific actions most likely to bring in revenue today, each with its customer, why, an expected value and its formula, how urgent it is and a next step" },
   { intent: "sales", example: "What sold this week?", answers: "sales, refunds and net for a period, by channel and by system" },
   { intent: "pace", example: "How are online sales today?", answers: "today and this week against a normal day and week, abandoned checkouts, unpaid orders, best sellers and pieces whose sales dropped" },
   { intent: "payouts", example: "Which payouts are late?", answers: "payouts that are late, short, missing, failed or still pending" },
@@ -78,6 +80,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
  * instance that has none of them is told nothing has synced for it.
  */
 export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
+  money_list: MONEY_SALE_TYPES,
   sales: BRIEF_SALE_TYPES,
   pace: PACE_SALE_TYPES,
   payouts: ["payout.updated", "balance.transaction_recorded", "payment.charge_updated", "payment.refund_updated"],
@@ -196,6 +199,8 @@ export function fileSearchText(question: string): string {
 }
 
 function intentOf(text: string): AskIntent | null {
+  // "What should we do today to make money?" asks for the money list, before the words that name sales or to-dos.
+  if (asksMoneyList(text)) return "money_list";
   // "How are we doing on leads?" is about the scorecard, before the words that name the lead desk itself.
   if (asksLeadScorecard(text)) return "lead_scorecard";
   return INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
@@ -364,6 +369,8 @@ export interface AskData {
   leads?: LeadDeskSummary;
   /** For lead_scorecard: the lead scorecard as of now. Absent when the instance has no lead desk. */
   leadScorecard?: LeadScorecard;
+  /** For money_list: the money list as of now. Absent when the instance has no money list. */
+  moneyList?: MoneyList;
 }
 
 /** One number in an answer, with the events and systems it was counted from. */
@@ -409,6 +416,8 @@ export interface AskAnswer {
   leads?: LeadDeskSummary;
   /** For lead_scorecard: the whole scorecard the answer is drawn from. */
   leadScorecard?: LeadScorecard;
+  /** For money_list: the whole list the answer is drawn from. */
+  moneyList?: MoneyList;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   notes: string[];
@@ -757,6 +766,27 @@ function answerLeadScorecard(question: string, data: AskData, period: AskPeriod 
   return { ...answer, leadScorecard: card, facts, text: [card.text, ...answer.notes].join("\n") };
 }
 
+// Money list -------------------------------------------------------------------
+
+function answerMoneyList(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "money_list", "answered"), ...(period ? { period } : {}) };
+  const list = data.moneyList;
+  if (!list) return { ...answer, status: "no_data", text: "The money list isn't set up on this instance." };
+  if (period && period.fromDay !== list.date) answer.notes.push(`The money list is for today (${list.date}); the period asked about (${period.label}) doesn't change it.`);
+  if (list.status === "no_data") return { ...answer, status: "no_data", moneyList: list, text: list.text };
+  const citation: Citation = {
+    eventIds: [...new Set(list.items.flatMap((i) => i.evidence.eventIds))],
+    systems: sortedUnique(list.items.flatMap((i) => i.opportunities.flatMap((o) => (o.record.system ? [o.record.system] : [])))),
+  };
+  const facts: AskFact[] = has(citation)
+    ? [
+        { label: "actions on the money list", value: list.count, unit: "count", citation },
+        { label: "expected value on the money list", value: list.totalValueCents, unit: "cents", citation },
+      ]
+    : [];
+  return { ...answer, moneyList: list, facts, text: [list.text, ...answer.notes].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 /** Answers a routed question from the data the server read for it. Pure: the same input always gives the same answer. */
@@ -767,6 +797,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
     return { ...base(question, data, null, "unclear_period"), text: `I couldn't read the period in that question: ${route.problem}. Try "today", "yesterday", "this week", "last week", "last 7 days", "this month", "last month", or dates such as 2026-11-01 to 2026-11-15.` };
   }
   const { intent, period } = route;
+  if (intent === "money_list") return answerMoneyList(question, data, period);
   if (intent === "sales") return answerSales(question, period!, data);
   if (intent === "pace") return answerPace(question, data, period);
   if (intent === "sync_health") return answerSync(question, data, period);

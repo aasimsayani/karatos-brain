@@ -110,6 +110,7 @@ The leads also appear:
 - in [ask](ask.md): "What leads are waiting?" or "Any new inquiries?";
 - as a [scorecard](#the-scorecard) at `GET /v1/leads/scorecard`;
 - as the `leads` [task kind](sessions-and-tasks.md#allowed-kinds);
+- on the [money list](money-list.md), where a lead waiting on a reply or gone quiet is valued and ranked beside the store's other opportunities;
 - to the [agent runtime](agent-runtime.md): a Slack request that mentions leads or inquiries gets the desk's summary beside it, so an agent answers "what leads are waiting?" from the desk.
 
 ## How it runs

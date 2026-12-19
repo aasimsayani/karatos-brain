@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { createApprovalService, createWorkService, DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore, PostgresWebhookReplayStore, PostgresLeadStore } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore, PostgresWebhookReplayStore, PostgresLeadStore, PostgresMoneyListStore } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
@@ -28,6 +28,7 @@ import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
 import { createLeadDesk, leadDeskContext } from "./lead-desk.js";
+import { combinedContext, createMoneyList, moneyListContext } from "./money-list.js";
 
 const startedAt = new Date();
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -143,6 +144,19 @@ const dashboardRefresher = createDashboardRefresher({
 // every 15 minutes, so a lead goes past due (and is signalled once) without anyone asking. Sends nothing. See docs/lead-desk.md.
 const leadDesk = createLeadDesk({ memory, store: new PostgresLeadStore(pool), organizationId: config.ORGANIZATION_ID, settings: instanceLeadDeskSettings(config) });
 
+// The money list: the actions most likely to bring in revenue today, worked out from the lead desk, sales pace's
+// recoverable sales, repairs and custom orders ready, invoices, occasions, wish lists, appraisals and CRM deals each time
+// it is read. Only what people marked done or snoozed is kept, in Postgres. Sends nothing. See docs/money-list.md.
+const moneyList = createMoneyList({
+  memory,
+  store: new PostgresMoneyListStore(pool),
+  organizationId: config.ORGANIZATION_ID,
+  timeZone: config.STORE_TIME_ZONE,
+  pace: instancePaceSettings(config),
+  settings: { occasionLeadDays: config.OCCASION_LEAD_DAYS, appraisalUpdateYears: config.APPRAISAL_UPDATE_YEARS, pickupDueDays: config.REPAIR_PICKUP_REMINDER_DAYS },
+  leads: () => leadDesk.refresh(),
+});
+
 // Each turned-on connector that has its settings syncs on a schedule. Skipped ones are named with what they're missing, never with values.
 const { connectors, skipped } = scheduledConnectors(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID });
 for (const { id, reason } of skipped) console.log(`sync ${id} skipped: ${reason}`);
@@ -227,8 +241,8 @@ const agentRuntime =
         allowedUsers: runtimeAllowed,
         channels: config.AGENT_RUNTIME_CHANNELS,
         maxRequestsPerHour: config.AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR,
-        // A request about leads gets the lead desk's summary beside it, read-only.
-        context: leadDeskContext(leadDesk),
+        // A request about leads gets the lead desk's summary beside it, and one about bringing in money the money list, read-only.
+        context: combinedContext(leadDeskContext(leadDesk), moneyListContext(moneyList)),
       })
     : null;
 console.log(
@@ -302,6 +316,8 @@ const server = createServer(
     files: fileSearch,
     // /v1/leads, the brief's Leads section and lead questions to /v1/ask and Slack. Instance key only; sends nothing.
     leads: leadDesk,
+    // /v1/money-list, the brief's Money list section and "what should we do today to make money?". Instance key only; sends nothing.
+    moneyList,
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
@@ -364,7 +380,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day) }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), moneyList: () => moneyList.brief() }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

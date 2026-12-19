@@ -1,0 +1,126 @@
+# The money list
+
+The money list is one ranked list of the specific things to do today that are most likely to bring in revenue: reply to the custom design inquiry that is past due, call the customer whose ring has been ready for a month, follow up on the checkout someone left, chase the invoice that is past due. It is built from everything the instance already connects, and every entry says who it is about, why it is there, what it is probably worth and how that figure was worked out, how urgent it is, what to do next, and the events it rests on.
+
+It is worked out from what the instance already ingests. There is **no new vendor scope and no new connector permission**. KaratOS **drafts nothing and sends nothing** from the list: every next step is a suggestion for a person to act on. Anything KaratOS could ever do for the store on its own stays behind the [write gate](architecture/write-back.md) and a named person's approval, as every outbound action does. The only thing a person can change is the instance's own record, by marking an entry done or snoozing it.
+
+## Where opportunities come from
+
+Only sources backed by data the instance already reads are listed. A source with nothing synced for it says `available: false`, so it isn't mistaken for zero.
+
+| Source | What it is | Read from | Connectors that send it today |
+| --- | --- | --- | --- |
+| `lead_reply` | A new inquiry waiting on a first reply, or a customer who wrote again after the store's answer | The [lead desk](lead-desk.md): leads `waiting`, and `replied` ones with `awaitingAnswerSince` | Forms, Meta, Gmail, IMAP, Outlook, Quo, RingCentral, Twilio, Gorgias, Attentive, Acuity, Calendly (see the lead desk) |
+| `lead_follow_up` | An inquiry that went quiet after the store answered | The lead desk: leads `gone_quiet`, with their suggested follow-up | The same |
+| `abandoned_checkout` | A checkout left in the last 7 days by a customer the store has a record of, who hasn't bought since | [Sales pace](sales-pace.md): `checkout.abandoned` | Shopify, Wix |
+| `unpaid_order` | An order placed in the last 14 days still waiting on payment. Marketplace orders are left out: the marketplace collects the payment, so there is no one to chase | Sales pace: `order.updated`, read in each system's own payment words | Shopify, Wix, WooCommerce, BigCommerce, Square, Clover, Squarespace |
+| `lapsed_customer` | A best customer (clienteling's `VIP_LIFETIME_CENTS`, $5,000 or more spent in the sales read) who hasn't bought in `VIP_LAPSED_DAYS` | The sale signals of `sale.completed` (each sale's total and lines), linked across systems | Every storefront and point of sale |
+| `repair_ready` | A repair ready and not yet picked up | `repair.received` and `repair.status_changed` | Point-of-sale exports (`inventory_pos`) |
+| `custom_order_ready` | A custom or special order ready, with a balance still to pay (a deposit taken, the rest due at pickup) | `custom_order.created`, `custom_order.stage_changed`, `custom_order.payment_received` | None yet: posted to `/v1/events` by the store's own tools |
+| `invoice_due` | An invoice in the books with a balance, past due or due within 7 days (30 days after it was issued when it names no due date), in US dollars | `accounting.invoice_updated` (and `accounting.record_deleted` to drop one) | QuickBooks, Xero, and the books that write the same shape |
+| `occasion` | A birthday, anniversary or other occasion within `OCCASION_LEAD_DAYS`, for a customer whose profile says they agreed to hear from the store | `customer.occasion_recorded`, with `customer.profile_updated` for consent | None yet: posted to `/v1/events`. Connectors deliberately don't keep birthdays |
+| `purchase_anniversary` | One year or more since a customer bought a bridal piece: a piece whose title, product type or tags say engagement, bridal, wedding or solitaire, within `OCCASION_LEAD_DAYS` of the day | `sale.completed` and `product.updated` | Shopify and the storefronts that send products |
+| `back_in_stock` | A piece on a customer's wish list that came back in stock (on hand went from none to some) in the last 14 days, still in stock, with a price | `wishlist.item_added`, and stock from `product.updated` and `inventory.counted` | Wish lists: none yet, posted to `/v1/events`. Stock: Shopify, Square, Lightspeed and the others that send products |
+| `appraisal_update` | An insurance appraisal `APPRAISAL_UPDATE_YEARS` or more old | `appraisal.completed` | None yet: posted to `/v1/events` |
+| `deal_closing` | An open CRM deal with an amount, closing within 14 days or up to 30 days past its close date. A stage that names won, lost or closed is left out | `crm.deal_updated` | HubSpot |
+
+**Consent.** An occasion is listed only for a customer whose latest profile says they agreed to hear from the store, as clienteling's occasion rule requires. A purchase anniversary is left out for a customer whose profile says they didn't; when no profile says either way, its next step says to reach out only if they agreed. A lapsed best customer's next step says the same. HubSpot profiles never say a contact may be contacted, so a HubSpot customer's occasions aren't listed.
+
+**Not listed, and why.** Layaways and deposits kept only in a point of sale aren't read by any connector, so they appear only when they are a custom order with payments or an invoice in the books. Bench jobs are listed through the repair ticket or custom order they belong to, so a job isn't counted twice. Abandoned checkouts with no customer record and pieces added to carts (sales pace's `highIntent`) have no one to contact, so they stay in sales pace.
+
+## What each entry says
+
+Each opportunity has:
+
+- **`customerRef`**, the reference it came with, resolved through [identity matching](departments/README.md#customers-waiting-on-a-reply) to one **customer**: `{ id, refs, name, marketingConsent }`, where `id` is the reference identity matching keeps for everyone linked, `name` comes from a customer profile when one gives it, and `marketingConsent` is what the latest profile says (null when none says).
+- **`why`**, in words, and **`nextStep`**, a suggestion in plain words.
+- **`evidence`**: the `eventIds` and `signalIds` it rests on.
+- **`valueCents`**, an expected value: **`baseCents`** (named in `baseLabel`) times **`rate`** (named in `rateName`, with where it came from in `rateFrom`), shown whole in **`formula`**, such as `$4,000.00 the checkout total × 15% (of abandoned checkouts followed up in person are recovered) = $600.00`.
+- **`urgency`**: `{ level, factor, dueAt, reason }`, from when it is due or runs out.
+- **`score`**: `valueCents × urgency.factor`.
+- **`id`**: `mop_` and a digest of its source and record, the same every time it is worked out.
+
+### Values
+
+| Source | Base | Rate |
+| --- | --- | --- |
+| `lead_reply`, `lead_follow_up` | The customer's average order when they have bought; otherwise the store's average order over the last year; otherwise $1,500. A repair inquiry is the store's average repair estimate ($150 with no tickets), an appraisal inquiry the $100 update fee | 20%, or the store's own: leads won over leads first seen 14 or more days ago, once there are 10 of them |
+| `abandoned_checkout` | The checkout total | 15% |
+| `unpaid_order` | The order total | 50% |
+| `lapsed_customer` | Their average order | 10% |
+| `repair_ready` | The repair estimate | 90% |
+| `custom_order_ready` | The balance: quoted less paid | 90% |
+| `invoice_due` | The balance due | 80% |
+| `occasion`, `purchase_anniversary` | The customer's average order, as for leads | 10% |
+| `back_in_stock` | The piece's price | 25% |
+| `appraisal_update` | A $100 update fee | 30% |
+| `deal_closing` | The deal amount | 30% |
+
+The rates other than the lead win rate are planning figures (`rateFrom: "default"`), the same ones the department rules use where they overlap, until the store's own results can replace them. Every rate is in the response's `rates`, with its words. An opportunity worth nothing (a repair with no estimate, a custom order paid in full) isn't listed.
+
+### Urgency
+
+| Level | Factor | When |
+| --- | --- | --- |
+| `overdue` | 3 | Its due time has passed |
+| `today` | 2 | Due within a day |
+| `this_week` | 1.5 | Due within 7 days |
+| `open` | 1 | Due later, or nothing makes it due |
+
+What makes each due: a lead's reply due time (or a day after a customer wrote again); a quiet lead's follow-up time plus a week; a checkout's 7-day window; an order waiting on payment 7 days after it was placed, when card authorizations usually lapse, or at once when its authorization has expired; a ready repair or custom order `REPAIR_PICKUP_REMINDER_DAYS` (30) after it was ready; an invoice's due date; an occasion or anniversary its day; a piece back in stock 14 days after it came back; a deal its close date. Lapsed customers and appraisals have no due date.
+
+### Ranking, once per customer
+
+All of one customer's opportunities make one **entry**, so a person isn't listed five times. An entry's `valueCents` and `score` are the sums of its opportunities', its `urgency` the most urgent one's, its `why` and `nextStep` the best one's with the others after it ("While you're in touch: …"), and its `opportunities` are best first. An opportunity with no customer (an order with no customer record, a deal with no contact) is an entry of its own. Entries are ranked by `score`, then value, then id. An entry's `id` is `ml_` and a digest of the customer (or of its one opportunity), so it stays the same as its opportunities change.
+
+## Done and snoozed
+
+Marks are kept per opportunity, in the `money_list_actions` table (row-level security, one row per opportunity, across restarts). Marking an entry marks every opportunity on it; a new opportunity for the same customer later shows the entry again with only the new one.
+
+- `POST /v1/money-list/:id/done` with `{"actor": "Sam", "note": "Paid by phone"}` marks it done for good.
+- `POST /v1/money-list/:id/snooze` with `{"actor": "Sam", "until": "2026-12-24"}` hides it until the start of that store day, or until an ISO 8601 time. Without `until`, until the start of tomorrow on the store's clock. A snooze is at most 90 days and must end in the future.
+
+`:id` is an entry's `ml_` id (every opportunity on it) or one opportunity's `mop_` id. An entry already snoozed can still be marked done. The answer is `{ item, actions }`; an id nothing on the list has answers 404. Nothing is sent to anyone.
+
+## Reading it
+
+`GET /v1/money-list?limit=25` needs the instance API key. The support key gets 403, because the list is worked out from the store's own customers and sales. `limit` is 1 to 100, 25 by default.
+
+The response is `{ "moneyList": { ... } }` with `date` (today on the store's clock), `generatedAt`, `timeZone`, `status` (`ok`, or `no_data` when nothing the list reads has synced), `items` (the ranked entries, at most `limit`), `count` and `totalValueCents` (the whole list, shown or not), `hidden` (`{ done, snoozed }` right now), `sources` (each source's `available`, `opportunities`, `valueCents` and `readFrom`), `rates`, `notes` and `text`, the list in words.
+
+The list also appears:
+
+- in the [daily brief](daily-brief.md) (`brief.moneyList`), as a **Money list** section after sales pace with the top 5 and the value at stake on the whole list, as of when the brief was built. A list with nothing on it is left out, and one that can't be worked out is left out and logged;
+- in [ask](ask.md): "What should we do today to make money?", "Money list", "Who should we call today?", "Any quick wins?";
+- to the [agent runtime](agent-runtime.md): a Slack request that asks how to bring in money gets the top 10 beside it;
+- as the `money_list` [task kind](sessions-and-tasks.md#allowed-kinds).
+
+## Settings
+
+The list reads the settings its sources already have; it adds none.
+
+| Setting | Used for |
+| --- | --- |
+| `OCCASION_LEAD_DAYS` | Days ahead an occasion or a purchase anniversary is listed (21) |
+| `APPRAISAL_UPDATE_YEARS` | Years before an insurance appraisal is due an update (3) |
+| `REPAIR_PICKUP_REMINDER_DAYS` | Days a ready repair or custom order waits before it is overdue for pickup (30) |
+| `VIP_LAPSED_DAYS`, `SALES_PACE_ALERT_PERCENT`, `INVENTORY_AGED_DAYS` | Sales pace's, for lapsed best customers and the recoverable sales |
+| `LEAD_REPLY_TARGET_HOURS`, `LEAD_QUIET_DAYS` | The lead desk's, for when a reply or a follow-up is due |
+
+## Limits
+
+- **Expected values are estimates.** A base times a rate, both named. Only the lead win rate is learned from the store today; the others are planning figures.
+- **Customers are matched by reference.** Two records are one customer only when identity matching links them. A repair ticket's POS customer and a Shopify customer with no record naming both are listed apart.
+- **Occasions, wish lists, custom orders and appraisals have no connector yet.** They are listed when the store's tools post them to `/v1/events`.
+- **Back in stock needs a stock reading at zero.** A piece that was never seen out of stock (or whose readings are older than 60 days) isn't listed as back.
+- **Dates are store days.** Occasions and anniversaries fall on the store's calendar; invoice and deal dates are read as written.
+- **Sales come from signals, products from raw events.** Sales history (averages, lapsed best customers, what was bought) is read from the `sale.customer_purchase` and `sale.line` signals, which are kept. Product titles, tags and stock are read from `product.updated` and `inventory.counted` payloads, which are cleared after `RAW_RETENTION_DAYS` (30). So a purchase anniversary needs the bridal piece's product to have been synced within that window, and back in stock needs readings inside it; a store whose catalog syncs regularly has them.
+- **Reads are capped** at 50,000 events of each kind and 100,000 sale signals; a note says so when a read was cut.
+- **Worked out each time it is read.** A list with many sources reads the kept sale signals and three years of products each time; it isn't cached.
+
+## Code
+
+- [`packages/core/src/money-list.ts`](../packages/core/src/money-list.ts): the marks, `MoneyListStore` and `InMemoryMoneyListStore`.
+- [`packages/retail/src/money-list.ts`](../packages/retail/src/money-list.ts): `buildMoneyList`, a pure function from what was read to the ranked list, the rates, `briefMoneyList` and `asksMoneyList`.
+- [`packages/server/src/money-list.ts`](../packages/server/src/money-list.ts): `createMoneyList`, which reads what the list needs and keeps the marks, and `moneyListContext` for the agent runtime.
+- [`packages/store-postgres/src/money-list.ts`](../packages/store-postgres/src/money-list.ts) and [`supabase/migrations/20261219000014_money_list.sql`](../supabase/migrations/20261219000014_money_list.sql): the marks in Postgres.
