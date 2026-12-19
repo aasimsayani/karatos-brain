@@ -537,6 +537,73 @@ describe("the money list: each source's edges", () => {
   });
 });
 
+describe("the money list: what it reads, exactly", () => {
+  const only = (over: Partial<MoneyListInput>) => buildMoneyList(input({ leads: [], signals: [], deals: none, products: none, sales: [], pace: pace([], [], []), ...over }));
+  const asking = (ref: string) => [lead("q", { customerRef: ref })];
+
+  it("reads each sale once: all its lines, a repeated sale id counted once, and nothing after now", () => {
+    const guest = stored("s_guest", "sale.completed", ago(10), { saleId: "shopify:order:g", lines: [{ sku: "A", quantity: 1, unitPriceCents: 10_000, discountCents: 0 }, { sku: "B", quantity: 1, unitPriceCents: 10_000, discountCents: 0 }], totalCents: 20_000 });
+    const later = sale("s_later", ago(-1), 1_000_000, null);
+    const store = only({ sales: saleSignals([guest, later]), leads: asking("form_customer:new") });
+    expect(store.items[0]!.opportunities[0]!.baseLabel).toBe("the store's average order over the last year ($200.00 over 1 sale)");
+    const first = sale("s_dup_1", ago(20), 30_000, "shopify:customer:dup");
+    const again = { ...sale("s_dup_2", ago(20), 30_000, "shopify:customer:dup"), payload: first.payload };
+    const dup = only({ sales: saleSignals([first, again, sale("s_dup_later", ago(-2), 900_000, "shopify:customer:dup")]), leads: asking("shopify:customer:dup") });
+    expect(dup.items[0]!.opportunities[0]!.baseLabel).toBe("their average order ($300.00 over 1 order)");
+  });
+
+  it("takes a customer's name from their latest profile, whatever order the signals come in", () => {
+    const prof = (id: string, name: string, at: string) => signal(id, "customer.profile", { kind: "customer", id: "c_named" }, { name, marketingConsent: true }, at);
+    const apr = signal("apr_n", "appraisal.completed", { kind: "appraisal", id: "A-n" }, { appraisalId: "A-n", customerId: "c_named", purpose: "insurance" }, ago(4 * 365));
+    const list = only({ signals: [prof("p_new", "Nina", ago(5)), prof("p_old", "Old name", ago(50)), apr] });
+    expect(list.items[0]!.customer!.name).toBe("Nina");
+  });
+
+  it("rounds each value to the cent, and lists a repeated record once", () => {
+    const inv = signal("i_odd", "receivable.invoice", { kind: "invoice", id: "odd" }, { invoiceId: "odd", customerId: "c_odd", dueDate: "2026-12-01", balanceCents: 10_001 }, ago(5));
+    expect(only({ signals: [inv] }).items[0]!.valueCents).toBe(8_001);
+    const prof = signal("prof_twice", "customer.profile", { kind: "customer", id: "c_twice" }, { marketingConsent: true }, ago(50));
+    const occ = (id: string) => signal(id, "customer.occasion", { kind: "customer", id: "c_twice" }, { customerId: "c_twice", occasion: "birthday", month: 12, day: 20 }, ago(40));
+    const twice = only({ signals: [prof, occ("occ_1"), occ("occ_2")] });
+    expect(twice.items[0]!.opportunities).toHaveLength(1);
+    expect(twice.count).toBe(1);
+  });
+
+  it("puts the larger value first when two scores tie", () => {
+    // $1,000 overdue: $800 × 3. $2,000 due in six days: $1,600 × 1.5. Both 2,400.
+    const inv = (id: string, due: string, balance: number) => signal(`i_${id}`, "receivable.invoice", { kind: "invoice", id }, { invoiceId: id, customerId: id, dueDate: due, balanceCents: balance }, ago(5));
+    const list = only({ signals: [inv("c_tie_late", "2026-12-01", 100_000), inv("c_tie_soon", "2026-12-24", 200_000)] });
+    expect(list.items.map((i) => [i.customer!.id, i.score])).toEqual([["c_tie_soon", 240_000], ["c_tie_late", 240_000]]);
+  });
+
+  it("lists a purchase anniversary only for a bridal piece, once a year has passed, from a bridal reading kept on later ones", () => {
+    const prof = signal("prof_br", "customer.profile", { kind: "customer", id: "c_br" }, { marketingConsent: true }, ago(50));
+    const ring = (id: string, at: string, tags: string[]) => stored(id, "product.updated", at, { title: "Oval Ring", tags, variants: [{ sku: "OV-1", priceCents: 100_000, inventoryQuantity: 1 }] });
+    const plain = stored("p_plain", "product.updated", ago(400), { title: "Chain", tags: [], variants: [{ sku: "CH-1", priceCents: 100_000, inventoryQuantity: 1 }] });
+    const year = saleSignals([sale("s_br", "2025-12-20T17:00:00.000Z", 100_000, "c_br", "OV-1"), sale("s_ch", "2025-12-21T17:00:00.000Z", 100_000, "c_br", "CH-1")]);
+    const kept = only({ sales: year, products: read([ring("p_br", ago(400), ["bridal"]), ring("p_br2", ago(20), []), plain]), signals: [prof] });
+    expect(kept.items.flatMap((i) => i.opportunities.map((o) => o.record.id))).toEqual(["s_br"]);
+    // Bought this morning: the day is today, but not a year on.
+    const today = saleSignals([sale("s_today", ago(0, 2), 100_000, "c_br", "OV-1")]);
+    expect(only({ sales: today, products: read([ring("p_br", ago(400), ["bridal"])]), signals: [prof] }).items).toEqual([]);
+  });
+
+  it("reads stock only from readings in its window, not cleared, and not after now", () => {
+    const reading = (id: string, at: string, qty: number, cleared: string | null = null) => ({ ...stored(id, "product.updated", at, { title: "Cuff", variants: [{ sku: "CU-1", priceCents: 50_000, inventoryQuantity: qty }] }), payloadClearedAt: cleared });
+    const wish = signal("w_cu", "customer.wishlist", { kind: "customer", id: "c_cu" }, { customerId: "c_cu", sku: "CU-1" }, ago(80));
+    expect(only({ products: read([reading("r_old", ago(70), 0), reading("r_back", ago(10), 2)]), signals: [wish] }).items).toEqual([]);
+    expect(only({ products: read([reading("r_out", ago(20), 0), reading("r_soon", ago(-1), 2)]), signals: [wish] }).items).toEqual([]);
+    expect(only({ products: read([reading("r_out", ago(20), 0), reading("r_gone", ago(5), 2, ago(1))]), signals: [wish] }).items).toEqual([]);
+    expect(only({ products: read([reading("r_out", ago(20), 0), reading("r_back", ago(5), 2)]), signals: [wish] }).items).toHaveLength(1);
+  });
+
+  it("reads a deal by its latest update", () => {
+    const deal = (id: string, at: string, stage: string) => stored(id, "crm.deal_updated", at, { dealId: "hubspot:deal:77", name: "Bracelet", stage, amountCents: 100_000, closeDate: "2026-12-20", contactIds: ["hubspot:contact:77"] }, "hubspot");
+    expect(only({ deals: read([deal("d_open", ago(5), "contractsent"), deal("d_won2", ago(1), "closedwon")]) }).items).toEqual([]);
+    expect(only({ deals: read([deal("d_open", ago(5), "contractsent")]) }).items).toHaveLength(1);
+  });
+});
+
 describe("the money list's helpers", () => {
   it("works urgency out from when something is due", () => {
     const words = { overdue: "was due", due: "due", open: "no date" };
@@ -554,6 +621,8 @@ describe("the money list's helpers", () => {
     expect(hasWord("engagements", BRIDAL_WORDS)).toBe(false);
     expect(hasWord("wedding", BRIDAL_WORDS)).toBe(true);
     expect(hasWord("", BRIDAL_WORDS)).toBe(false);
+    // Digits are part of a word: a code or a year doesn't split one.
+    expect(hasWord("solitaire2024", BRIDAL_WORDS)).toBe(false);
     expect(nextDate("2026-12-18", 12, 18)).toBe("2026-12-18");
     expect(nextDate("2026-12-18", 12, 17)).toBe("2027-12-17");
     expect(nextDate("2026-12-18", 1, 2)).toBe("2027-01-02");
@@ -571,7 +640,7 @@ describe("the money list's helpers", () => {
 
   it("knows a request for the money list when it sees one", () => {
     for (const q of ["What should we do today to make money?", "money list", "Show me the MONEY-LIST", "who should we call today", "any quick wins?", "how do we bring in revenue this week"]) expect(asksMoneyList(q)).toBe(true);
-    for (const q of ["what sold this week?", "how are we doing on leads?", "moneylist", "who called"]) expect(asksMoneyList(q)).toBe(false);
+    for (const q of ["what sold this week?", "how are we doing on leads?", "moneylist", "who called", "money list2"]) expect(asksMoneyList(q)).toBe(false);
   });
 
   it("answers ask with the list, or says it isn't there", () => {

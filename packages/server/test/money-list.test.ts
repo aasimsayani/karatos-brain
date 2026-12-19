@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { BrainPipeline, InMemoryLeadStore, InMemoryMoneyListStore, InMemoryStore, InMemoryWorkStore, type MoneyListStore } from "@karatos/core";
 import { combineDepartments, RETAIL_DEPARTMENTS } from "@karatos/retail";
-import { combinedContext, createBrainApp, createLeadDesk, createMoneyList, moneyListContext, readDailyBrief, SUPPORT_KEY_REFUSAL, StaticDocumentationSource, TASK_KIND_NAMES } from "../src/index.js";
+import { combinedContext, createBrainApp, createLeadDesk, createMoneyList, MONEY_SALE_SIGNAL_LIMIT, moneyListContext, readDailyBrief, SUPPORT_KEY_REFUSAL, StaticDocumentationSource, TASK_KIND_NAMES } from "../src/index.js";
 
 /**
  * The money list on a running instance: a store's leads, checkouts, orders,
@@ -143,6 +143,18 @@ describe("GET /v1/money-list", () => {
     expect(await off.call("GET", "/v1/money-list")).toEqual({ status: 503, body: { error: "the money list isn't set up on this instance" } });
     expect((await off.call("POST", "/v1/money-list/ml_abcdefabcdefabcd/done", { actor: "Sam" })).status).toBe(503);
   });
+  it("reads the newest sale signals up to its limit, and says when there were more", async () => {
+    const memory = new InMemoryStore();
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({ id: `sig_many_${i}`, organizationId: ORG, kind: "sale.customer_purchase", subject: { kind: "customer", id: `c_${i % 50}` }, value: { saleId: `s_${i}`, totalCents: 1_000 }, confidence: 1, derivedFromEventIds: [`ev_many_${i}`], observedAt: ago(1) }));
+    // The sale read is stood in for, so a hundred thousand signals needn't pass through the pipeline.
+    const reading = (count: number) =>
+      new Proxy(memory, { get: (target, key) => (key === "recentSignals" ? async (org: string, limit: number, kinds?: readonly string[]) => (kinds?.includes("sale.line") ? many(Math.min(limit, count)) : target.recentSignals(org, limit, kinds)) : Reflect.get(target, key)) });
+    const note = "More events were found than were read, so the list may be missing some opportunities.";
+    const list = (count: number) => createMoneyList({ memory: reading(count), store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now: () => new Date(NOW) }).list(5);
+    expect((await list(MONEY_SALE_SIGNAL_LIMIT + 1)).notes).toContain(note);
+    expect((await list(MONEY_SALE_SIGNAL_LIMIT)).notes).not.toContain(note);
+  });
 });
 
 describe("POST /v1/money-list/:id/done and /snooze", () => {
@@ -188,6 +200,8 @@ describe("POST /v1/money-list/:id/done and /snooze", () => {
     const bad = await t.call("POST", `/v1/money-list/${id}/snooze`, { actor: "Sam", until: "soon" });
     expect(bad).toEqual({ status: 400, body: { error: "until must be a day, such as 2026-12-24, or an ISO 8601 time" } });
     expect((await t.call("POST", `/v1/money-list/${id}/snooze`, { actor: "Sam", until: "2026-12-17" })).body.error).toBe("until must be in the future");
+    // Today means its start, which has passed.
+    expect((await t.call("POST", `/v1/money-list/${id}/snooze`, { actor: "Sam", until: "2026-12-18" })).body.error).toBe("until must be in the future");
     expect((await t.call("POST", `/v1/money-list/${id}/snooze`, { actor: "Sam", until: "2027-03-19T15:00:00.001Z" })).body.error).toBe("a snooze is at most 90 days");
     expect((await t.call("POST", `/v1/money-list/${id}/snooze`, { actor: "Sam", until: "2027-03-18T15:00:00.000Z" })).status).toBe(200);
     expect(await t.call("POST", "/v1/money-list/ml_abcdefabcdefabcd/done", { actor: "Sam" })).toEqual({ status: 404, body: { error: "nothing on the money list has that id" } });

@@ -390,7 +390,8 @@ function readSales(signals: readonly Signal[]): SaleRow[] {
     const cents = nonNegInt(v.totalCents);
     const at = Date.parse(s.observedAt);
     const key = str(v.saleId) ?? event;
-    if (cents === null || Number.isNaN(at) || out.has(key)) continue;
+    // A sale sent again under its own id is the same sale: the later one stands.
+    if (cents === null || Number.isNaN(at)) continue;
     purchased.add(event);
     out.set(key, { id: event, at, cents, customer: s.subject.id, skus: [...(lines.get(event)?.skus ?? [])] });
   }
@@ -451,7 +452,8 @@ export function backInStockAt(readings: readonly { at: number; onHand: number; e
   let lastOut = -1;
   for (let i = 0; i < readings.length; i++) if (readings[i]!.onHand <= 0) lastOut = i;
   const latest = readings.at(-1);
-  if (lastOut < 0 || !latest || latest.onHand <= 0 || lastOut === readings.length - 1) return null;
+  // The last reading at or below zero isn't the latest, so the piece is in stock now.
+  if (lastOut < 0 || !latest || lastOut === readings.length - 1) return null;
   const back = readings[lastOut + 1]!;
   return { at: back.at, onHand: latest.onHand, eventIds: [readings[lastOut]!.eventId, back.eventId] };
 }
