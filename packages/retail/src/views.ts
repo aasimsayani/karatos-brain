@@ -71,6 +71,11 @@ export interface ViewMeasure {
   dimensions: readonly ViewDimension[];
   /** True when parts can't be added up (an average), so it can't be a pie. */
   ratio?: boolean;
+  /**
+   * True when each event is one calendar day's figures, dated by its `day` as the vendor's account keeps it (ad
+   * platforms), rather than at an instant: it counts in the store day of that name, at its latest version.
+   */
+  daily?: boolean;
   about: string;
 }
 
@@ -105,6 +110,8 @@ export const VIEW_MEASURES: readonly ViewMeasure[] = [
   { id: "messages", label: "Messages", unit: "count", department: "clienteling", eventTypes: ["communication.message_logged"], kind: "flow", dimensions: ["system", "direction"], about: "texts, emails and chats logged" },
   { id: "calls", label: "Calls", unit: "count", department: "clienteling", eventTypes: ["communication.call_logged"], kind: "flow", dimensions: ["system", "direction"], about: "phone calls logged" },
   { id: "missed_calls", label: "Missed calls", unit: "count", department: "clienteling", eventTypes: ["communication.call_logged"], kind: "flow", dimensions: ["system", "direction"], about: "calls marked missed" },
+  { id: "ad_spend", label: "Ad spend", unit: "cents", department: "marketing", eventTypes: ["ads.campaign_reported"], kind: "flow", dimensions: ["system"], daily: true, about: "what the ad platforms (Google Ads, Meta Ads, TikTok Ads) report spent, each campaign's day at its latest version; see marketing return" },
+  { id: "ad_reported_sales", label: "Ad-reported sales", unit: "cents", department: "marketing", eventTypes: ["ads.campaign_reported"], kind: "flow", dimensions: ["system"], daily: true, about: "the conversion value each ad platform claims for itself; platforms overlap, so a total across them counts some sales more than once" },
 ];
 
 export const VIEW_MEASURE_IDS = VIEW_MEASURES.map((m) => m.id) as [string, ...string[]];

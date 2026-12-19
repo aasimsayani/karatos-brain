@@ -15,8 +15,10 @@ import {
   type AskAnswer,
   type AskData,
   type LeadScorecard,
+  type MarketingReturn,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
+import { readMarketingReturn } from "./marketing-return.js";
 import { readSalesPace } from "./sales-pace.js";
 
 /**
@@ -32,6 +34,8 @@ export interface AskSources extends BriefSources {
   files?: { search(query: string, limit?: number): Promise<FileSearchHit[]> };
   /** The lead scorecard as of now, for "how are we doing on leads?". Absent: the answer says there is no lead desk. */
   leadScorecardReport?: () => Promise<LeadScorecard>;
+  /** The marketing return report as of now, for "is our advertising working?". Absent: worked out from the store alone, without leads. */
+  marketingReport?: () => Promise<MarketingReturn>;
 }
 
 /** Most events whose system is looked up to cite the findings in one answer. */
@@ -89,6 +93,11 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "lead_scorecard") {
     const [leadScorecard, latestSynced] = await Promise.all([sources.leadScorecardReport ? sources.leadScorecardReport() : Promise.resolve(undefined), latest()]);
     return answerQuestion(question, route, { ...data, latestSynced, ...(leadScorecard ? { leadScorecard } : {}) });
+  }
+
+  if (intent === "marketing_return") {
+    const marketing = await (sources.marketingReport ? sources.marketingReport() : readMarketingReturn({ memory, organizationId, timeZone, now: () => now }));
+    return answerQuestion(question, route, { ...data, marketing });
   }
 
   if (intent === "sync_health") return answerQuestion(question, route, { ...data, ...(sources.sync ? { sync: sources.sync() } : {}) });

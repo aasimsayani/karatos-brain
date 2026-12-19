@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { orderAttribution, type OrderAttribution } from "../shopify/attribution.js";
 
 /**
  * Turns WooCommerce records into Brain A events, in the same types and
@@ -120,6 +121,37 @@ function channelOf(order: WooRecord): "store" | "online" {
   return /pos/.test(slug(order.created_via, 60) ?? "") ? "store" : "online";
 }
 
+/** The meta keys WooCommerce's order attribution (WooCommerce 8.5 and later) writes on an order. */
+export const WOO_ATTRIBUTION_KEYS = {
+  source: "_wc_order_attribution_utm_source",
+  medium: "_wc_order_attribution_utm_medium",
+  campaign: "_wc_order_attribution_utm_campaign",
+  referrer: "_wc_order_attribution_referrer",
+  landing: "_wc_order_attribution_session_entry",
+  type: "_wc_order_attribution_source_type",
+} as const;
+
+/**
+ * Where an online order's visit came from, from WooCommerce's own order attribution, when the store has it on and
+ * the order's meta lists it. "(none)", which WooCommerce writes for a tag it didn't see, counts as no tag. Undefined
+ * when none of it is there.
+ */
+export function wooOrderAttribution(order: WooRecord): OrderAttribution | undefined {
+  const meta = new Map<string, unknown>();
+  for (const m of list(order.meta_data)) if (typeof m.key === "string") meta.set(m.key, m.value);
+  const tag = (key: string) => {
+    const v = meta.get(key);
+    return typeof v === "string" && v.trim() !== "(none)" ? v : undefined;
+  };
+  if (![...Object.values(WOO_ATTRIBUTION_KEYS)].some((k) => meta.has(k))) return undefined;
+  return orderAttribution({
+    landingPage: tag(WOO_ATTRIBUTION_KEYS.landing),
+    referrer: tag(WOO_ATTRIBUTION_KEYS.referrer),
+    utm: { source: tag(WOO_ATTRIBUTION_KEYS.source), medium: tag(WOO_ATTRIBUTION_KEYS.medium), campaign: tag(WOO_ATTRIBUTION_KEYS.campaign) },
+    sourceName: tag(WOO_ATTRIBUTION_KEYS.type),
+  });
+}
+
 /** An order's events: its latest state, the sale once paid, and its payment. */
 export function wooOrderEvents(order: WooRecord, ctx: WooCommerceContext): WooCommerceBrainEvent[] {
   const id = wooId(order?.id);
@@ -133,6 +165,7 @@ export function wooOrderEvents(order: WooRecord, ctx: WooCommerceContext): WooCo
   const customerId = ctx.customerRef(order.customer_id);
   const paidAt = wooTime(order.date_paid_gmt);
   const lines = list(order.line_items);
+  const attribution = channel === "online" ? wooOrderAttribution(order) : undefined;
   const events: WooCommerceBrainEvent[] = [
     event(`order:${id}:${modifiedRaw}`, "order.updated", modified, ctx.receivedAt, defined({
       orderId: wooRef("order", id),
@@ -148,6 +181,7 @@ export function wooOrderEvents(order: WooRecord, ctx: WooCommerceContext): WooCo
       // WooCommerce returns every line of an order.
       linesComplete: true,
       customerId,
+      attribution,
     })),
   ];
 
@@ -170,6 +204,7 @@ export function wooOrderEvents(order: WooRecord, ctx: WooCommerceContext): WooCo
         lines: saleLines,
         totalCents,
         payments: [{ method: wooPaymentMethod(order.payment_method), amountCents: totalCents }],
+        attribution,
       })),
     );
   }

@@ -65,6 +65,10 @@ export const SHOPIFY_QUERIES: Record<ShopifyStream, { query: string; first: numb
         refundLineItems(first: 50) { nodes { quantity lineItem { id sku variant { id } } subtotalSet { ${money} } } }
       }
       fulfillments(first: 10) { id status createdAt updatedAt }
+      customerJourneySummary {
+        firstVisit { landingPage referrerUrl utmParameters { source medium campaign } }
+        lastVisit { landingPage referrerUrl utmParameters { source medium campaign } }
+      }
     }
   }
 }`,
