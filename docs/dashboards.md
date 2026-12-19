@@ -51,7 +51,7 @@ A spec is checked for shape and then for sense, and every problem is named:
 | `units_sold` | units | sales | each sale's lines | system, channel, sku |
 | `refunds`, `refund_count` | cents, count | sales | `sale.returned` | system |
 | `net_sales` | cents | sales | gross less refunds; returns are their own channel | system, channel |
-| `abandoned_checkouts`, `abandoned_checkout_value` | count, cents | sales | `checkout.abandoned`, each checkout once at its latest version, left out once completed (Shopify only; see [sales pace](sales-pace.md)) | system |
+| `abandoned_checkouts`, `abandoned_checkout_value` | count, cents | sales | `checkout.abandoned`, each checkout once at its latest version, left out once completed (Shopify and Wix; see [sales pace](sales-pace.md)) | system |
 | `stock_on_hand` | units (snapshot) | inventory | each system's latest `inventory.counted` for each item | system, sku |
 | `units_received` | units | inventory | `inventory.received` | system, sku, category |
 | `stock_adjusted` | units | inventory | `inventory.adjusted` (negative for removals) | system, sku, reason |

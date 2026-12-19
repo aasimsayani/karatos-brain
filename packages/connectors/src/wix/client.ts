@@ -41,6 +41,8 @@ export const WIX_ROUTES = {
   inventoryV3: { method: "POST", path: "/stores/v3/inventory-items/query", body: ["query"] },
   productsV1: { method: "POST", path: "/stores/v1/products/query", body: ["query", "includeVariants"] },
   contacts: { method: "POST", path: "/contacts/v5/contacts/query", body: ["query"] },
+  // Read Orders covers abandoned checkouts too.
+  abandonedCheckouts: { method: "POST", path: "/ecom/v1/abandoned-checkout/query", body: ["query"] },
 } as const satisfies Record<string, { method: "GET" | "POST"; path: string; body: readonly string[] }>;
 export type WixRoute = keyof typeof WIX_ROUTES;
 
