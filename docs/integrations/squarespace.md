@@ -18,3 +18,5 @@ Reads a Squarespace store's products, stock and orders through its Commerce APIs
 **Writes.** Setting a variant's stock and fulfilling an order are declared, each needing approval, and turned off. The key has no write permission, so they can't run until a key with it is made.
 
 **Testing.** The tests run against a mock built from Squarespace's reference (`packages/testkit/src/mocks/squarespace.ts`). It checks the key, its permissions, the User-Agent, cursors and the modified window. Its assumptions are listed so the first run against a paid site can confirm them.
+
+**Recoverable sales.** [Sales pace](../sales-pace.md) lists an order waiting on payment when its payment state is `pending`, `authorized`, `partially_paid` or `failed`, unless it is a test order or its fulfillment is `canceled`. `not_charged` isn't listed, since Squarespace doesn't document what leaves an order uncharged. Squarespace's Commerce APIs (Orders, Products, Inventory, Transactions, Profiles and the rest) have no abandoned checkout endpoint, so abandoned checkouts aren't read.

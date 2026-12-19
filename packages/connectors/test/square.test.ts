@@ -350,6 +350,7 @@ describe("Square normalization", () => {
       channel: "store",
       currency: "USD",
       totalCents: 120_000,
+      amountDueCents: 0,
       lineCount: 1,
       linesComplete: true,
       customerId,
@@ -371,6 +372,9 @@ describe("Square normalization", () => {
     expect(types({ ...base, line_items: [{ uid: "u", quantity: "1.5", catalog_object_id: id("VAR", 1), base_price_money: money(100) }] })).toEqual(["order.updated"]);
     expect(types({ ...base, line_items: [{ uid: "u", quantity: "1", catalog_object_id: id("VAR", 1) }] })).toEqual(["order.updated"]);
     expect(types({ ...base, line_items: [{ quantity: "1", base_price_money: money(100) }] })).toEqual(["order.updated"]);
+    // What is still due, so an open order with money owed reads as waiting on payment; none when Square leaves it out.
+    expect(squareOrderEvents({ ...base, state: "OPEN", net_amount_due_money: money(40_000) }, ctx())[0]!.payload).toMatchObject({ state: "OPEN", amountDueCents: 40_000 });
+    expect(squareOrderEvents({ ...base, net_amount_due_money: undefined }, ctx())[0]!.payload).not.toHaveProperty("amountDueCents");
     const cancelled = squareOrderEvents({ ...base, state: "CANCELED" }, ctx())[0]!.payload;
     expect(cancelled.cancelledAt).toBe("2026-01-01T03:00:00.000Z");
     // A custom amount rung up without a catalog item gets a stand-in SKU.

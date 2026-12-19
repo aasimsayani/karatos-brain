@@ -41,14 +41,47 @@ The 3-order floor keeps a quiet store from being alerted every time one order is
 
 | List | What is in it | Read from |
 | --- | --- | --- |
-| Abandoned checkouts | Checkouts started in the last 7 days, not completed, with a total above zero. `recoveredSince` counts those completed since, or whose customer bought afterward | `checkout.abandoned`, each checkout at its latest version. Only [Shopify](integrations/shopify.md) reports these |
-| Orders waiting on payment | Orders placed in the last 14 days whose latest state is pending, authorized, partly paid, unpaid, on hold or awaiting payment, and not cancelled, with no sale recorded for them | `order.updated`, each order at its latest version |
+| Abandoned checkouts | Checkouts started in the last 7 days, not completed, with a total above zero. `recoveredSince` counts those completed since, or whose customer bought afterward on any storefront | `checkout.abandoned`, each checkout at its latest version, from [Shopify](integrations/shopify.md) and [Wix](integrations/wix.md) |
+| Orders waiting on payment | Orders placed in the last 14 days whose latest state is waiting on payment in their own system's words (below), and not cancelled, with no sale recorded for them. `paidSince` counts those that waited and have been paid since | `order.updated`, each order at its latest version |
 | Added to cart, not bought | Pieces added to carts at least 3 more times than they were bought in the last 7 days | `analytics.product_views_reported` from [Google Analytics](integrations/google_analytics.md) |
 | Lapsed best customers | Customers who spent $5,000 or more across the sales read and haven't bought in `VIP_LAPSED_DAYS` (365 by default) | `sale.completed`, linked across systems by identity matching |
 
 Each list shows its 10 largest items, with how many qualified in all and their value. Each item carries the event it came from and a suggested next step. A lapsed best customer's suggestion is a personal note or an invitation, if they agreed to hear from the store; clienteling's lapsed-VIP rule is the one that checks marketing consent.
 
 Abandoned checkouts and carts say `available: false` when nothing of their kind synced in their window, which usually means the source isn't connected, and the answer in words leaves them out rather than reporting zero.
+
+### Abandoned checkouts by storefront
+
+Every storefront's checkouts arrive in one shape, the Shopify connector's `checkout.abandoned`: the checkout, when it was started and completed, its total and currency, the buyer's keyed customer reference, and each line's SKU, quantity and price. None carries the shopper's email, phone, names, addresses or the link that completes the purchase. A customer who left a checkout on one storefront and bought on another counts as come back when [identity matching](departments/README.md#customers-waiting-on-a-reply) links the two references.
+
+| Storefront | Abandoned checkouts | Why |
+| --- | --- | --- |
+| Shopify | Read | `abandonedCheckouts`, with `read_orders` and protected customer data access |
+| Wix | Read | Query Abandoned Checkouts, with Read Orders, which orders already need. A checkout Wix marks recovered is completed |
+| BigCommerce | Not read | No documented way to list abandoned carts. A cart can only be read by an ID the `store/cart/abandoned` webhook gives, the connector's BigCommerce webhooks keep nothing from their body, and the cart read needs a scope the API account isn't asked for. Incomplete orders (the shopper reached payment and stopped) are listed as waiting on payment instead |
+| WooCommerce | Not read | Core has no abandoned cart API, and the block checkout's draft orders aren't listed by the REST API. No plugin is relied on |
+| Square, Clover, Squarespace | Not read | Their APIs document no read of abandoned carts or checkouts |
+| eBay, Amazon, Etsy, Whatnot | Not read | Marketplaces give sellers orders, not shoppers' carts |
+
+### Orders waiting on payment by system
+
+Each system's payment states are read in its own words, from the field its connector writes:
+
+| System | Waiting on payment | Not waiting |
+| --- | --- | --- |
+| Shopify | Financial status `PENDING`, `AUTHORIZED`, `PARTIALLY_PAID`, `EXPIRED` (an authorization that lapsed) | Cancelled orders |
+| Wix | Payment status `NOT_PAID`, `PENDING`, `PARTIALLY_PAID`, `PENDING_MERCHANT` (the provider holds the money until the store finishes its setup), `DECLINED` | Cancelled and rejected orders |
+| WooCommerce | Status `pending`, `on-hold`, `failed` | Cancelled orders |
+| BigCommerce | `status_id` 0 Incomplete, 1 Pending, 7 Awaiting Payment, 12 Manual Verification Required, shown in BigCommerce's status name | Declined (6) and Cancelled (5) |
+| Square | State `OPEN` with money still due (`net_amount_due_money`) | An open order with nothing due, such as an online order paid and waiting to be fulfilled; drafts; cancelled orders |
+| Clover | Payment state `OPEN` or `PARTIALLY_PAID` on an order shown at the register | Hidden orders (no state) |
+| Squarespace | Payment state `pending`, `authorized`, `partially_paid`, `failed` | Test orders, cancelled orders, `not_charged` |
+| eBay | `orderPaymentStatus` `PENDING` or `FAILED` | Cancelled orders |
+| Amazon | Fulfillment status `PENDING` (payment not yet authorized) | `PENDING_AVAILABILITY`, a preorder |
+| Etsy | Not paid | Cancelled receipts |
+| Whatnot | Status `pending` or `failed` | Cancelled orders |
+
+Any other system is read by the words most storefronts share (pending, authorized, partly paid, unpaid, on hold, awaiting payment, incomplete). The next step fits where the order was placed: a marketplace collects the payment itself, so its orders say not to ship until it shows them paid; an order at a register says to take the payment or void it; any other says to check the payment and, if it failed, contact the customer.
 
 ## Movers
 
@@ -68,7 +101,7 @@ The response is `{ "pace": { ... } }`:
 - `date`, `timeZone`, `asOf`, `generatedAt`, `dayComplete` and `status`: `ok`, `partial` (more than 50,000 sales in one read, so figures are a floor), or `no_data` when no sale has synced.
 - `channels`: `all` first, then online, then every other channel. Each has `today` and `week`, each `{ from, to, current, normal, lastYear, share, status }`. `current` and `lastYear` are `{ orders, grossCents, averageOrderCents, newCustomerOrders, returningCustomerOrders, guestOrders, citation }`; `normal` is `{ weeks, orders, grossCents, averageOrderCents, fullGrossCents? }`, where `fullGrossCents` is a normal whole day or week, to show where today could end up. `share` is current gross over normal gross.
 - `alert`: the online alert, or null.
-- `recoverable`: `abandonedCheckouts`, `unpaidOrders`, `highIntent` and `lapsedBestCustomers`, each `{ items, count, valueCents, partial }`.
+- `recoverable`: `abandonedCheckouts`, `unpaidOrders`, `highIntent` and `lapsedBestCustomers`, each `{ items, count, valueCents, partial }`. Abandoned checkouts add `recoveredSince` and `available`, unpaid orders `paidSince`, and pieces added to carts `available`.
 - `movers`: `bestSellers`, `dropped`, `slowWithStock` and `stockKnown`.
 - `settings`, `notes` and `text`, the same report in words.
 
@@ -88,7 +121,9 @@ The same report reaches people in three other ways:
 
 ## Limits
 
-- **Abandoned checkouts come from Shopify only.** WooCommerce, BigCommerce, Wix, Square and the other storefronts aren't read for them, because their APIs either don't offer them or need access the connectors don't ask for. Shopify's need no scope beyond `read_orders`, but do need the app's protected customer data access; without it, the stream is skipped and the list is unavailable. A checkout's recovery link, email, phone and addresses are never read, so the store follows up from Shopify itself.
+- **Abandoned checkouts come from Shopify and Wix only.** BigCommerce, WooCommerce, Square, Clover, Squarespace and the marketplaces aren't read for them (see the table above for why). Shopify's need no scope beyond `read_orders`, but do need the app's protected customer data access; without it, the stream is skipped and the list is unavailable. Wix's need Read Orders, which orders already need. A checkout's recovery link, email, phone and addresses are never read, so the store follows up from the storefront itself.
+- **Wix checkouts arrive with each sync**, not from Wix's abandoned checkout webhooks, so a new one shows within a sync interval.
+- **Paid since counts orders created in the window** that were seen waiting at some version read. An order that was already paid when it first synced was never seen waiting and isn't counted.
 - **Carts are per piece, not per shopper.** Web analytics gives adds to cart and purchases for each piece, not who added them, so there is no list of shoppers to contact.
 - **New and returning** reach back 1,096 days, so a customer whose last purchase was before that counts as new.
 - **Today is cut by time since local midnight.** On a day the clocks change, today's cut is an hour off from the weeks before.
@@ -99,4 +134,5 @@ The same report reaches people in three other ways:
 
 - [`packages/retail/src/sales-pace.ts`](../packages/retail/src/sales-pace.ts) holds `buildSalesPace`, a pure function from events to the report, `paceAnswer` for the brief and answers, and `dailyPaceShares` for calibration.
 - [`packages/server/src/sales-pace.ts`](../packages/server/src/sales-pace.ts) holds `readSalesPace`, which reads the events through `eventsBetween`, and `salesPaceReasoner`, the alert rule.
-- The Shopify `checkouts` stream is in [`packages/connectors/src/shopify`](../packages/connectors/src/shopify).
+- The Shopify `checkouts` stream is in [`packages/connectors/src/shopify`](../packages/connectors/src/shopify), and the Wix `checkouts` stream in [`packages/connectors/src/wix`](../packages/connectors/src/wix).
+- Each system's payment states are `UNPAID_BY_SYSTEM` in `sales-pace.ts`, read by `unpaidState(payload, system)`. [`packages/connectors/test/storefront-recovery.test.ts`](../packages/connectors/test/storefront-recovery.test.ts) runs each connector's own normalizer over its doc mock's orders and checks the states read as documented.

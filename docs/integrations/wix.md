@@ -1,6 +1,6 @@
 ### Wix
 
-Reads one Wix site through the Wix REST APIs (`https://www.wixapis.com`), signed in as a self-managed Wix app installed on the site. Many Wix reads are POST requests (`.../query`, `.../search`), so the method says nothing about whether a request changes data. Read-only is enforced in the client instead: it sends only eight exact method and path pairs, each with its own body keys, and anything else is stopped before a request is made:
+Reads one Wix site through the Wix REST APIs (`https://www.wixapis.com`), signed in as a self-managed Wix app installed on the site. Many Wix reads are POST requests (`.../query`, `.../search`), so the method says nothing about whether a request changes data. Read-only is enforced in the client instead: it sends only nine exact method and path pairs, each with its own body keys, and anything else is stopped before a request is made:
 
 | Request | What for |
 | --- | --- |
@@ -12,6 +12,7 @@ Reads one Wix site through the Wix REST APIs (`https://www.wixapis.com`), signed
 | `POST /stores/v1/products/query` | Catalog V1 products, with their variants and stock |
 | `POST /ecom/v1/orders/search` | eCommerce orders |
 | `POST /contacts/v5/contacts/query` | Contacts |
+| `POST /ecom/v1/abandoned-checkout/query` | Abandoned checkouts, for [sales pace](../sales-pace.md) |
 
 The token comes from `POST /oauth2/token`. The writes it may do later (update inventory, update products) are declared and stay behind the write gate.
 
@@ -26,7 +27,7 @@ The token comes from `POST /oauth2/token`. The writes it may do later (update in
 
 **The app's permissions.** Before the first read of each run, the connector reads `instance.permissions` and stops if any permission isn't a read: anything naming Manage, Write, Edit, Create, Delete, Update, Modify, Remove, Send, Charge or Refund, anything without Read, and anything it can't parse. The one exception is Manage Your App (`SCOPE.DC.MANAGE-YOUR-APP`). Wix needs it for that very call, and it reaches only the app's own install. If Wix doesn't list the permissions, or answers for a different instance, the connector stops too. The app needs these read permissions:
 
-- Read Orders (`SCOPE.DC-STORES.READ-ORDERS`);
+- Read Orders (`SCOPE.DC-STORES.READ-ORDERS`), which covers abandoned checkouts too, so they need no permission beyond what orders need;
 - Read Products and Read Inventory for Catalog V3 (`SCOPE.STORES.PRODUCT_READ`, `SCOPE.STORES.INVENTORY_ITEM_READ`, and `SCOPE.STORES.PRODUCT_READ_ADMIN` to include hidden products);
 - Read Catalog Version (`SCOPE.STORES.CATALOG_READ_LIMITED`);
 - Read Products for Catalog V1 (`SCOPE.DC-STORES.READ-PRODUCTS`);
@@ -38,8 +39,9 @@ The token comes from `POST /oauth2/token`. The writes it may do later (update in
 2. V3 inventory items.
 3. Orders.
 4. Contacts.
+5. Abandoned checkouts (Query Abandoned Checkouts).
 
-A site without Wix Stores gives orders and contacts only. The historical import reads the whole catalog, all stock and every contact, and five years of orders by when they last changed. Search Orders leaves out pending and rejected orders unless they are named, so the filter names every status. Each stream is filtered with `updatedDate` `$gte` (V1: `lastUpdated`) and sorted oldest change first. V3, eCommerce and contacts page with Wix's cursor: the first request carries the filter and sort, and later ones carry only the cursor, as Wix documents. The checkpoint keeps the cursor, so a crash resumes at the next page. If Wix no longer takes a saved cursor, the stream starts again from the newest change it had read. V1 pages by offset, so after each page the next request starts at the newest change on it, and only a page of products changed at the same instant is paged by offset. Incremental passes start five minutes before the newest change the last pass saw, per stream; with no checkpoint they look back 48 hours.
+A site without Wix Stores gives orders, contacts and abandoned checkouts only. The historical import reads the whole catalog, all stock and every contact, and five years of orders and abandoned checkouts by when they last changed. A checkpoint saved before abandoned checkouts were read starts them at the orders' time. Search Orders leaves out pending and rejected orders unless they are named, so the filter names every status. Each stream is filtered with `updatedDate` `$gte` (V1: `lastUpdated`) and sorted oldest change first. V3, eCommerce and contacts page with Wix's cursor: the first request carries the filter and sort, and later ones carry only the cursor, as Wix documents. The checkpoint keeps the cursor, so a crash resumes at the next page. If Wix no longer takes a saved cursor, the stream starts again from the newest change it had read. V1 pages by offset, so after each page the next request starts at the newest change on it, and only a page of products changed at the same instant is paged by offset. Incremental passes start five minutes before the newest change the last pass saw, per stream; with no checkpoint they look back 48 hours.
 
 **Events.** The same types and shapes as the Shopify, Square, Clover, WooCommerce and BigCommerce connectors:
 
@@ -49,10 +51,12 @@ A site without Wix Stores gives orders and contacts only. The historical import 
 - Products give `product.updated` with each variant's SKU and price; V1 variants also carry their stock.
 - `inventory.counted` is sent for each V3 inventory item, or V1 variant, whose quantity Wix tracks. A negative count is dead-lettered.
 - Contacts give `customer.profile_updated`, with marketing consent on only when the main email's subscription is `SUBSCRIBED`.
+- Abandoned checkouts give `checkout.abandoned`, in the Shopify connector's shape: the checkout, when it was started, its total and currency, the buyer's keyed customer reference (none for a guest), and each line's SKU, quantity and price. Each is keyed by checkout and by when it last changed, so one Wix later marks `RECOVERED` is stored again with its recovery time as `completedAt` and is no longer counted as left. [Sales pace](../sales-pace.md) lists those still left, and counts as come back any whose buyer has bought since, on Wix or on any storefront identity matching links to them.
+- An order's payment status (`NOT_PAID`, `PENDING`, `PARTIALLY_PAID`, `PENDING_MERCHANT` or `DECLINED`) puts it on sales pace's list of orders waiting on payment, unless the order is cancelled or rejected.
 
 A line without a SKU becomes `wix-variant-<id>`, `wix-product-<id>` or `wix-line-<order>-<line>`. Each event is keyed by record and by when it changed. A sale is keyed by its order alone, and a product by its variants too, so a replay is a duplicate.
 
-**Privacy.** A contact becomes `wix:customer:<hmac>`: an HMAC-SHA256 of the app instance and the contact's ID, keyed with `CUSTOMER_REF_KEY`. Square, Clover, WooCommerce, BigCommerce and custom forms use the same key. One buyer's orders and profile link up, and two sites never share references. The profile's name is a label made from that reference. Nothing else is kept: no names, email addresses, phone numbers, billing, shipping or recipient addresses, buyer notes, custom fields, order activities, extended fields or labels.
+**Privacy.** A contact becomes `wix:customer:<hmac>`: an HMAC-SHA256 of the app instance and the contact's ID, keyed with `CUSTOMER_REF_KEY`. Square, Clover, WooCommerce, BigCommerce and custom forms use the same key. One buyer's orders and profile link up, and two sites never share references. The profile's name is a label made from that reference. Nothing else is kept: no names, email addresses, phone numbers, billing, shipping or recipient addresses, buyer notes, custom fields, order activities, extended fields or labels. From an abandoned checkout, the checkout URL (it completes the purchase), the buyer's email, names, phone, company and tax ID, the visitor ID, the cart ID and the automation activities are never kept, so any follow-up is made from Wix itself. KaratOS sends nothing to the shopper.
 
 **Rate limits.** Wix allows about 200 requests a minute per app instance. On 429 the client waits, with exponential backoff and jitter or `Retry-After` up to a minute, three times. It then hands the error to `runSync`, and the next run resumes from the checkpoint.
 
@@ -73,7 +77,8 @@ Wix retries a delivery for up to about 47 hours and may send one event more than
 - caps page sizes as documented;
 - pages with keyset cursors and answers 400 to a cursor request that carries a filter or sort;
 - leaves out pending and rejected orders by default;
-- answers V3 endpoints only on a V3 site, and the V1 endpoint only on a V1 site.
+- answers V3 endpoints only on a V3 site, and the V1 endpoint only on a V1 site;
+- answers Query Abandoned Checkouts with Read Orders, its documented filters and sorts, and paging metadata without `hasNext`, with checkouts that carry the contact details and checkout URL a real one does, so tests check none is kept.
 
 Its assumptions are listed in the mock and checked on the first sandbox run. For the nightly run:
 
@@ -85,3 +90,4 @@ Its assumptions are listed in the mock and checked on the first sandbox run. For
 
 - Refund dates and amounts come from the order, not from Wix's order transactions, which aren't read. A refund's time is the order's last change when it was first seen, and a partial refund of a line is split evenly across its units.
 - V3 variant prices and V1 product changes reach `product.updated` only when the product's own date moves.
+- Abandoned checkouts are read on each sync, not from Wix's Abandoned Checkout Created and Recovered webhooks, so one shows within a sync interval. A checkout Wix deletes stays at its last state; it drops out of the 7-day list on its own.

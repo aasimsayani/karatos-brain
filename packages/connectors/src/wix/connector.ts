@@ -1,13 +1,14 @@
 import type { Connector, SourceBatch, SyncContext, WriteAction } from "@karatos/core";
 import { WixApiError, wixClient, type WixClient, type WixClientOptions } from "./client.js";
 import { checkWixCustomerKey, wixCustomerRef } from "./customer.js";
-import { wixContactEvent, wixId, wixInventoryItemEvents, wixOrderEvents, wixProductV1Events, wixProductV3Events, wixTime, type WixBrainEvent, type WixContext, type WixRecord } from "./normalize.js";
+import { wixAbandonedCheckoutEvents, wixContactEvent, wixId, wixInventoryItemEvents, wixOrderEvents, wixProductV1Events, wixProductV3Events, wixTime, type WixBrainEvent, type WixContext, type WixRecord } from "./normalize.js";
 import { wixWebhookEvents, type WixWebhookDelivery } from "./webhooks.js";
 
 /**
- * Reads the catalog, stock, eCommerce orders and contacts of one Wix site,
- * in that order. The historical import reads the whole catalog, all stock,
- * every contact and five years of orders (by when they last changed).
+ * Reads the catalog, stock, eCommerce orders, contacts and abandoned
+ * checkouts of one Wix site, in that order. The historical import reads the
+ * whole catalog, all stock, every contact and five years of orders and
+ * abandoned checkouts (by when they last changed).
  * Incremental passes read what changed since the newest change the last pass
  * saw, less five minutes so nothing saved mid-pass is missed.
  *
@@ -17,7 +18,7 @@ import { wixWebhookEvents, type WixWebhookDelivery } from "./webhooks.js";
  *   by product) and inventory items (Query Inventory Items);
  * - Catalog V1: products with their variants and stock (Query Products with
  *   includeVariants), which carry stock themselves;
- * - Stores not installed: orders and contacts only.
+ * - Stores not installed: orders, contacts and abandoned checkouts only.
  * A site moves from V1 to V3 once and never back.
  *
  * Every stream is filtered on `updatedDate` (V1: `lastUpdated`) and sorted
@@ -35,7 +36,7 @@ export const WIX_WRITES: WriteAction[] = [
   { integration: "wix", name: "update_product", description: "Update a product's details or price" },
 ];
 
-export const WIX_STREAMS = ["products", "inventory", "orders", "contacts"] as const;
+export const WIX_STREAMS = ["products", "inventory", "orders", "contacts", "checkouts"] as const;
 export type WixStream = (typeof WIX_STREAMS)[number];
 type Step = WixStream | "done";
 const STEPS: Step[] = [...WIX_STREAMS, "done"];
@@ -61,7 +62,10 @@ export interface WixCursor {
   /** Catalog V1 only: the current window starts at this time, `offset` products in. */
   after: string | null;
   offset: number;
-  /** Where each stream's pass started. */
+  /**
+   * Where each stream's pass started. A checkpoint saved before abandoned checkouts were read has no time for them;
+   * parsing gives them the orders' time.
+   */
   since: Record<WixStream, string>;
   /** The newest change seen per stream. */
   latest: Partial<Record<WixStream, string>>;
@@ -103,7 +107,7 @@ export function parseWixCursor(raw: string | null): WixCursor | null {
     typeof value === "object" &&
     !Array.isArray(value) &&
     Object.entries(value).every(([k, v]) => (WIX_STREAMS as readonly string[]).includes(k) && isIso(v)) &&
-    (!all || WIX_STREAMS.every((s) => Object.hasOwn(value, s)));
+    (!all || WIX_STREAMS.every((s) => s === "checkouts" || Object.hasOwn(value, s)));
   if (
     !c ||
     typeof c !== "object" ||
@@ -121,7 +125,7 @@ export function parseWixCursor(raw: string | null): WixCursor | null {
   ) {
     throw fail();
   }
-  return c;
+  return Object.hasOwn(c.since, "checkouts") ? c : { ...c, since: { ...c.since, checkouts: c.since.orders } };
 }
 
 /** The steps a catalog has: V1 keeps stock on its products, and a site without Stores has neither. */
@@ -172,7 +176,7 @@ export function wixConnector(options: WixConnectorOptions): Connector {
       page: null,
       after: CATALOG_START,
       offset: 0,
-      since: { products: CATALOG_START, inventory: CATALOG_START, orders: start.toISOString(), contacts: CATALOG_START },
+      since: { products: CATALOG_START, inventory: CATALOG_START, orders: start.toISOString(), contacts: CATALOG_START, checkouts: start.toISOString() },
       latest: {},
     };
   }
@@ -222,6 +226,10 @@ export function wixConnector(options: WixConnectorOptions): Connector {
         search: page ?? { filter: { ...window("updatedDate", from).filter, status: { $in: [...WIX_ORDER_STATUSES] } }, sort: window("updatedDate", from).sort, cursorPaging: { limit: WIX_PAGE_SIZE } },
       });
       items = records(body.orders);
+    } else if (step === "checkouts") {
+      // Never asked for: the checkout URL, which completes the purchase. Wix sends it; normalizing drops it.
+      body = await client.read("abandonedCheckouts", { query: paged(WIX_PAGE_SIZE) ?? { ...window("updatedDate", from), cursorPaging: { limit: WIX_PAGE_SIZE } } });
+      items = records(body.abandonedCheckouts);
     } else if (step === "contacts") {
       body = await client.read("contacts", { query: paged(WIX_PAGE_SIZE) ?? { ...window("updatedDate", from), cursorPaging: { limit: WIX_PAGE_SIZE } } });
       items = records(body.contacts);
@@ -307,6 +315,8 @@ export function wixConnector(options: WixConnectorOptions): Connector {
         events = result.items.flatMap((i) => wixInventoryItemEvents(i, c));
       } else if (step === "orders") {
         events = result.items.flatMap((o) => wixOrderEvents(o, c));
+      } else if (step === "checkouts") {
+        events = result.items.flatMap((r) => wixAbandonedCheckoutEvents(r, c));
       } else {
         events = result.items.flatMap((r) => wixContactEvent(r, c) ?? []);
       }

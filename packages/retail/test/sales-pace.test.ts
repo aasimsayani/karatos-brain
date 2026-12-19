@@ -276,7 +276,7 @@ describe("sales pace: recoverable sales", () => {
     // No checkout ever synced: said so, not zero.
     const none_ = buildSalesPace(input({ recent }));
     expect(none_.recoverable.abandonedCheckouts.available).toBe(false);
-    expect(none_.text).toContain("Abandoned checkouts: none have synced (only Shopify reports them).");
+    expect(none_.text).toContain("Abandoned checkouts: none have synced (Shopify and Wix report them).");
   });
 
   it("lists orders still waiting on payment that no sale has paid, in every storefront's words", () => {
@@ -303,7 +303,9 @@ describe("sales pace: recoverable sales", () => {
       ["woocommerce:order:2", "on-hold"],
       ["shopify:order:1", "PENDING"],
     ]);
-    expect(unpaid).toMatchObject({ count: 3, valueCents: 150_000 });
+    // Order 3 has a sale and order 9 a paid version since: both came back on their own.
+    expect(unpaid).toMatchObject({ count: 3, valueCents: 150_000, paidSince: 2 });
+    expect(report.text).toContain("Orders waiting on payment, last 14 days: 3 worth $1,500.00; 2 paid since.");
     expect(unpaid.items[2]).toMatchObject({ name: "#1001", customerId: "shopify:customer:1" });
     expect(unpaid.items[2]!.suggestion).toBe("Order #1001 for $300.00 is still pending: check the payment and, if it failed, contact the customer.");
     expect(unpaidState({ financialStatus: "AUTHORIZED" })).toBe("AUTHORIZED");
@@ -311,6 +313,167 @@ describe("sales pace: recoverable sales", () => {
     expect(unpaidState({ status: "processing" })).toBeNull();
     expect(unpaidState({ financialStatus: "PENDING", cancelled: true })).toBeNull();
     expect(unpaidState({ paid: true })).toBeNull();
+  });
+
+  it("reads each storefront's and marketplace's own payment states, and nothing that only looks like one", () => {
+    const cases: [string, Record<string, unknown>, string | null][] = [
+      // Shopify's displayFinancialStatus.
+      ["shopify", { financialStatus: "PENDING" }, "PENDING"],
+      ["shopify", { financialStatus: "AUTHORIZED" }, "AUTHORIZED"],
+      ["shopify", { financialStatus: "PARTIALLY_PAID" }, "PARTIALLY_PAID"],
+      ["shopify", { financialStatus: "EXPIRED" }, "EXPIRED"],
+      ["shopify", { financialStatus: "PAID" }, null],
+      ["shopify", { financialStatus: "VOIDED" }, null],
+      ["shopify", { financialStatus: "PENDING", cancelledAt: at(DATE, 9) }, null],
+      ["shopify", { status: "pending" }, null],
+      // Wix's paymentStatus; a rejected or cancelled order is closed.
+      ["wix", { financialStatus: "NOT_PAID", status: "APPROVED" }, "NOT_PAID"],
+      ["wix", { financialStatus: "PENDING", status: "PENDING" }, "PENDING"],
+      ["wix", { financialStatus: "PARTIALLY_PAID" }, "PARTIALLY_PAID"],
+      ["wix", { financialStatus: "PENDING_MERCHANT" }, "PENDING_MERCHANT"],
+      ["wix", { financialStatus: "DECLINED" }, "DECLINED"],
+      ["wix", { financialStatus: "DECLINED", status: "REJECTED" }, null],
+      ["wix", { financialStatus: "NOT_PAID", status: "CANCELED", cancelledAt: at(DATE, 9) }, null],
+      ["wix", { financialStatus: "PAID" }, null],
+      ["wix", { financialStatus: "FULLY_REFUNDED" }, null],
+      // WooCommerce's order statuses.
+      ["woocommerce", { status: "pending" }, "pending"],
+      ["woocommerce", { status: "on-hold" }, "on-hold"],
+      ["woocommerce", { status: "failed" }, "failed"],
+      ["woocommerce", { status: "processing" }, null],
+      ["woocommerce", { status: "pending", cancelledAt: at(DATE, 9) }, null],
+      ["woocommerce", { financialStatus: "pending" }, null],
+      // BigCommerce by status_id, in the store's own label when it has one.
+      ["bigcommerce", { statusId: 0 }, "Incomplete"],
+      ["bigcommerce", { statusId: 1, status: "Pending" }, "Pending"],
+      ["bigcommerce", { statusId: 7, status: "Waiting on bank wire" }, "Waiting on bank wire"],
+      ["bigcommerce", { statusId: 12 }, "Manual Verification Required"],
+      ["bigcommerce", { statusId: 11, status: "Awaiting Fulfillment" }, null],
+      ["bigcommerce", { statusId: 6, status: "Declined" }, null],
+      ["bigcommerce", { statusId: 5, status: "Awaiting Payment" }, null],
+      ["bigcommerce", { status: "Awaiting Payment" }, null],
+      ["bigcommerce", { statusId: "7" }, null],
+      // Square: open with money due.
+      ["square", { state: "OPEN", amountDueCents: 5_000 }, "awaiting payment"],
+      ["square", { state: "OPEN", amountDueCents: 0 }, null],
+      ["square", { state: "OPEN", amountDueCents: 1 }, "awaiting payment"],
+      ["square", { state: "OPEN" }, null],
+      ["square", { state: "DRAFT", amountDueCents: 5_000 }, null],
+      ["square", { state: "COMPLETED", amountDueCents: 5_000 }, null],
+      // Clover's paymentState, on an order shown at the register.
+      ["clover", { financialStatus: "OPEN", state: "open" }, "OPEN"],
+      ["clover", { financialStatus: "PARTIALLY_PAID", state: "locked" }, "PARTIALLY_PAID"],
+      ["clover", { financialStatus: "OPEN" }, null],
+      ["clover", { financialStatus: "PAID", state: "locked" }, null],
+      // Squarespace's paymentState, lowercased; test and cancelled orders left out.
+      ["squarespace", { payment: "pending" }, "pending"],
+      ["squarespace", { payment: "authorized" }, "authorized"],
+      ["squarespace", { payment: "partially_paid" }, "partially_paid"],
+      ["squarespace", { payment: "failed" }, "failed"],
+      ["squarespace", { payment: "not_charged" }, null],
+      ["squarespace", { payment: "paid" }, null],
+      ["squarespace", { payment: "pending", testMode: true }, null],
+      ["squarespace", { payment: "pending", fulfillment: "canceled" }, null],
+      // Marketplaces.
+      ["ebay", { paymentStatus: "PENDING", status: "NOT_STARTED" }, "PENDING"],
+      ["ebay", { paymentStatus: "FAILED" }, "FAILED"],
+      ["ebay", { paymentStatus: "PAID" }, null],
+      ["ebay", { paymentStatus: "PENDING", cancelled: true }, null],
+      ["amazon", { status: "PENDING" }, "PENDING"],
+      ["amazon", { status: "PENDING_AVAILABILITY" }, null],
+      ["amazon", { status: "UNSHIPPED" }, null],
+      ["etsy", { paid: false, status: "PAYMENT_PROCESSING" }, "not paid"],
+      ["etsy", { paid: true, status: "PAID" }, null],
+      ["etsy", { status: "OPEN" }, null],
+      ["etsy", { paid: false, cancelled: true }, null],
+      ["whatnot", { status: "PENDING", paid: false }, "PENDING"],
+      ["whatnot", { status: "FAILED", paid: false }, "FAILED"],
+      ["whatnot", { status: "PENDING_FULFILLMENT", paid: true }, null],
+      ["whatnot", { status: "PENDING", cancelled: true }, null],
+      // A system without its own rule: the shared words.
+      ["lightspeed", { status: "Awaiting Payment" }, "Awaiting Payment"],
+      ["lightspeed", { financialStatus: "unpaid" }, "unpaid"],
+      ["lightspeed", { paid: false }, "not paid"],
+      ["lightspeed", { status: "pending", cancelled: true }, null],
+      ["lightspeed", { state: "LAYBY" }, null],
+    ];
+    for (const [system, payload, want] of cases) expect(unpaidState(payload, system), `${system} ${JSON.stringify(payload)}`).toBe(want);
+    // A system's own name is a key of the list, never one inherited from an object.
+    expect(unpaidState({ status: "pending" }, "toString")).toBe("pending");
+    expect(unpaidState({ status: "pending" }, "constructor")).toBe("pending");
+  });
+
+  it("lists unpaid orders from every storefront with the next step that fits where they were placed", () => {
+    const order = (id: string, source: string, payload: Record<string, unknown>, created = at(DATE, 8)) =>
+      stored(`ev_o_${source}_${id}_${created}`, "order.updated", created, { orderId: `${source}:order:${id}`, createdAt: created, totalCents: 40_000, ...payload }, source);
+    const events = [
+      order("w1", "wix", { financialStatus: "PENDING_MERCHANT", status: "APPROVED", name: "#10001", channel: "online" }),
+      order("b1", "bigcommerce", { statusId: 7, status: "Awaiting Payment", channel: "online" }),
+      order("s1", "square", { state: "OPEN", amountDueCents: 40_000, channel: "store" }),
+      order("c1", "clover", { financialStatus: "OPEN", state: "open", channel: "store", totalCents: 10_000 }),
+      order("q1", "squarespace", { payment: "failed", channel: "web" }),
+      order("e1", "ebay", { paymentStatus: "PENDING", channel: "online" }),
+      order("a1", "amazon", { status: "PENDING", channel: "amazon", totalCents: 20_000 }),
+      // Paid since on their own: a later version, or a sale for the same order.
+      order("w2", "wix", { financialStatus: "NOT_PAID" }, at(DATE, 7)),
+      order("w2", "wix", { financialStatus: "PAID" }, at(DATE, 9)),
+      order("b2", "bigcommerce", { statusId: 0 }),
+      // Waited, then cancelled: not paid since.
+      order("o1", "woocommerce", { status: "pending" }, at(DATE, 7)),
+      order("o1", "woocommerce", { status: "cancelled", cancelledAt: at(DATE, 9) }, at(DATE, 9)),
+      // Never waited: not counted either way.
+      order("o2", "woocommerce", { status: "processing" }),
+    ];
+    const paidB2 = sale(at(DATE, 9), 40_000, { saleId: "bigcommerce:order:b2", source: "bigcommerce" });
+    const report = buildSalesPace(input({ recent: read([...baselineThursdays(), paidB2]), orders: read(events) }));
+    const unpaid = report.recoverable.unpaidOrders;
+    expect(unpaid).toMatchObject({ count: 7, valueCents: 230_000, paidSince: 2 });
+    const by = Object.fromEntries(unpaid.items.map((i) => [i.system, i]));
+    expect(Object.keys(by).sort()).toEqual(["amazon", "bigcommerce", "clover", "ebay", "square", "squarespace", "wix"]);
+    expect(by.wix!.suggestion).toBe("Order #10001 for $400.00 is still pending_merchant: check the payment and, if it failed, contact the customer.");
+    expect(by.bigcommerce!.status).toBe("Awaiting Payment");
+    expect(by.square!.suggestion).toBe("Order square:order:s1 for $400.00 is still awaiting payment at the register: take the payment or void it.");
+    expect(by.clover!.suggestion).toBe("Order clover:order:c1 for $100.00 is still open at the register: take the payment or void it.");
+    expect(by.squarespace!.suggestion).toContain("is still failed: check the payment");
+    expect(by.ebay!.suggestion).toBe("Order ebay:order:e1 for $400.00 on eBay is still pending: eBay collects the payment, so there is no one to chase; don't ship it until eBay shows it paid.");
+    expect(by.amazon!.suggestion).toBe("Order amazon:order:a1 for $200.00 on Amazon is still pending: Amazon collects the payment, so there is no one to chase; don't ship it until Amazon shows it paid.");
+    expect(report.text).toContain("; 2 paid since.");
+    // A cleared order version is neither listed nor counted as having waited.
+    const cleared = stored("ev_cleared", "order.updated", at(DATE, 7), { orderId: "wix:order:w9", createdAt: at(DATE, 7), totalCents: 40_000, financialStatus: "NOT_PAID" }, "wix", true);
+    const paidLater = order("w9", "wix", { financialStatus: "PAID" }, at(DATE, 9));
+    expect(buildSalesPace(input({ recent: read(baselineThursdays()), orders: read([cleared, paidLater]) })).recoverable.unpaidOrders).toMatchObject({ count: 0, paidSince: 0 });
+    // Out of the window, free or undated: neither listed nor counted as paid since.
+    const old = at(addDays(DATE, -RECOVER_ORDER_DAYS - 1), 8);
+    const edges = [
+      order("z1", "wix", { financialStatus: "NOT_PAID", totalCents: 0 }),
+      order("z2", "wix", { financialStatus: "NOT_PAID" }, old),
+      order("z3", "wix", { financialStatus: "NOT_PAID" }, at(DATE, 15)),
+      order("z4", "wix", { financialStatus: "NOT_PAID", createdAt: "not a date" }),
+      order("z5", "wix", { financialStatus: "NOT_PAID" }, old),
+      order("z5", "wix", { financialStatus: "PAID", createdAt: old }, at(DATE, 9)),
+    ];
+    const edge = buildSalesPace(input({ recent: read(baselineThursdays()), orders: read(edges) })).recoverable.unpaidOrders;
+    expect(edge).toMatchObject({ count: 0, valueCents: 0, paidSince: 0 });
+  });
+
+  it("counts a Wix checkout left by a customer who bought since on any storefront as come back, and one recovered on Wix", () => {
+    const wixCheckout = (id: string, payload: Record<string, unknown>) =>
+      stored(`ev_wc_${id}`, "checkout.abandoned", at(DATE, 9), { checkoutId: `wix:checkout:${id}`, createdAt: at(DATE, 8), completedAt: null, currency: "USD", totalCents: 98_000, lines: [{ sku: "SKU-RING", quantity: 1, unitPriceCents: 98_000 }], linesComplete: true, ...payload }, "wix");
+    const events = [
+      wixCheckout("1", { customerId: "wix:customer:a" }),
+      wixCheckout("2", { customerId: "wix:customer:b" }),
+      wixCheckout("3", { completedAt: at(DATE, 10) }),
+      wixCheckout("4", {}),
+    ];
+    // Customer a bought on BigCommerce after leaving the Wix checkout; identity matching links the two.
+    const sales = [...baselineThursdays(), sale(at(DATE, 11), 98_000, { customer: "bigcommerce:customer:a", source: "bigcommerce", saleId: "bigcommerce:order:1" })];
+    const report = buildSalesPace(input({ recent: read(sales), checkouts: read(events), customerOf: (r) => (r === "bigcommerce:customer:a" ? "wix:customer:a" : r) }));
+    const ac = report.recoverable.abandonedCheckouts;
+    expect(ac).toMatchObject({ count: 2, valueCents: 196_000, recoveredSince: 2, available: true });
+    expect(ac.items.map((i) => [i.checkoutId, i.system])).toEqual([
+      ["wix:checkout:2", "wix"],
+      ["wix:checkout:4", "wix"],
+    ]);
   });
 
   it("lists pieces added to carts and not bought, from web analytics, and says when there are none", () => {

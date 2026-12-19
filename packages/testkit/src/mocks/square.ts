@@ -154,6 +154,7 @@ export const squareOrder = fixtureBuilder<SquareMockRecord>((n) => ({
     },
   ],
   total_money: money(120_000),
+  net_amount_due_money: money(0),
   state: "COMPLETED",
   version: 4,
   created_at: at(n),

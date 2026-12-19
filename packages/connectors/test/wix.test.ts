@@ -11,6 +11,7 @@ import {
   assertWritesRefused,
   checkConnectorSync,
   testPipeline,
+  wixAbandonedCheckout,
   wixContact,
   wixDocMock,
   wixInventoryItem,
@@ -35,6 +36,7 @@ import {
   WixCustomerKeyError,
   WixReplayGuard,
   isWixReadPermission,
+  wixAbandonedCheckoutEvents,
   parseWixCursor,
   verifyWixWebhook,
   wixCents,
@@ -72,7 +74,7 @@ const FIVE_YEARS = "2021-01-20T00:00:00.000Z";
 const SCHEMAS = combineDepartments(RETAIL_DEPARTMENTS).payloadSchemas;
 
 const reset = () => {
-  for (const b of [wixOrder, wixProductV3, wixVariantV3, wixInventoryItem, wixProductV1, wixContact]) b.reset();
+  for (const b of [wixOrder, wixProductV3, wixVariantV3, wixInventoryItem, wixProductV1, wixContact, wixAbandonedCheckout]) b.reset();
 };
 const app = (permissions = WIX_READ_ONLY_PERMISSIONS, instanceId = INSTANCE) => ({ [APP_ID]: { secret: SECRET, instanceId, permissions } });
 
@@ -107,6 +109,7 @@ function site(overrides: Partial<WixMockData> = {}): WixMockData {
       wixOrder.one({ status: "REJECTED" }),
     ],
     contacts: [wixContact.one(), wixContact.one()],
+    abandonedCheckouts: [wixAbandonedCheckout.one(), wixAbandonedCheckout.one({ status: "RECOVERED", checkoutRecoveredDate: "2026-01-01T00:21:30.000Z" })],
     ...overrides,
   };
 }
@@ -517,6 +520,56 @@ describe("Wix normalizing", () => {
     expect(wixContactEvent({ id: "nobody" }, ctx())).toBeNull();
   });
 
+  it("turns an abandoned checkout into checkout.abandoned in the Shopify shape, keeping no contact details or recovery link", () => {
+    reset();
+    const left = wixAbandonedCheckout.one();
+    const [event, ...rest] = wixAbandonedCheckoutEvents(left, ctx());
+    expect(rest).toEqual([]);
+    expect(event).toEqual({
+      id: `wix_checkout:${left.id}:2026-01-01T00:12:00.000Z`,
+      type: "checkout.abandoned",
+      occurredAt: "2026-01-01T00:12:00.000Z",
+      receivedAt: RECEIVED,
+      idempotencyKey: `wix:checkout:${left.id}:2026-01-01T00:12:00.000Z`,
+      payload: {
+        checkoutId: `wix:checkout:${left.id}`,
+        createdAt: "2026-01-01T00:10:00.000Z",
+        completedAt: null,
+        currency: "USD",
+        totalCents: 98_000,
+        customerId: wixCustomerRef(REF_KEY, INSTANCE, wixTestId("eeee", 1)),
+        lines: [{ sku: "SKU-TEST-0001", quantity: 1, unitPriceCents: 98_000 }],
+        linesComplete: true,
+      },
+    });
+    const kept = JSON.stringify(event);
+    for (const personal of ["@", "Shopper", "555", "Test Co", "checkoutUrl", "shop.example.test", "EMAIL_SENT", wixTestId("vivi", 1), wixTestId("eeee", 1), wixTestId("caca", 1)]) expect(kept).not.toContain(personal);
+
+    // Recovered: completed at its recovery time, or at its last change when Wix gives none.
+    const recovered = wixAbandonedCheckout.one({ status: "RECOVERED", checkoutRecoveredDate: "2026-01-02T08:00:00.000Z" });
+    expect(wixAbandonedCheckoutEvents(recovered, ctx())[0]!.payload.completedAt).toBe("2026-01-02T08:00:00.000Z");
+    const undated = wixAbandonedCheckout.one({ status: "RECOVERED" });
+    expect(wixAbandonedCheckoutEvents(undated, ctx())[0]!.payload.completedAt).toBe("2026-01-01T00:32:00.000Z");
+    expect(wixAbandonedCheckoutEvents({ ...undated, updatedDate: "soon" }, ctx())[0]).toMatchObject({ occurredAt: undefined, payload: { completedAt: null } });
+    // A guest's checkout, a line without a SKU, an empty line and a foreign currency code.
+    const guest = wixAbandonedCheckout.one({
+      buyerInfo: { visitorId: wixTestId("vivi", 9) },
+      currency: "usd",
+      lineItems: [
+        { id: wixTestId("lili", 7), quantity: 2, catalogReference: { catalogItemId: wixTestId("bbbb", 7), options: { variantId: wixTestId("cccc", 7) } }, price: { amount: "10.50" } },
+        { id: wixTestId("lili", 8), quantity: 0, price: { amount: "5.00" } },
+        { id: wixTestId("lili", 9), price: { amount: "5.00" } },
+      ],
+    });
+    const payload = wixAbandonedCheckoutEvents(guest, ctx())[0]!.payload;
+    expect(payload).not.toHaveProperty("customerId");
+    expect(payload).toMatchObject({ currency: null, lines: [{ sku: `wix-variant-${wixTestId("cccc", 7)}`, quantity: 2, unitPriceCents: 1050 }] });
+    // Missing times and an unreadable total are kept as missing, so the pipeline dead-letters or the report skips it.
+    expect(wixAbandonedCheckoutEvents(wixAbandonedCheckout.one({ createdDate: undefined, updatedDate: undefined, totalPrice: { amount: "lots" } }), ctx())[0]).toMatchObject({ occurredAt: undefined, idempotencyKey: expect.stringContaining(":unknown"), payload: { createdAt: null, totalCents: null } });
+    expect(wixAbandonedCheckoutEvents({ id: "has space" }, ctx())).toEqual([]);
+    expect(wixAbandonedCheckoutEvents(null as unknown as WixMockRecord, ctx())).toEqual([]);
+  });
+
   it("keys references by the key and the site, so neither can be looked up or matched without both", () => {
     const id = wixTestId("eeee", 1);
     const ref = wixCustomerRef(REF_KEY, INSTANCE, id)!;
@@ -535,9 +588,10 @@ describe("Wix sync", () => {
   it("imports, replays, resumes and retries the mocked site", async () => {
     // Products: two, one hidden (2). Inventory: one tracked count, one untracked, one negative, dead-lettered (1).
     // Orders: a paid sale (order, sale), a pending one, a part refund (order, sale, return), a rejected one; Wix leaves out
-    // the initialized one, and the filter the one last changed before the five years (7). Contacts: 2.
-    const result = await checkConnectorSync({ makeConnector: () => connector(wixDocMock(site())), payloadSchemas: SCHEMAS, expected: { ingested: 12, deadLettered: 1 } });
-    expect(result.full.batches).toBe(4);
+    // the initialized one, and the filter the one last changed before the five years (7). Contacts: 2. Abandoned
+    // checkouts: one left, one recovered (2).
+    const result = await checkConnectorSync({ makeConnector: () => connector(wixDocMock(site())), payloadSchemas: SCHEMAS, expected: { ingested: 14, deadLettered: 1 } });
+    expect(result.full.batches).toBe(5);
     expect(parseWixCursor(result.full.cursor)).toMatchObject({ pass: "historical", step: "done", catalog: "v3", page: null });
   });
 
@@ -555,6 +609,7 @@ describe("Wix sync", () => {
       "POST /stores/v3/inventory-items/query",
       "POST /ecom/v1/orders/search",
       "POST /contacts/v5/contacts/query",
+      "POST /ecom/v1/abandoned-checkout/query",
     ]);
     const window = (from: string, limit: number) => ({ filter: { updatedDate: { $gte: from } }, sort: [{ fieldName: "updatedDate", order: "ASC" }], cursorPaging: { limit } });
     const reads = dataReads(sent).map((s) => s.body);
@@ -565,6 +620,7 @@ describe("Wix sync", () => {
       { query: window(START, 1000) },
       { search: { filter: { updatedDate: { $gte: FIVE_YEARS }, status: { $in: ["APPROVED", "CANCELED", "PENDING", "REJECTED"] } }, sort: [{ fieldName: "updatedDate", order: "ASC" }], cursorPaging: { limit: 100 } } },
       { query: window(START, 100) },
+      { query: window(FIVE_YEARS, 100) },
     ]);
     expect(memory.events.filter((e) => e.type === "order.updated").map((e) => e.payload.status)).toEqual(["APPROVED", "PENDING", "APPROVED", "REJECTED"]);
   });
@@ -573,12 +629,13 @@ describe("Wix sync", () => {
     const memory = new InMemoryStore();
     const pipeline = new BrainPipeline({ memory, ...combineDepartments(RETAIL_DEPARTMENTS), documentation: { current: () => ({ documentIds: [], stale: false }) } });
     const report = await runSync({ connector: connector(wixDocMock(site())), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
-    expect(report).toMatchObject({ ingested: 12, deadLettered: 1 });
-    expect(new Set(memory.events.map((e) => e.type))).toEqual(new Set(["product.updated", "inventory.counted", "order.updated", "sale.completed", "sale.returned", "customer.profile_updated"]));
+    expect(report).toMatchObject({ ingested: 14, deadLettered: 1 });
+    expect(new Set(memory.events.map((e) => e.type))).toEqual(new Set(["product.updated", "inventory.counted", "order.updated", "sale.completed", "sale.returned", "customer.profile_updated", "checkout.abandoned"]));
     const sales = memory.events.filter((e) => e.type === "sale.completed");
     const profiles = memory.events.filter((e) => e.type === "customer.profile_updated");
-    // The buyer's sales and profile share one reference.
+    // The buyer's sales and profile share one reference, and so does the checkout they left.
     expect(profiles.map((e) => e.payload.customerId)).toContain(sales[0]!.payload.customerId);
+    expect(memory.events.filter((e) => e.type === "checkout.abandoned").map((e) => e.payload.customerId)).toEqual([sales[0]!.payload.customerId, sales[0]!.payload.customerId]);
     assertSynthetic(memory.events);
   });
 
@@ -626,11 +683,11 @@ describe("Wix sync", () => {
       wixProductV1.one({ visible: false }),
       wixProductV1.one({ lastUpdated: "1999-01-01T00:00:00.000Z" }),
     ];
-    const mock = wixDocMock(site({ catalogVersion: "V1_CATALOG", productsV1: products, orders: [], contacts: [] }));
+    const mock = wixDocMock(site({ catalogVersion: "V1_CATALOG", productsV1: products, orders: [], contacts: [], abandonedCheckouts: [] }));
     const { fetch, sent } = recording(mock);
     const { memory, pipeline } = testPipeline();
     const report = await runSync({ connector: connector(mock, { fetch }), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
-    expect(dataReads(sent).map((s) => s.path)).toEqual(["/stores/v3/provision/version", "/stores/v1/products/query", "/ecom/v1/orders/search", "/contacts/v5/contacts/query"]);
+    expect(dataReads(sent).map((s) => s.path)).toEqual(["/stores/v3/provision/version", "/stores/v1/products/query", "/ecom/v1/orders/search", "/contacts/v5/contacts/query", "/ecom/v1/abandoned-checkout/query"]);
     expect(dataReads(sent)[1]!.body).toEqual({ includeVariants: true, query: { filter: JSON.stringify({ lastUpdated: { $gte: START } }), sort: JSON.stringify([{ lastUpdated: "asc" }]), paging: { limit: 100, offset: 0 } } });
     // Hidden products need a manage permission to read, so the two visible ones come back, each with a count.
     expect(report.ingested).toBe(4);
@@ -658,10 +715,10 @@ describe("Wix sync", () => {
     }
   });
 
-  it("reads only orders and contacts when the site has no Stores catalog", async () => {
+  it("reads only orders, contacts and abandoned checkouts when the site has no Stores catalog", async () => {
     const mock = wixDocMock(site({ catalogVersion: "STORES_NOT_INSTALLED" }));
     const report = await runSync({ connector: connector(mock), mode: "historical", ...testPipeline(), organizationId: TEST_ORG });
-    expect(paths(mock).slice(2)).toEqual(["/stores/v3/provision/version", "/ecom/v1/orders/search", "/contacts/v5/contacts/query"]);
+    expect(paths(mock).slice(2)).toEqual(["/stores/v3/provision/version", "/ecom/v1/orders/search", "/contacts/v5/contacts/query", "/ecom/v1/abandoned-checkout/query"]);
     expect(parseWixCursor(report.cursor)).toMatchObject({ catalog: "none", step: "done" });
   });
 
@@ -676,7 +733,7 @@ describe("Wix sync", () => {
   });
 
   it("leaves a finished import finished", async () => {
-    const done: WixCursor = { pass: "historical", step: "done", catalog: "v3", page: null, after: null, offset: 0, since: { products: START, inventory: START, orders: FIVE_YEARS, contacts: START }, latest: {} };
+    const done: WixCursor = { pass: "historical", step: "done", catalog: "v3", page: null, after: null, offset: 0, since: { products: START, inventory: START, orders: FIVE_YEARS, contacts: START, checkouts: FIVE_YEARS }, latest: {} };
     const mock = wixDocMock(site());
     const batches = [];
     for await (const b of connector(mock).historicalImport({ organizationId: TEST_ORG, cursor: JSON.stringify(done) })) batches.push(b);
@@ -689,7 +746,7 @@ describe("Wix sync", () => {
     const { memory, pipeline } = testPipeline();
     const imported = await runSync({ connector: connector(mock), mode: "historical", memory, pipeline, organizationId: TEST_ORG });
     const latest = parseWixCursor(imported.cursor)!.latest;
-    expect(latest).toEqual({ products: "2026-01-01T00:03:00.000Z", inventory: "2026-01-01T00:05:00.000Z", orders: "2026-01-01T01:05:00.000Z", contacts: "2026-01-01T00:07:00.000Z" });
+    expect(latest).toEqual({ products: "2026-01-01T00:03:00.000Z", inventory: "2026-01-01T00:05:00.000Z", orders: "2026-01-01T01:05:00.000Z", contacts: "2026-01-01T00:07:00.000Z", checkouts: "2026-01-01T00:22:00.000Z" });
     await memory.saveCheckpoint(TEST_ORG, "wix", "incremental", imported.cursor!);
     data.orders!.push(wixOrder.one({ updatedDate: "2026-01-10T00:00:00.000Z" }));
     const later = wixDocMock(data);
@@ -699,6 +756,7 @@ describe("Wix sync", () => {
     expect(from("/ecom/v1/orders/search")).toBe(new Date(Date.parse(latest.orders!) - WIX_OVERLAP_MS).toISOString());
     expect(from("/stores/v3/products/query")).toBe("2025-12-31T23:58:00.000Z");
     expect(from("/contacts/v5/contacts/query")).toBe("2026-01-01T00:02:00.000Z");
+    expect(from("/ecom/v1/abandoned-checkout/query")).toBe("2026-01-01T00:17:00.000Z");
     // The new order (order and sale); everything else in the overlap is already stored.
     expect(report.ingested).toBe(2);
     expect(parseWixCursor(report.cursor)).toMatchObject({ pass: "incremental", step: "done", latest: { orders: "2026-01-10T00:00:00.000Z" } });
@@ -727,7 +785,7 @@ describe("Wix sync", () => {
     expect(starts).toEqual([FIVE_YEARS, orders[99]!.updatedDate, orders[198]!.updatedDate]);
 
     // A saved cursor with nothing newer to restart from: the error goes up rather than reading the same page forever.
-    const stuck: WixCursor = { pass: "historical", step: "orders", catalog: "v3", page: "bm90LWEtY3Vyc29y", after: null, offset: 0, since: { products: START, inventory: START, orders: FIVE_YEARS, contacts: START }, latest: {} };
+    const stuck: WixCursor = { pass: "historical", step: "orders", catalog: "v3", page: "bm90LWEtY3Vyc29y", after: null, offset: 0, since: { products: START, inventory: START, orders: FIVE_YEARS, contacts: START, checkouts: FIVE_YEARS }, latest: {} };
     const batches = connector(mock).historicalImport({ organizationId: TEST_ORG, cursor: JSON.stringify(stuck) });
     await expect((async () => { for await (const _ of batches) void _; })()).rejects.toThrow("HTTP 400");
     // Any other error goes up as it is.
@@ -736,18 +794,66 @@ describe("Wix sync", () => {
     await expect((async () => { for await (const _ of resumed) void _; })()).rejects.toThrow("HTTP 403");
   });
 
+  it("pages abandoned checkouts with Wix's cursor, stores a recovery as a new version, and dead-letters one it can't date", async () => {
+    reset();
+    const checkouts = wixAbandonedCheckout.many(150);
+    // A time Wix's filter reads but that isn't written the way Wix documents: kept as a dead letter.
+    checkouts.push(wixAbandonedCheckout.one({ updatedDate: "2026-01-05 00:00:00Z" }));
+    const data = site({ productsV3: [], variantsV3: [], inventoryItems: [], orders: [], contacts: [], abandonedCheckouts: checkouts });
+    const mock = wixDocMock(data);
+    const { fetch, sent } = recording(mock);
+    const { memory, pipeline } = testPipeline();
+    const report = await runSync({ connector: connector(mock, { fetch }), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
+    const reads = sent.filter((s) => s.path === "/ecom/v1/abandoned-checkout/query").map((s) => s.body!.query as Record<string, unknown>);
+    expect(reads.map((q) => Object.keys(q))).toEqual([["filter", "sort", "cursorPaging"], ["cursorPaging"]]);
+    expect(report).toMatchObject({ ingested: 150, deadLettered: 1 });
+    expect(parseWixCursor(report.cursor)!.latest.checkouts).toBe(checkouts[149]!.updatedDate);
+
+    // Later the first one is recovered: the next pass stores its new version, and the rest of the overlap is a duplicate.
+    await memory.saveCheckpoint(TEST_ORG, "wix", "incremental", report.cursor!);
+    checkouts[149] = { ...checkouts[149]!, status: "RECOVERED", updatedDate: "2026-01-15T00:00:00.000Z", checkoutRecoveredDate: "2026-01-15T00:00:00.000Z" };
+    const later = await runSync({ connector: connector(wixDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect(later).toMatchObject({ ingested: 1 });
+    const versions = memory.events.filter((e) => e.payload.checkoutId === `wix:checkout:${checkouts[149]!.id}`);
+    expect(versions.map((e) => e.payload.completedAt)).toEqual([null, "2026-01-15T00:00:00.000Z"]);
+    // Replayed in full, nothing is stored twice.
+    const replay: WixCursor = { ...parseWixCursor(report.cursor)!, step: "checkouts", page: null };
+    await memory.saveCheckpoint(TEST_ORG, "wix", "historical", JSON.stringify(replay));
+    const again = await runSync({ connector: connector(wixDocMock(data)), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
+    expect(again).toMatchObject({ ingested: 0, duplicates: 150 });
+  });
+
+  it("hands on an error reading abandoned checkouts, so the next run resumes there", async () => {
+    const mock = wixDocMock(site());
+    let failed = false;
+    const { fetch } = recording(mock, (s) => {
+      if (s.path === "/ecom/v1/abandoned-checkout/query" && !failed) {
+        failed = true;
+        throw new TypeError("network down");
+      }
+    });
+    const { memory, pipeline } = testPipeline();
+    const report = await runSync({ connector: connector(mock, { fetch }), mode: "historical", pipeline, memory, organizationId: TEST_ORG, attempts: 2 });
+    expect(failed).toBe(true);
+    expect(report).toMatchObject({ ingested: 15, deadLettered: 0 });
+    expect(parseWixCursor(report.cursor)).toMatchObject({ step: "done" });
+  });
+
   it("waits out a rate limit mid-sync", async () => {
     const waits: number[] = [];
     const mock = wixDocMock(site({ rateLimits: [{ retryAfter: 1 }] }));
     const report = await runSync({ connector: connector(mock, { sleep: async (ms) => void waits.push(ms) }), mode: "historical", ...testPipeline(), organizationId: TEST_ORG });
     expect(waits).toEqual([1000]);
     // Without the department schemas the negative count is stored too.
-    expect(report.ingested).toBe(13);
+    expect(report.ingested).toBe(15);
   });
 
   it("rejects a checkpoint that isn't its own", () => {
-    const good: WixCursor = { pass: "incremental", step: "orders", catalog: "v1", page: "abc_DEF-123=", after: START, offset: 100, since: { products: START, inventory: START, orders: FIVE_YEARS, contacts: START }, latest: { orders: FIVE_YEARS } };
+    const good: WixCursor = { pass: "incremental", step: "orders", catalog: "v1", page: "abc_DEF-123=", after: START, offset: 100, since: { products: START, inventory: START, orders: FIVE_YEARS, contacts: START, checkouts: START }, latest: { orders: FIVE_YEARS } };
     expect(parseWixCursor(JSON.stringify(good))).toEqual(good);
+    // A checkpoint saved before abandoned checkouts were read reads them from the orders' time.
+    const { checkouts: _, ...older } = good.since;
+    expect(parseWixCursor(JSON.stringify({ ...good, since: older }))).toEqual({ ...good, since: { ...older, checkouts: FIVE_YEARS } });
     expect(parseWixCursor(null)).toBeNull();
     const bad: unknown[] = [
       "not json",
@@ -764,6 +870,7 @@ describe("Wix sync", () => {
       { ...good, offset: 2_000_000 },
       { ...good, since: { ...good.since, orders: undefined } },
       { ...good, since: { ...good.since, refunds: START } },
+      { ...good, since: { ...good.since, checkouts: "last week" } },
       { ...good, latest: { orders: "yesterday" } },
       { ...good, latest: [] },
       "x".repeat(20_001),
@@ -1028,5 +1135,21 @@ describe("Wix doc mock", () => {
     // Hidden products need the admin permission.
     const limited = wixDocMock(site({ apps: app(WIX_READ_ONLY_PERMISSIONS.filter((p) => p !== "SCOPE.STORES.PRODUCT_READ_ADMIN")) }));
     expect(((await post(limited, "/stores/v3/products/query", {})).body.products as unknown[]).length).toBe(1);
+  });
+
+  it("answers Query Abandoned Checkouts as documented: Read Orders, up to 100 a page, its filters and sorts, newest first", async () => {
+    const mock = wixDocMock(site());
+    const path = "/ecom/v1/abandoned-checkout/query";
+    const status = async (body: unknown) => (await post(mock, path, body)).status;
+    expect(await status({ query: { cursorPaging: { limit: 101 } } })).toBe(400);
+    expect(await status({ query: { filter: { checkoutUrl: "x" } } })).toBe(400);
+    expect(await status({ query: { sort: [{ fieldName: "totalPrice.amount" }] } })).toBe(400);
+    const listed = await post(mock, path, {});
+    expect((listed.body.abandonedCheckouts as WixMockRecord[]).map((c) => c.status)).toEqual(["RECOVERED", "ABANDONED"]);
+    expect(listed.body.metadata).toEqual({ count: 2, cursors: {} });
+    const left = await post(mock, path, { query: { filter: { status: "ABANDONED", "buyerInfo.contactId": wixTestId("eeee", 1) } } });
+    expect((left.body.abandonedCheckouts as WixMockRecord[]).map((c) => c.id)).toEqual([wixTestId("acac", 1)]);
+    const noOrders = wixDocMock(site({ apps: app(WIX_READ_ONLY_PERMISSIONS.filter((p) => p !== "SCOPE.DC-STORES.READ-ORDERS")) }));
+    expect((await post(noOrders, path, {})).status).toBe(403);
   });
 });

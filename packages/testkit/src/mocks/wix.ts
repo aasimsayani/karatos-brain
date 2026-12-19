@@ -6,7 +6,8 @@ import { checkDocMock, docMockFetch, type DocMock, type DocMockFetch, type DocMo
  * request, built from Wix's API reference: OAuth client credentials, Get App
  * Instance, Get Catalog Version, eCommerce Search Orders, Catalog V3 Query
  * Products, Query Variants and Query Inventory Items, Catalog V1 Query
- * Products, and Contacts V5 Query Contacts. It checks the app token and each
+ * Products, Contacts V5 Query Contacts, and eCommerce Query Abandoned
+ * Checkouts. It checks the app token and each
  * endpoint's permission, caps page sizes as documented, pages with cursors
  * (a cursor request carries no filter or sort), and keeps the documented
  * defaults, such as Search Orders leaving out PENDING and REJECTED orders.
@@ -49,6 +50,7 @@ export interface WixMockData {
   inventoryItems?: WixMockRecord[];
   productsV1?: WixMockRecord[];
   contacts?: WixMockRecord[];
+  abandonedCheckouts?: WixMockRecord[];
   /** 429s to answer before the next requests, in order, with the Retry-After to send if any. */
   rateLimits?: { retryAfter?: number }[];
   /** Answers with a redirect to this address instead. */
@@ -176,6 +178,37 @@ export const wixContact = fixtureBuilder<WixMockRecord>((n) => ({
   phone: { phone: synthetic.phone(n), e164: synthetic.phone(n).replace(/ /g, ""), subscriptionStatus: { status: "NOT_SET" } },
   addresses: [{ tag: "SHIPPING", address: address(n) }],
   extendedFields: { namespaces: { _user_fields: { ring_size: "6" } } },
+}));
+
+/** An abandoned checkout as Query Abandoned Checkouts documents it, with the buyer's contact details and recovery link a real one carries. */
+export const wixAbandonedCheckout = fixtureBuilder<WixMockRecord>((n) => ({
+  id: wixTestId("acac", n),
+  createdDate: at(n * 10),
+  updatedDate: at(n * 10 + 2),
+  checkoutId: wixTestId("ckck", n),
+  cartId: wixTestId("caca", n),
+  status: "ABANDONED",
+  buyerLanguage: "en",
+  buyerInfo: { contactId: wixTestId("eeee", 1), email: synthetic.email(n), visitorId: wixTestId("vivi", n) },
+  contactDetails: { firstName: "Test", lastName: `Shopper ${n}`, phone: synthetic.phone(n), company: "Test Co" },
+  currency: "USD",
+  conversionCurrency: "USD",
+  totalPrice: { amount: "980.00", convertedAmount: "980.00", formattedAmount: "$980.00", formattedConvertedAmount: "$980.00" },
+  subtotalPrice: { amount: "980.00", convertedAmount: "980.00", formattedAmount: "$980.00", formattedConvertedAmount: "$980.00" },
+  activities: [{ createdDate: at(n * 10 + 1), type: "EMAIL_SENT" }],
+  checkoutUrl: `https://shop.example.test/checkout?checkoutId=${wixTestId("ckck", n)}`,
+  lineItems: [
+    {
+      id: wixTestId("lili", n),
+      quantity: 1,
+      catalogReference: { catalogItemId: wixTestId("bbbb", n), appId: WIX_STORES_APP_ID, options: { variantId: wixTestId("cccc", n) } },
+      productName: { original: `Test 14K Ring ${n}`, translated: `Test 14K Ring ${n}` },
+      price: money("980.00"),
+      priceBeforeDiscounts: money("980.00"),
+      physicalProperties: { sku: synthetic.sku(n), shippable: true },
+    },
+  ],
+  appliedDiscounts: [],
 }));
 
 const error = (status: number, message: string, code?: string): DocMockResponse => ({ status, body: { message, details: code ? { applicationError: { code, description: message } } : {} } });
@@ -333,6 +366,7 @@ export function wixDocMock(data: WixMockData): WixMock {
       "Contacts V5 Query Contacts filters updatedDate with $gte and sorts it ASC only",
       "Errors carry details.applicationError.code",
       "429 may carry Retry-After in seconds",
+      "Query Abandoned Checkouts takes the same cursorPaging as the other queries, filters updatedDate with $gte, sorts it ASC, and its metadata has no hasNext",
     ],
     routes: [
       {
@@ -495,6 +529,22 @@ export function wixDocMock(data: WixMockData): WixMock {
       },
       {
         method: "POST",
+        path: "/ecom/v1/abandoned-checkout/query",
+        documentedAt: `${DOCS}/business-solutions/e-commerce/purchase-flow/checkout/abandoned-checkout/query-abandoned-checkouts`,
+        respond(request) {
+          const g = gate(request, "SCOPE.DC-STORES.READ-ORDERS");
+          if (isResponse(g)) return g;
+          const sortable = { id: both, createdDate: both, updatedDate: both, status: both, "buyerInfo.contactId": both };
+          return query(
+            request,
+            data.abandonedCheckouts ?? [],
+            "query",
+            { filters: { id: str, createdDate: time, updatedDate: time, status: str, "buyerInfo.contactId": str }, sorts: sortable, defaultSort: { fieldName: "createdDate", order: "DESC" }, defaultLimit: 50, maxLimit: 100, key: "abandonedCheckouts", paging: "metadata", hasNext: false },
+          );
+        },
+      },
+      {
+        method: "POST",
         path: "/contacts/v5/contacts/query",
         documentedAt: `${DOCS}/crm/members-contacts/contacts/contacts-v5/query-contacts`,
         respond(request) {
@@ -517,7 +567,7 @@ export function wixDocMock(data: WixMockData): WixMock {
 
 export default {
   integration: "wix",
-  covers: "A Wix site's read endpoints (eCommerce orders, Catalog V3 and V1, Contacts V5) with the app token, its permissions and cursor paging",
+  covers: "A Wix site's read endpoints (eCommerce orders and abandoned checkouts, Catalog V3 and V1, Contacts V5) with the app token, its permissions and cursor paging",
   watchPages: [
     "https://dev.wix.com/docs/api-reference/business-solutions/e-commerce/orders/orders/search-orders",
     "https://dev.wix.com/docs/build-apps/develop-your-app/access/authentication/authenticate-using-oauth",
@@ -527,6 +577,7 @@ export default {
     "https://dev.wix.com/docs/api-reference/business-solutions/stores/catalog-v3/read-only-variants-v3/query-variants",
     "https://dev.wix.com/docs/api-reference/business-solutions/stores/catalog-v3/inventory-items-v3/query-inventory-items",
     "https://dev.wix.com/docs/api-reference/business-solutions/stores/catalog-v1/catalog/query-products",
+    "https://dev.wix.com/docs/api-reference/business-solutions/e-commerce/purchase-flow/checkout/abandoned-checkout/query-abandoned-checkouts",
     "https://dev.wix.com/docs/api-reference/crm/members-contacts/contacts/contacts-v5/query-contacts",
   ],
   docMocks: () => [wixDocMock({}).api],

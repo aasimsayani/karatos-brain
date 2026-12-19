@@ -12,7 +12,9 @@ import { createHash } from "node:crypto";
  *   their variants and stock): product.updated (Shopify's shape), and for V1
  *   inventory.counted (the POS connector's shape) per tracked variant;
  * - Catalog V3 inventory items: inventory.counted per tracked item;
- * - contacts: customer.profile_updated, under a keyed reference.
+ * - contacts: customer.profile_updated, under a keyed reference;
+ * - abandoned checkouts: checkout.abandoned (the Shopify connector's shape),
+ *   each at its latest change, completed once Wix says it was recovered.
  *
  * Only what the departments use is kept. No names, email addresses, phone
  * numbers, billing, shipping or recipient addresses, buyer notes, custom
@@ -326,4 +328,33 @@ export function wixContactEvent(contact: WixRecord, ctx: WixContext): WixBrainEv
     name: `Wix customer ${mac.slice(0, 8)}`,
     marketingConsent: consent,
   });
+}
+
+/**
+ * An abandoned checkout's latest state as `checkout.abandoned`, in the Shopify connector's shape, keyed by checkout
+ * and `updatedDate`: one Wix marks RECOVERED is stored again with its recovery time as `completedAt`, so it is no
+ * longer counted as left. Never read: the checkout URL (it completes the purchase), the buyer's email, names, phone,
+ * company or tax ID, and the automation activities.
+ */
+export function wixAbandonedCheckoutEvents(checkout: WixRecord, ctx: WixContext): WixBrainEvent[] {
+  const id = wixId(checkout?.id);
+  if (!id) return [];
+  const updated = wixTime(checkout.updatedDate);
+  const recovered = enumOf(checkout.status) === "RECOVERED";
+  const customerId = ctx.customerRef(obj(checkout.buyerInfo).contactId);
+  const lines = list(checkout.lineItems).filter((l) => (wixQuantity(l.quantity) ?? 0) > 0);
+  return [
+    event(`checkout:${id}:${rawTime(checkout.updatedDate)}`, "checkout.abandoned", updated, ctx.receivedAt, defined({
+      checkoutId: wixRef("checkout", id),
+      createdAt: wixTime(checkout.createdDate) ?? null,
+      // A recovered checkout without its recovery time is dated by its last change.
+      completedAt: recovered ? (wixTime(checkout.checkoutRecoveredDate) ?? updated ?? null) : null,
+      currency: currencyOf(checkout.currency) ?? null,
+      totalCents: amountOf(checkout.totalPrice),
+      customerId,
+      lines: lines.map((l) => ({ sku: lineSku(id, l), quantity: wixQuantity(l.quantity), unitPriceCents: amountOf(l.price) })),
+      // Wix returns every line of an abandoned checkout.
+      linesComplete: true,
+    })),
+  ];
 }
