@@ -80,6 +80,11 @@ export const TASK_KINDS = {
     about: "The lead desk: new inquiries from forms, messages, missed calls and bookings, with where each stands and when its reply is due. Read-only toward customers.",
     input: z.object({ status: z.array(z.enum(LEAD_STATUSES)).min(1).max(LEAD_STATUSES.length).optional(), limit: z.number().int().min(1).max(200).optional() }).strict(),
   },
+  money_list: {
+    operation: "GET /v1/money-list",
+    about: "The money list: the actions most likely to bring in revenue today, each with its customer, why, an expected value and its formula, urgency and a next step. Read-only toward customers and vendors.",
+    input: z.object({ limit: z.number().int().min(1).max(100).optional() }).strict(),
+  },
   recommendations: {
     operation: "GET /v1/recommendations",
     about: "The latest recommendations, with provenance.",
@@ -116,6 +121,8 @@ async function runKind(ops: BrainOperations, kind: TaskKind, input: Record<strin
       return ops.signals(input.kinds as string[] | undefined, (input.limit as number | undefined) ?? 200);
     case "leads":
       return ops.leads((input.status as string[] | undefined)?.join(",") ?? null, input.limit === undefined ? null : String(input.limit));
+    case "money_list":
+      return ops.moneyList(input.limit === undefined ? null : String(input.limit));
     case "recommendations":
       return ops.recommendations((input.limit as number | undefined) ?? 50);
   }

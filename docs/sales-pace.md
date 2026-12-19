@@ -109,6 +109,7 @@ The same report reaches people in three other ways:
 
 - **The daily brief** has a sales pace section for the day it covers, worked out as of the end of that day. See [the daily brief](daily-brief.md).
 - **Asking** "how are online sales today?", "are we on pace?", "any abandoned checkouts?" or "what are the best sellers?" through [`/v1/ask`](ask.md) or the Slack `ask` command answers with the pace for the day the question names, today by default.
+- **The money list** ranks every abandoned checkout with a customer record, every order waiting on payment off the marketplaces and every lapsed best customer beside the store's other opportunities, with an expected value each. See [the money list](money-list.md).
 - **Dashboards** have `abandoned_checkouts` and `abandoned_checkout_value` measures for any period. See [dashboards](dashboards.md).
 
 ## Settings

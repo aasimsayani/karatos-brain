@@ -258,6 +258,9 @@ function digest(text: string): string {
   return a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0");
 }
 
+/** A stable 16-hex-character digest of text, for ids that must read the same every time they are worked out. */
+export const stableDigest = (text: string): string => digest(text);
+
 /** A lead's id: the same customer and first inquiry always give the same id. */
 export const leadId = (customer: string, firstRecordId: string) => `lead_${digest(`${customer}\u0000${firstRecordId}`)}`;
 

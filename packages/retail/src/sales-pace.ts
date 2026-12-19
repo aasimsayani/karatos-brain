@@ -127,6 +127,8 @@ export interface SalesPaceInput {
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   settings?: Partial<PaceSettings>;
+  /** How many items each recoverable list shows: PACE_SHOWN unless given. The money list asks for all of them. */
+  recoverableShown?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -538,6 +540,9 @@ export function unpaidState(payload: Record<string, unknown>, system?: string): 
   return null;
 }
 
+/** True for a marketplace that collects the buyer's payment itself, so the store has no one to chase for it. */
+export const collectsOwnPayment = (system: string): boolean => MARKETPLACES.has(system);
+
 /** What to do about one order waiting on payment, by where it was placed. */
 function unpaidSuggestion(system: string, label: string, total: number, state: string, channel: string | null): string {
   const marketplace = MARKETPLACES.get(system);
@@ -584,7 +589,7 @@ function abandonedCheckouts(input: SalesPaceInput, asOf: number, sales: readonly
   }
   items.sort((a, b) => b.totalCents - a.totalCents || a.createdAt.localeCompare(b.createdAt));
   return {
-    items: items.slice(0, PACE_SHOWN),
+    items: items.slice(0, input.recoverableShown ?? PACE_SHOWN),
     count: items.length,
     valueCents: items.reduce((n, i) => n + i.totalCents, 0),
     partial: input.checkouts.truncated,
@@ -630,7 +635,7 @@ function unpaidOrders(input: SalesPaceInput, asOf: number, allSales: readonly Sa
     });
   }
   items.sort((a, b) => b.totalCents - a.totalCents || a.createdAt.localeCompare(b.createdAt));
-  return { items: items.slice(0, PACE_SHOWN), count: items.length, valueCents: items.reduce((n, i) => n + i.totalCents, 0), partial: input.orders.truncated, paidSince };
+  return { items: items.slice(0, input.recoverableShown ?? PACE_SHOWN), count: items.length, valueCents: items.reduce((n, i) => n + i.totalCents, 0), partial: input.orders.truncated, paidSince };
 }
 
 function highIntent(input: SalesPaceInput, asOf: number) {
@@ -664,7 +669,7 @@ function highIntent(input: SalesPaceInput, asOf: number) {
   return { items: items.slice(0, PACE_SHOWN), count: items.length, valueCents: 0, partial: input.intent.truncated, available: input.intent.events.length > 0 };
 }
 
-function lapsedBest(sales: readonly Sale[], asOf: number, settings: PaceSettings, customerOf: (ref: string) => string, partial: boolean): RecoverableList<LapsedCustomer> {
+function lapsedBest(sales: readonly Sale[], asOf: number, settings: PaceSettings, customerOf: (ref: string) => string, partial: boolean, shown: number): RecoverableList<LapsedCustomer> {
   const byCustomer = new Map<string, { refs: Set<string>; spent: number; orders: number; last: Sale; ids: string[] }>();
   for (const s of sales) {
     if (s.customer === null || s.at >= asOf) continue;
@@ -693,7 +698,7 @@ function lapsedBest(sales: readonly Sale[], asOf: number, settings: PaceSettings
     });
   }
   items.sort((a, b) => b.spentCents - a.spentCents || a.customerId.localeCompare(b.customerId));
-  return { items: items.slice(0, PACE_SHOWN), count: items.length, valueCents: items.reduce((n, i) => n + i.spentCents, 0), partial };
+  return { items: items.slice(0, shown), count: items.length, valueCents: items.reduce((n, i) => n + i.spentCents, 0), partial };
 }
 
 // ---------------------------------------------------------------------------
@@ -971,7 +976,7 @@ export function buildSalesPace(input: SalesPaceInput): SalesPaceReport {
       abandonedCheckouts: abandonedCheckouts(input, asOf, unique, customerOf),
       unpaidOrders: unpaidOrders(input, asOf, unique),
       highIntent: highIntent(input, asOf),
-      lapsedBestCustomers: lapsedBest(unique, asOf, settings, customerOf, input.history.truncated),
+      lapsedBestCustomers: lapsedBest(unique, asOf, settings, customerOf, input.history.truncated, input.recoverableShown ?? PACE_SHOWN),
     },
     movers: movers(unique, input, asOf, settings, firstSaleAt),
     settings,

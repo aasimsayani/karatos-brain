@@ -41,6 +41,8 @@ export interface PaceSources {
   now?: () => Date;
   /** The instance's own settings: SALES_PACE_ALERT_PERCENT, INVENTORY_AGED_DAYS and VIP_LAPSED_DAYS. Absent: defaults. */
   settings?: Partial<PaceSettings>;
+  /** How many items each recoverable list shows. Absent: PACE_SHOWN. The money list asks for every one. */
+  recoverableShown?: number;
 }
 
 const DAY_MS = 86_400_000;
@@ -111,6 +113,7 @@ export async function readSalesPace(sources: PaceSources, date: string): Promise
     intent,
     customerOf: (ref) => links.find(ref),
     ...(sources.settings ? { settings: sources.settings } : {}),
+    ...(sources.recoverableShown !== undefined ? { recoverableShown: sources.recoverableShown } : {}),
   });
 }
 
