@@ -599,9 +599,10 @@ interface LeadWait {
  * Every lead first seen in the period that needed a first reply, as the lead desk works leads out (see
  * docs/lead-desk.md): open hours on the store's clock from first seen to the store's first answer. A lead that
  * began with the customer booking a time needs no reply and is left out. An unanswered lead counts up to the
- * purchase that won it, a close, or now, whichever came first.
+ * purchase that won it, else its close, else now.
  */
 export function leadReplyWaits(signals: readonly Signal[], from: string, to: string, hours: StoreHours): LeadWait[] {
+  // Far enough back to reach the period's start; leads first seen before it are dropped just below.
   const lookbackDays = Math.max(1, Math.ceil((Date.parse(to) - Date.parse(from)) / DAY_MS) + 1);
   return detectLeads(signals, "calibration", to, { storeHours: hours, lookbackDays })
     .filter((l) => l.replyDueAt !== null && inPeriod(l.firstSeenAt, from, to))

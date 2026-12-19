@@ -135,6 +135,26 @@ const PREVIOUS: Spec[] = [
 const LEADS = [...TRAILING, ...PREVIOUS].map(lead);
 const card = () => buildLeadScorecard(LEADS, NOW);
 
+describe("the scorecard's edges", () => {
+  it("counts a week complete from the instant it ends", () => {
+    // Monday 2026-12-14 00:00 in New York: last week has just ended.
+    const c = buildLeadScorecard(LEADS, "2026-12-14T05:00:00.000Z");
+    expect(c.weeks[1]).toMatchObject({ label: "2026-12-07 to 2026-12-13", complete: true, to: "2026-12-14T05:00:00.000Z" });
+    expect(c.weeks[0]).toMatchObject({ complete: false, to: "2026-12-14T05:00:00.000Z" });
+  });
+
+  it("lists sources with the most leads first, whatever order they came in", () => {
+    const few = [lead({ id: "a", day: "2026-12-15", source: "Quo" }), ...["b", "c"].map((id) => lead({ id, day: "2026-12-15", source: "Instagram" }))];
+    expect(buildLeadScorecard(few, NOW).trailing.current.bySource.map((g) => g.key)).toEqual(["Instagram", "Quo"]);
+  });
+
+  it("makes the brief one with data when the lead desk has a single lead", () => {
+    const leads = { at: NOW, replyTargetHours: 2, quietDays: 3, counts: { waiting: 1, replied: 0, gone_quiet: 0, won: 0, closed: 0 }, pastDueCount: 0, pastDue: [], dueSoon: [], goneQuiet: [], more: 0, text: "1 open lead" };
+    const brief = buildDailyBrief({ organizationId: ORG, date: "2026-12-15", timeZone: "America/New_York", generatedAt: NOW, day: { events: [], truncated: false }, lastWeek: { events: [], truncated: false }, lastSaleBefore: null, recommendations: [], feedback: [], leads });
+    expect(brief.hasData).toBe(true);
+  });
+});
+
 describe("scoring a set of leads", () => {
   it("works out every figure, as computed by hand", () => {
     const trailing = card().trailing.current;
@@ -262,6 +282,12 @@ describe("scoring a set of leads", () => {
     expect(wentQuiet({ ...closed, firstReplyAt: null })).toBe(false);
   });
 
+  it("rounds days to a win to a tenth", () => {
+    // A quarter of a day, three times: 0.25 rounds up to 0.3.
+    const quick = ["q1", "q2", "q3"].map((id) => lead({ id, day: "2026-12-15", source: "web form", reply: 1, win: { days: 0.25, cents: 100 } }));
+    expect(scoreLeads(quick, NOW_MS).won.medianDaysToWin).toBe(0.3);
+  });
+
   it("takes the nearest-rank percentile", () => {
     expect(nearestRank([1], 0.5)).toBe(1);
     expect(nearestRank([1, 2], 0.5)).toBe(1);
@@ -332,6 +358,8 @@ describe("the scorecard's periods", () => {
     });
     // The week before: w4 w5 i3; replies 0.25 2 3, median 2; too few for shares.
     expect(c.lastWeek.previous.overall.reply).toMatchObject({ answered: 3, medianHours: 2, p90Hours: null, withinTargetShare: null });
+    expect(c.lastWeek.previous).toMatchObject({ fromDay: "2026-11-30", toDay: "2026-12-06", label: "2026-11-30 to 2026-12-06" });
+    expect(c.trailing.previous.label).toBe("2026-10-25 to 2026-11-21");
     expect(c.lastWeek.trend).toMatchObject({
       leads: { current: 5, previous: 3, change: 2 },
       medianReplyHours: { current: 1.5, previous: 2, change: -0.5 },
@@ -398,6 +426,10 @@ describe("the callouts", () => {
     expect(leadCallouts(period([...won("A", 5, 2), ...won("B", 10, 4)])).bestSource).toEqual({ source: "B", won: 4, leads: 10, rate: 0.4 });
     expect(leadCallouts(period([...won("B", 5, 2), ...won("A", 5, 2)])).bestSource).toMatchObject({ source: "A" });
     expect(leadCallouts(period([...won("A", 5, 1), ...won("B", 5, 3)])).bestSource).toMatchObject({ source: "B", won: 3 });
+    // The same tie the other way round: still the one with more leads.
+    expect(leadCallouts(period([...won("B", 10, 4), ...won("A", 5, 2)])).bestSource).toMatchObject({ source: "B" });
+    // One win is enough to be named.
+    expect(leadCallouts(period([...won("A", 5, 0), ...won("B", 5, 1)])).text[1]).toBe("Best-converting source: B, 1 of 5 leads won (20%).");
     // A tie on the median goes to the slower 90th percentile.
     const replies = (src: string, hours: number[]) => hours.map((h, i) => lead({ id: `${src}${i}`, day: "2026-12-15", source: src, reply: h }));
     expect(leadCallouts(period([...replies("A", [1, 2, 3, 4, 5]), ...replies("B", [1, 2, 3, 4, 9])])).slowestChannel).toMatchObject({ source: "B", medianHours: 3 });
@@ -534,6 +566,15 @@ describe("asking about the scorecard", () => {
     expect(asksLeadScorecard("LEADS -- how   quickly")).toBe(true);
     expect(asksLeadScorecard("leads:conversion")).toBe(true);
     expect(asksLeadScorecard("leads doingmore")).toBe(false);
+    // Letters and digits run into a word: a z, a 0 or a 9 isn't a break.
+    expect(asksLeadScorecard("leads doingz")).toBe(false);
+    expect(asksLeadScorecard("leads reply time0")).toBe(false);
+    expect(asksLeadScorecard("leads doing9")).toBe(false);
+    // Only the first 2,000 characters are read.
+    const long = `${" ".repeat(2000 - " leads stat".length)} leads stat`;
+    expect(long).toHaveLength(2000);
+    expect(asksLeadScorecard(`${long}s more`)).toBe(false);
+    expect(asksLeadScorecard(`${long.slice(1)}s more`)).toBe(true);
     expect(ASK_QUESTIONS.find((q) => q.intent === "lead_scorecard")?.example).toBe("How are we doing on leads?");
   });
 

@@ -203,13 +203,16 @@ export function replyJudgement(lead: Lead, nowMs: number): "on_time" | "late" | 
 /** What a set of leads scored, as of `nowMs`. */
 export function scoreLeads(leads: readonly Lead[], nowMs: number): LeadScore {
   const needing = leads.filter((l) => l.replyDueAt !== null);
-  const replyHours = needing.flatMap((l) => (l.firstReplyAt !== null && l.firstReplyBusinessHours !== null ? [l.firstReplyBusinessHours] : []));
+  // A lead has its open hours to a first reply exactly when it has a first reply.
+  const replyHours = needing.flatMap((l) => (l.firstReplyBusinessHours !== null ? [l.firstReplyBusinessHours] : []));
   const judged = needing.map((l) => replyJudgement(l, nowMs)).filter((j) => j !== null);
   const withinTarget = judged.filter((j) => j === "on_time").length;
   const answered = leads.filter((l) => l.firstReplyAt !== null);
   const quiet = answered.filter(wentQuiet).length;
-  const won = leads.filter((l) => l.status === "won" && l.won !== null);
-  const days = won.map((l) => Math.max(0, ms(l.won!.at) - ms(l.firstSeenAt)) / DAY_MS);
+  // A lead with a win is won: a person's close never stands against a purchase.
+  const won = leads.filter((l) => l.won !== null);
+  // The desk only counts a purchase made after the lead started, so this is never negative.
+  const days = won.map((l) => (ms(l.won!.at) - ms(l.firstSeenAt)) / DAY_MS);
   return {
     leads: leads.length,
     reply: {
@@ -323,7 +326,7 @@ export function leadCallouts(p: LeadScorecardPeriod): LeadCallouts {
   const timed = p.bySource.filter((g) => g.score.reply.answered >= SCORECARD_MIN_SAMPLE && g.score.reply.medianHours !== null);
   let slowestChannel: LeadCallouts["slowestChannel"] = null;
   if (timed.length >= 2) {
-    const slow = [...timed].sort((a, b) => b.score.reply.medianHours! - a.score.reply.medianHours! || (b.score.reply.p90Hours ?? 0) - (a.score.reply.p90Hours ?? 0) || a.key.localeCompare(b.key))[0]!;
+    const slow = [...timed].sort((a, b) => b.score.reply.medianHours! - a.score.reply.medianHours! || b.score.reply.p90Hours! - a.score.reply.p90Hours! || a.key.localeCompare(b.key))[0]!;
     slowestChannel = { source: slow.key, medianHours: slow.score.reply.medianHours!, answered: slow.score.reply.answered, overallMedianHours: p.overall.reply.medianHours };
     text.push(
       `Slowest channel: ${slow.key}, a median ${hours(slow.score.reply.medianHours!)} to a first reply over ${plural(slow.score.reply.answered, "answered lead")}${
@@ -336,7 +339,8 @@ export function leadCallouts(p: LeadScorecardPeriod): LeadCallouts {
   const sized = p.bySource.filter((g) => g.score.won.rate !== null);
   let bestSource: LeadCallouts["bestSource"] = null;
   if (sized.length >= 2) {
-    const best = [...sized].sort((a, b) => b.score.won.rate! - a.score.won.rate! || b.score.leads - a.score.leads || a.key.localeCompare(b.key))[0]!;
+    // bySource is in order of most leads, then by name, and sorting keeps that order among equal rates.
+    const best = [...sized].sort((a, b) => b.score.won.rate! - a.score.won.rate!)[0]!;
     if (best.score.won.count > 0) {
       bestSource = { source: best.key, won: best.score.won.count, leads: best.score.leads, rate: best.score.won.rate! };
       text.push(`Best-converting source: ${best.key}, ${best.score.won.count} of ${best.score.leads} leads won (${percent(best.score.won.rate)}%).`);
