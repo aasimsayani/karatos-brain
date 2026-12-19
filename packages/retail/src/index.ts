@@ -32,6 +32,7 @@ export * from "./view-parse.js";
 export * from "./view-compose.js";
 export * from "./sales-pace.js";
 export * from "./lead-desk.js";
+export * from "./lead-scorecard.js";
 export {
   DEFAULT_PAYOUT_SCHEDULE_DAYS,
   money,

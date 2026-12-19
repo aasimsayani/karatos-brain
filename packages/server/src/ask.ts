@@ -14,6 +14,7 @@ import {
   routeQuestion,
   type AskAnswer,
   type AskData,
+  type LeadScorecard,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
 import { readSalesPace } from "./sales-pace.js";
@@ -29,6 +30,8 @@ export interface AskSources extends BriefSources {
   docs?: { search(query: string, limit?: number): Promise<DocSearchHit[]> };
   /** Search over the business's own files, when the instance has it. */
   files?: { search(query: string, limit?: number): Promise<FileSearchHit[]> };
+  /** The lead scorecard as of now, for "how are we doing on leads?". Absent: the answer says there is no lead desk. */
+  leadScorecardReport?: () => Promise<LeadScorecard>;
 }
 
 /** Most events whose system is looked up to cite the findings in one answer. */
@@ -81,6 +84,11 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "leads") {
     const [leads, latestSynced] = await Promise.all([sources.leads ? sources.leads() : Promise.resolve(undefined), latest()]);
     return answerQuestion(question, route, { ...data, latestSynced, ...(leads ? { leads } : {}) });
+  }
+
+  if (intent === "lead_scorecard") {
+    const [leadScorecard, latestSynced] = await Promise.all([sources.leadScorecardReport ? sources.leadScorecardReport() : Promise.resolve(undefined), latest()]);
+    return answerQuestion(question, route, { ...data, latestSynced, ...(leadScorecard ? { leadScorecard } : {}) });
   }
 
   if (intent === "sync_health") return answerQuestion(question, route, { ...data, ...(sources.sync ? { sync: sources.sync() } : {}) });

@@ -1,6 +1,7 @@
 import type { Feedback, Impact, Recommendation, StoredEvent } from "@karatos/core";
 import { dollars } from "./department.js";
 import type { SalesPaceReport } from "./sales-pace.js";
+import type { LeadCallouts, LeadScore } from "./lead-scorecard.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 
 /**
@@ -195,6 +196,22 @@ export interface DailyBriefInput {
   leads?: LeadDeskSummary;
   /** The day's sales pace (see sales-pace.ts) and its short summary; absent when the caller didn't work it out. */
   pace?: BriefPace;
+  /** The lead scorecard as of the brief's build (see lead-scorecard.ts); absent when the instance has no lead desk. */
+  leadScorecard?: BriefLeadScorecard;
+}
+
+/**
+ * The brief's lead scorecard: on the store's first open day of the week, last week against the week before with
+ * the trailing 28 days and its callouts (`weekly`); on other days, one line on the trailing 28 days.
+ */
+export interface BriefLeadScorecard {
+  weekly: boolean;
+  text: string;
+  /** Last week, Monday to Sunday. */
+  lastWeek: LeadScore;
+  /** The last 28 days, today included. */
+  trailing: LeadScore;
+  callouts: LeadCallouts;
 }
 
 /** The brief's sales pace section: the day against a normal one, what can be recovered and what is moving. */
@@ -307,6 +324,8 @@ export interface DailyBrief {
   pace?: BriefPace;
   /** New inquiries: leads past their reply time, waiting, and gone quiet, as of when the brief was built. Absent without a lead desk. */
   leads?: LeadDeskSummary;
+  /** How the store is turning inquiries into sales, when it has had leads in the last 56 days. Absent without a lead desk. */
+  leadScorecard?: BriefLeadScorecard;
   /** The brief as plain text, for a log line or a webhook. */
   text: string;
 }
@@ -615,6 +634,7 @@ function render(brief: Omit<DailyBrief, "text">): string {
   lines.push(...brief.unusual.map(findingText));
   lines.push(...sync.map(syncLine));
   if (brief.leads) lines.push("", "Leads", brief.leads.text);
+  if (brief.leadScorecard) lines.push("", brief.leadScorecard.weekly ? "Lead scorecard, weekly" : "Lead scorecard", brief.leadScorecard.text);
   lines.push("", "Waiting on you");
   if (!brief.waiting.length) lines.push("No open recommendations.");
   lines.push(...brief.waiting.map(findingText));
@@ -637,7 +657,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
   // A failed, skipped or not-yet-run connector has brought nothing in; a healthy or merely stale one has.
   const synced = sync.known && (sync.healthy.length > 0 || sync.problems.some((p) => p.problem === "stale"));
   const leadCount = input.leads ? Object.values(input.leads.counts).reduce((n, c) => n + c, 0) : 0;
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0;
+  // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -652,6 +673,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     // Pace is shown only beside sales figures: with no sales there is no normal to compare with.
     ...(input.pace && sales.status !== "no_data" && input.pace.report.status !== "no_data" ? { pace: input.pace } : {}),
     ...(input.leads ? { leads: input.leads } : {}),
+    ...(input.leadScorecard ? { leadScorecard: input.leadScorecard } : {}),
   };
   return { ...brief, text: render(brief) };
 }

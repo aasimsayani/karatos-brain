@@ -292,6 +292,8 @@ describe("main: clienteling, buying and finance day limits", () => {
       BENCH_LABOR_RATE: { ...tuned(45, 45), jewelers: 0 },
       BENCH_DAILY_HOURS: { ...tuned(6, 6), jewelers: 0 },
       SALES_PACE_ALERT_PERCENT: tuned(40, 50),
+      LEAD_REPLY_TARGET_HOURS: tuned(2, 2),
+      LEAD_QUIET_DAYS: tuned(3, 3),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),

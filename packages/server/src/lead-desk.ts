@@ -1,13 +1,19 @@
 import { LEAD_CLOSE_NOTE_MAX, type Lead, type LeadFilter, type LeadStatus, type LeadStore, type MemoryStore, type Signal } from "@karatos/core";
 import {
+  asksLeadScorecard,
+  briefLeadScorecard,
+  buildLeadScorecard,
   detectLeads,
+  scorecardLine,
   LEAD_PAST_DUE_SIGNAL,
   LEAD_SIGNAL_KINDS,
   leadDeskSettings,
   mentionsLeads,
   summarizeLeads,
   type LeadDeskSettings,
+  type BriefLeadScorecard,
   type LeadDeskSummary,
+  type LeadScorecard,
 } from "@karatos/retail";
 
 /**
@@ -158,6 +164,8 @@ export function createLeadDesk(options: LeadDeskOptions) {
 
   return {
     settings: { replyTargetHours: settings.replyTargetHours, quietDays: settings.quietDays, lookbackDays: settings.lookbackDays },
+    /** The store's hours the reply clock and the scorecard's weeks are read on. */
+    storeHours: settings.storeHours,
     refresh,
     /** Fresh leads, latest first seen first, filtered. */
     async list(filter: LeadFilter, limit: number): Promise<{ leads: Lead[]; summary: LeadDeskSummary }> {
@@ -171,6 +179,22 @@ export function createLeadDesk(options: LeadDeskOptions) {
     /** The summary the brief, ask and Slack show. */
     async summary(): Promise<LeadDeskSummary> {
       return summaryOf(await refresh());
+    },
+    /** How the store turns inquiries into sales: each of the last `weeks` weeks and the trailing 28 days. See docs/lead-desk.md#the-scorecard. */
+    async scorecard(weeks?: number): Promise<LeadScorecard> {
+      const leads = await refresh();
+      return buildLeadScorecard(leads, now().toISOString(), {
+        storeHours: settings.storeHours,
+        replyTargetHours: settings.replyTargetHours,
+        quietDays: settings.quietDays,
+        ...(weeks !== undefined ? { weeks } : {}),
+      });
+    },
+    /** The scorecard as the brief for a day shows it, or null when there were no leads to score. */
+    async briefScorecard(date: string): Promise<BriefLeadScorecard | null> {
+      const leads = await refresh();
+      const card = buildLeadScorecard(leads, now().toISOString(), { storeHours: settings.storeHours, replyTargetHours: settings.replyTargetHours, quietDays: settings.quietDays });
+      return briefLeadScorecard(card, date, settings.storeHours);
     },
     /**
      * Closes a lead in the instance's own record: nothing is sent to the customer. Closing a closed lead
@@ -221,10 +245,15 @@ export type LeadDesk = ReturnType<typeof createLeadDesk>;
  * Context for the agent runtime: the lead desk's summary when a request is about leads or inquiries, otherwise
  * nothing, so agents answer "what leads are waiting?" from the desk rather than guessing.
  */
-export function leadDeskContext(desk: Pick<LeadDesk, "summary">): (request: string) => Promise<string | null> {
+export function leadDeskContext(desk: Pick<LeadDesk, "summary"> & Partial<Pick<LeadDesk, "scorecard">>): (request: string) => Promise<string | null> {
   return async (request) => {
     if (!mentionsLeads(request)) return null;
     const summary = await desk.summary();
-    return `The lead desk as of ${summary.at} (reply target ${summary.replyTargetHours} business hours, gone quiet after ${summary.quietDays} days):\n${summary.text}`;
+    const deskText = `The lead desk as of ${summary.at} (reply target ${summary.replyTargetHours} business hours, gone quiet after ${summary.quietDays} days):\n${summary.text}`;
+    if (!desk.scorecard) return deskText;
+    const card = await desk.scorecard();
+    // A question about how the store is doing gets the whole scorecard first; any other lead question gets its one line after the desk.
+    if (asksLeadScorecard(request)) return `The lead scorecard as of ${card.generatedAt}:\n${card.text}\n\n${deskText}`;
+    return `${deskText}\n\nThe lead scorecard as of ${card.generatedAt}: ${scorecardLine(card)}`;
   };
 }
