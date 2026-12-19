@@ -95,6 +95,8 @@ export function restOrder(o: Rest): ShopifyOrder {
       createdAt: f.created_at,
       updatedAt: f.updated_at ?? f.created_at,
     })),
+    // A webhook's order has the page the shopper landed on and the site that sent them, the same visit the journey has.
+    customerJourneySummary: o.landing_site || o.referring_site ? { firstVisit: { landingPage: o.landing_site ?? null, referrerUrl: o.referring_site ?? null } } : null,
   };
 }
 

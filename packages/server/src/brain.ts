@@ -1,6 +1,7 @@
 import { BrainPipeline, type DocumentationSource, type MemoryStore, type ModelReasoner } from "@karatos/core";
 import { MANUFACTURING_DEPARTMENTS, manufacturingDepartments, type BenchSettings, type ProductionSettings } from "@karatos/manufacturing";
 import { combineDepartments, RETAIL_DEPARTMENTS, selectDepartments, type DepartmentModule, type PaceSettings, type RetailDayLimits, type StoreHours } from "@karatos/retail";
+import { marketingReturnReasoner } from "./marketing-return.js";
 import { salesPaceReasoner } from "./sales-pace.js";
 
 /** Every department an instance can run: retail's, then manufacturing's. */
@@ -39,6 +40,12 @@ export interface InstancePipelineOptions extends InstanceDepartmentSettings {
    * day's sales from the store at each run. Absent: off, as in tests that run the department rules alone.
    */
   salesPace?: { timeZone: string; settings?: Partial<PaceSettings> };
+  /**
+   * Turns on marketing return's spend-without-sales rule (marketing.spend-without-sales) with the marketing
+   * department: a paid channel spending MARKETING_NO_SALES_DAYS days in a row with no order traced to it is signalled
+   * once a day. Absent: off, as in tests that run the department rules alone.
+   */
+  marketingReturn?: { timeZone: string; noSalesDays?: number };
   /** The clock reasoning runs by. Absent: the system's. */
   now?: () => Date;
 }
@@ -63,10 +70,14 @@ export function instanceDepartments(ids: string[], settings: InstanceDepartmentS
 
 /** Builds the pipeline for one instance with the departments that client uses. */
 export function createInstancePipeline(options: InstancePipelineOptions): BrainPipeline {
-  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, now, ...settings } = options;
+  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, marketingReturn, now, ...settings } = options;
   const selected = instanceDepartments(departments, settings);
   const combined = combineDepartments(selected);
   const pace = salesPace && selected.some((d) => d.id === "sales") ? [salesPaceReasoner({ memory, timeZone: salesPace.timeZone, ...(salesPace.settings ? { settings: salesPace.settings } : {}) })] : [];
+  const marketing =
+    marketingReturn && selected.some((d) => d.id === "marketing")
+      ? [marketingReturnReasoner({ memory, timeZone: marketingReturn.timeZone, ...(marketingReturn.noSalesDays !== undefined ? { noSalesDays: marketingReturn.noSalesDays } : {}) })]
+      : [];
   return new BrainPipeline({
     memory,
     documentation,
@@ -74,6 +85,6 @@ export function createInstancePipeline(options: InstancePipelineOptions): BrainP
     ...(now ? { now } : {}),
     ...(feedbackCooldownDays !== undefined ? { feedback: { cooldownDays: feedbackCooldownDays } } : {}),
     ...combined,
-    reasoners: [...combined.reasoners, ...pace],
+    reasoners: [...combined.reasoners, ...pace, ...marketing],
   });
 }

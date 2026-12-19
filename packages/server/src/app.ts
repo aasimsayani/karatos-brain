@@ -1,7 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
 import { COLLAB_CONVERSATION_STATUSES, collabStepView, LEAD_CLOSE_NOTE_MAX, MONEY_LIST_NOTE_MAX, LEAD_STATUSES, type LeadStatus, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
-import { addDays, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type PaceSettings } from "@karatos/retail";
+import { addDays, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type PaceSettings, type StoreHours } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
 import type { FileSearch } from "./file-search.js";
@@ -10,6 +10,7 @@ import { SIGNAL_KIND, VerifyBody } from "./inputs.js";
 
 export { VERIFY_MAX_TOLERANCE_CENTS } from "./inputs.js";
 import { readDailyBrief, yesterdayIn } from "./brief.js";
+import { readBriefMarketing, readMarketingReturn, type MarketingSources } from "./marketing-return.js";
 import { paceDay, readSalesPace } from "./sales-pace.js";
 import { reasonNow, type ReasonPass } from "./reasoning.js";
 import { VerifyBusyError, type Verifier } from "./verify.js";
@@ -129,6 +130,13 @@ export interface BrainAppOptions {
    * See docs/money-list.md.
    */
   moneyList?: MoneyListService;
+  /**
+   * Marketing return's settings, for GET /v1/marketing/return, the brief's marketing section, marketing questions to
+   * /v1/ask and the spend-without-sales rule: MARKETING_NO_SALES_DAYS, and the store's hours for the weekly brief day.
+   * The report itself needs only the store's own events, so it answers without this, with the defaults. Read-only.
+   * Instance key only. See docs/marketing-return.md.
+   */
+  marketing?: { noSalesDays?: number; storeHours?: StoreHours };
 }
 
 export interface BrainBriefOptions {
@@ -548,6 +556,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
       /^\/v1\/leads$/,
       async (_req, _params, url) => [200, await ops.leads(url.searchParams.get("status"), url.searchParams.get("limit"))],
     ],
+    // Instance key only: it is worked out from the store's own orders, ad spend and leads.
+    ["GET", /^\/v1\/marketing\/return$/, async () => [200, await ops.marketingReturn()]],
     // Before /v1/leads/:id, which the same path would match. Instance key only: it is worked out from the store's own leads.
     [
       "GET",
@@ -654,6 +664,14 @@ export const SEARCH_CORPORA = ["docs", "files", "all"] as const;
 export function brainOperations(options: BrainAppOptions) {
   const timeZone = () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE;
   const now = () => (options.brief?.now ?? (() => new Date()))();
+  const marketingSources = (at?: Date): MarketingSources => ({
+    memory: options.memory,
+    organizationId: options.organizationId,
+    timeZone: timeZone(),
+    ...(at ? { now: () => at } : options.brief?.now ? { now: options.brief.now } : {}),
+    ...(options.marketing?.noSalesDays !== undefined ? { noSalesDays: options.marketing.noSalesDays } : {}),
+    ...(options.leads ? { leads: () => options.leads!.refresh() } : {}),
+  });
   const askSources = (): AskSources => ({
     memory: options.memory,
     organizationId: options.organizationId,
@@ -665,6 +683,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.files ? { files: options.files } : {}),
     ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecardReport: () => options.leads!.scorecard() } : {}),
     ...(options.moneyList ? { moneyListReport: () => options.moneyList!.list(10) } : {}),
+    marketingReport: () => readMarketingReturn(marketingSources()),
   });
   return {
     async reason(): Promise<Required<ReasonPass>> {
@@ -711,6 +730,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.brief?.pace ? { pace: options.brief.pace } : {}),
           ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecard: (day: string) => options.leads!.briefScorecard(day) } : {}),
           ...(options.moneyList ? { moneyList: () => options.moneyList!.brief() } : {}),
+          marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
         },
         date,
       );
@@ -730,6 +750,12 @@ export function brainOperations(options: BrainAppOptions) {
         ),
       };
     },
+    /**
+     * Which marketing brings in sales: spend, orders the store traced to each channel and campaign, return on ad spend
+     * and cost per order beside what each platform reports, for the last 7 and 28 days. Read-only: nothing at an ad
+     * platform is changed.
+     */
+    marketingReturn: async () => ({ marketing: await readMarketingReturn(marketingSources(now())) }),
     ask: async (question: unknown) => ({ answer: await readAnswer(askSources(), questionFrom(question)) }),
     /** The lead desk's leads, latest first seen first, optionally of some statuses, with its summary and settings. Read-only toward customers. */
     async leads(rawStatus: string | null, rawLimit: string | null) {

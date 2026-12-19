@@ -647,6 +647,9 @@ describe("the money list's helpers", () => {
     const now = new Date(NOW);
     const route = routeQuestion("What should we do today to make money?", { now, timeZone: TZ });
     expect(route).toMatchObject({ kind: "intent", intent: "money_list" });
+    // A money question that names ads or marketing is about marketing return; one about the lead scorecard stays there.
+    const intent = (q: string) => { const r = routeQuestion(q, { now, timeZone: TZ }); return r.kind === "intent" ? r.intent : r.kind; };
+    expect(["which ads drive sales?", "who should we call today?", "how are we doing on leads conversion?", "quick wins from our marketing?"].map(intent)).toEqual(["marketing_return", "money_list", "lead_scorecard", "marketing_return"]);
     const list = buildMoneyList(input({ limit: 3 }));
     const answer = answerQuestion("What should we do today to make money?", route, { organizationId: ORG, timeZone: TZ, generatedAt: NOW, moneyList: list });
     expect(answer.status).toBe("answered");

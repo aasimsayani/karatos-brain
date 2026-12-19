@@ -16,8 +16,10 @@ import {
   type AskData,
   type LeadScorecard,
   type MoneyList,
+  type MarketingReturn,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
+import { readMarketingReturn } from "./marketing-return.js";
 import { readSalesPace } from "./sales-pace.js";
 
 /**
@@ -35,6 +37,8 @@ export interface AskSources extends BriefSources {
   leadScorecardReport?: () => Promise<LeadScorecard>;
   /** The money list as of now, for "what should we do today to make money?". Absent: the answer says there is none. */
   moneyListReport?: () => Promise<MoneyList>;
+  /** The marketing return report as of now, for "is our advertising working?". Absent: worked out from the store alone, without leads. */
+  marketingReport?: () => Promise<MarketingReturn>;
 }
 
 /** Most events whose system is looked up to cite the findings in one answer. */
@@ -97,6 +101,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "money_list") {
     const moneyList = sources.moneyListReport ? await sources.moneyListReport() : undefined;
     return answerQuestion(question, route, { ...data, ...(moneyList ? { moneyList } : {}) });
+  }
+  if (intent === "marketing_return") {
+    const marketing = await (sources.marketingReport ? sources.marketingReport() : readMarketingReturn({ memory, organizationId, timeZone, now: () => now }));
+    return answerQuestion(question, route, { ...data, marketing });
   }
 
   if (intent === "sync_health") return answerQuestion(question, route, { ...data, ...(sources.sync ? { sync: sources.sync() } : {}) });

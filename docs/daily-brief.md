@@ -11,6 +11,8 @@ On an instance with the [money list](money-list.md), a **Money list** section co
 
 On an instance with the [lead desk](lead-desk.md), a **Leads** section comes before "Waiting on you": new inquiries past their reply time, those still waiting, and those gone quiet with a suggested follow-up, as the desk stood when the brief was built (`brief.leads`). If the desk can't be read, the brief is built without the section and the instance logs why. After it comes the [lead scorecard](lead-desk.md#the-scorecard) (`brief.leadScorecard`): on the store's first open day of the week a **Lead scorecard, weekly** section with last week against the week before, the last 28 days and the slowest channel and best-converting source; on other days one line on the last 28 days. It is worked out as of when the brief is built, and left out when the store had no leads in the last 56 days or the scorecard can't be worked out.
 
+On an instance with an ad connector (Google Ads, Meta Ads, TikTok Ads) or an email tool (Klaviyo, Mailchimp) synced, [marketing return](marketing-return.md) follows (`brief.marketing`): on the store's first open day of the week a **Marketing return, weekly** section with the last 7 days against the 7 before, the last 28 days by channel with the store's own figures beside each platform's claim, and the callouts (best and lowest return, spend with no sales, return fallen sharply); on other days one line on the last 7 days. It is left out when nothing has synced for it or it can't be worked out, and the instance logs why.
+
 The brief only reports what was synced. It never estimates a missing figure. When the instance has no data, the brief says so in words and shows no zeros.
 
 ## Where it comes from
@@ -19,7 +21,7 @@ The brief only reports what was synced. It never estimates a missing figure. Whe
 | --- | --- | --- |
 | Sales | `sale.completed` events (each one's `totalCents` and `channel`) and `sale.returned` events (the sum of each line's `refundCents`), dated by when they happened (`occurredAt`) | Every figure carries the ids of the events it was counted from and the systems (event sources) that sent them. Sales and refunds are cited separately |
 | Same day last week | The same events, for the store day 7 days earlier | The same citations |
-| Unusual | Open recommendations from `finance.payout-match`, `inventory.stock-agreement`, `clienteling.awaiting-reply`, `sales.high-return-rate` and `sales.online-pace`, plus the sync runner's last result for each connector | Each finding carries its recommendation id, the rule that raised it, and the event and signal ids in its provenance. Each sync problem names its system and, for a failure, the scrubbed error |
+| Unusual | Open recommendations from `finance.payout-match`, `inventory.stock-agreement`, `clienteling.awaiting-reply`, `sales.high-return-rate`, `sales.online-pace` and `marketing.spend-without-sales`, plus the sync runner's last result for each connector | Each finding carries its recommendation id, the rule that raised it, and the event and signal ids in its provenance. Each sync problem names its system and, for a failure, the scrubbed error |
 | Waiting on you | Every other recommendation raised in the 14 days before the morning after the day that nobody has accepted, rejected or overridden | The recommendation id and its provenance |
 
 Connector events don't carry a channel on returns, so in the channel breakdown refunds are listed under `returns`. The system breakdown shows which system each refund came from.

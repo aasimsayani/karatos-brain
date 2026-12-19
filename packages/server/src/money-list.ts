@@ -177,12 +177,3 @@ export function moneyListContext(service: Pick<MoneyListService, "list">): (requ
     return `The money list as of ${list.generatedAt} (expected values; every next step is a suggestion, nothing is sent):\n${list.text}`;
   };
 }
-
-/** Several context sources as one: each that has something to say, in order, separated by a blank line. */
-export function combinedContext(...sources: ((request: string) => Promise<string | null>)[]): (request: string) => Promise<string | null> {
-  return async (request) => {
-    const parts = await Promise.all(sources.map((s) => s(request).catch(() => null)));
-    const known = parts.filter((p): p is string => p !== null && p !== "");
-    return known.length ? known.join("\n\n") : null;
-  };
-}

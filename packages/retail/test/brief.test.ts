@@ -381,7 +381,7 @@ describe("buildDailyBrief: unusual and waiting", () => {
   });
 
   it("knows each rule by the ids it raises", () => {
-    expect(BRIEF_UNUSUAL_RULES.map((r) => r.rule)).toEqual(["finance.payout-match", "inventory.stock-agreement", "clienteling.awaiting-reply", "sales.high-return-rate", "sales.online-pace"]);
+    expect(BRIEF_UNUSUAL_RULES.map((r) => r.rule)).toEqual(["finance.payout-match", "inventory.stock-agreement", "clienteling.awaiting-reply", "sales.high-return-rate", "sales.online-pace", "marketing.spend-without-sales"]);
     expect(ruleOf("rec_sales_pace_online_2026-11-18")).toBe("sales.online-pace");
     expect(ruleOf("rec_finance_payout_missing_stripe_2026-11-18")).toBe("finance.payout-match");
     expect(ruleOf("rec_finance_cash_gap_2026-11-18")).toBeUndefined();

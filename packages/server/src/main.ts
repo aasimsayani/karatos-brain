@@ -28,7 +28,8 @@ import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
 import { createLeadDesk, leadDeskContext } from "./lead-desk.js";
-import { combinedContext, createMoneyList, moneyListContext } from "./money-list.js";
+import { createMoneyList, moneyListContext } from "./money-list.js";
+import { combinedContext, marketingReturnContext, readBriefMarketing, readMarketingReturn } from "./marketing-return.js";
 
 const startedAt = new Date();
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -80,6 +81,8 @@ const pipeline = createInstancePipeline({
   modelReasoner: claude.reasoner,
   // Online sales well below a normal day by this time raise a finding and a signal, once a day. See docs/sales-pace.md.
   salesPace: { timeZone: config.STORE_TIME_ZONE, settings: instancePaceSettings(config) },
+  // A paid ad channel spending MARKETING_NO_SALES_DAYS days in a row with no order traced to it is signalled once a day. See docs/marketing-return.md.
+  marketingReturn: { timeZone: config.STORE_TIME_ZONE, noSalesDays: config.MARKETING_NO_SALES_DAYS },
 });
 
 // Scheduled reasoning keeps findings fresh on its own: after each sync round that brings new events, before the
@@ -156,6 +159,15 @@ const moneyList = createMoneyList({
   settings: { occasionLeadDays: config.OCCASION_LEAD_DAYS, appraisalUpdateYears: config.APPRAISAL_UPDATE_YEARS, pickupDueDays: config.REPAIR_PICKUP_REMINDER_DAYS },
   leads: () => leadDesk.refresh(),
 });
+// Marketing return: spend, orders traced to each channel and campaign, and the platforms' own claims, read from what the
+// connectors already bring in, with the lead desk's leads by where they came in. Read-only. See docs/marketing-return.md.
+const marketingSources = {
+  memory,
+  organizationId: config.ORGANIZATION_ID,
+  timeZone: config.STORE_TIME_ZONE,
+  noSalesDays: config.MARKETING_NO_SALES_DAYS,
+  leads: () => leadDesk.refresh(),
+};
 
 // Each turned-on connector that has its settings syncs on a schedule. Skipped ones are named with what they're missing, never with values.
 const { connectors, skipped } = scheduledConnectors(config.ENABLED_INTEGRATIONS, process.env, { memory, organizationId: config.ORGANIZATION_ID });
@@ -241,8 +253,9 @@ const agentRuntime =
         allowedUsers: runtimeAllowed,
         channels: config.AGENT_RUNTIME_CHANNELS,
         maxRequestsPerHour: config.AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR,
-        // A request about leads gets the lead desk's summary beside it, and one about bringing in money the money list, read-only.
-        context: combinedContext(leadDeskContext(leadDesk), moneyListContext(moneyList)),
+        // A request about leads gets the lead desk's summary beside it, read-only.
+        // A request about ads, campaigns or marketing gets marketing return beside it, and one about bringing in money the money list, read-only.
+        context: combinedContext(leadDeskContext(leadDesk), marketingReturnContext(() => readMarketingReturn(marketingSources)), moneyListContext(moneyList)),
       })
     : null;
 console.log(
@@ -318,10 +331,12 @@ const server = createServer(
     leads: leadDesk,
     // /v1/money-list, the brief's Money list section and "what should we do today to make money?". Instance key only; sends nothing.
     moneyList,
+    // GET /v1/marketing/return, the brief's marketing section and marketing questions: MARKETING_NO_SALES_DAYS and the store's hours.
+    marketing: { noSalesDays: config.MARKETING_NO_SALES_DAYS, storeHours },
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
-    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS },
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS },
     // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has. Instance key only.
     readiness: {
       setup: readinessSetup(existsSync(manifestPath) ? parseManifest(JSON.parse(readFileSync(manifestPath, "utf8"))) : null, process.env, config.ENABLED_INTEGRATIONS, webhookRouteStatus(webhooks)),
@@ -380,7 +395,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), moneyList: () => moneyList.brief() }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief() }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),
