@@ -500,7 +500,16 @@ export function instanceRetailLimits(config: Pick<InstanceConfig, RetailLimitSet
 }
 
 /** The rule settings a store can tune, as GET /v1/support/status lists them. */
-export type TunableSetting = "AWAITING_REPLY_HOURS" | "BENCH_STAGE_LIMIT_DAYS" | "BENCH_METAL_LOSS_PERCENT" | "BENCH_LABOR_RATE" | "BENCH_DAILY_HOURS" | "SALES_PACE_ALERT_PERCENT" | RetailLimitSetting;
+export type TunableSetting =
+  | "AWAITING_REPLY_HOURS"
+  | "BENCH_STAGE_LIMIT_DAYS"
+  | "BENCH_METAL_LOSS_PERCENT"
+  | "BENCH_LABOR_RATE"
+  | "BENCH_DAILY_HOURS"
+  | "SALES_PACE_ALERT_PERCENT"
+  | "LEAD_REPLY_TARGET_HOURS"
+  | "LEAD_QUIET_DAYS"
+  | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
 function jewelerLimit(figures: JewelerFigures, fallback: number, scale: number): SupportLimit {
@@ -531,6 +540,8 @@ export function instanceLimits(
     BENCH_LABOR_RATE: jewelerLimit(config.BENCH_LABOR_RATE, PRODUCTION_LABOR_RATE_CENTS, 100),
     BENCH_DAILY_HOURS: jewelerLimit(config.BENCH_DAILY_HOURS, PRODUCTION_DAILY_HOURS, 1),
     SALES_PACE_ALERT_PERCENT: plain(config.SALES_PACE_ALERT_PERCENT, PACE_ALERT_SHARE * 100),
+    LEAD_REPLY_TARGET_HOURS: plain(config.LEAD_REPLY_TARGET_HOURS, LEAD_REPLY_TARGET_HOURS),
+    LEAD_QUIET_DAYS: plain(config.LEAD_QUIET_DAYS, LEAD_QUIET_DAYS),
     ...retail,
   };
 }

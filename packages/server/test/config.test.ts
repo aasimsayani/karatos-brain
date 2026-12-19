@@ -353,6 +353,8 @@ describe("tunable limits for support", () => {
       "BENCH_LABOR_RATE",
       "BENCH_DAILY_HOURS",
       "SALES_PACE_ALERT_PERCENT",
+      "LEAD_REPLY_TARGET_HOURS",
+      "LEAD_QUIET_DAYS",
       "INVENTORY_AGED_DAYS",
       "REPAIR_PICKUP_REMINDER_DAYS",
       "REPAIR_UNCLAIMED_DAYS",

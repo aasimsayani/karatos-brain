@@ -2,6 +2,7 @@ import type { DocSearchHit, Feedback, FileSearchHit, Recommendation, StoredEvent
 import { dollars } from "./department.js";
 import { PACE_SALE_TYPES, paceAnswer, type SalesPaceReport } from "./sales-pace.js";
 import type { LeadDeskSummary, LeadLine } from "./lead-desk.js";
+import { asksLeadScorecard, type LeadScorecard } from "./lead-scorecard.js";
 import {
   addDays,
   BRIEF_OPEN_LOOKBACK_DAYS,
@@ -42,7 +43,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "sales" | "pace" | "payouts" | "stock" | "leads" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -63,6 +64,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "payouts", example: "Which payouts are late?", answers: "payouts that are late, short, missing, failed or still pending" },
   { intent: "stock", example: "What's low on stock?", answers: "items to reorder and items whose stock counts disagree between systems" },
   { intent: "leads", example: "What leads are waiting?", answers: "new inquiries from forms, messages, missed calls and bookings: past due for a first reply, waiting, or gone quiet" },
+  { intent: "lead_scorecard", example: "How are we doing on leads?", answers: "how well inquiries turn into sales: leads in, first reply times, answered within target, gone quiet, won and won revenue, by channel and kind, against the period before" },
   { intent: "awaiting_reply", example: "Who is waiting on a reply?", answers: "customers who wrote or called and haven't heard back" },
   { intent: "open_recommendations", example: "What's waiting on me?", answers: "open recommendations, highest dollar impact first" },
   { intent: "sync_health", example: "Is everything syncing?", answers: "connectors that failed, went stale, haven't run or aren't syncing" },
@@ -81,6 +83,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   payouts: ["payout.updated", "balance.transaction_recorded", "payment.charge_updated", "payment.refund_updated"],
   stock: ["inventory.counted", "inventory.received", "inventory.adjusted", "product.updated"],
   leads: ["forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked"],
+  lead_scorecard: ["forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked"],
   awaiting_reply: ["communication.message_logged", "communication.call_logged"],
   open_recommendations: [],
   sync_health: [],
@@ -193,6 +196,8 @@ export function fileSearchText(question: string): string {
 }
 
 function intentOf(text: string): AskIntent | null {
+  // "How are we doing on leads?" is about the scorecard, before the words that name the lead desk itself.
+  if (asksLeadScorecard(text)) return "lead_scorecard";
   return INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
 }
 
@@ -357,6 +362,8 @@ export interface AskData {
   pace?: SalesPaceReport;
   /** For leads: the lead desk as it stands now. Absent when the instance has no lead desk. */
   leads?: LeadDeskSummary;
+  /** For lead_scorecard: the lead scorecard as of now. Absent when the instance has no lead desk. */
+  leadScorecard?: LeadScorecard;
 }
 
 /** One number in an answer, with the events and systems it was counted from. */
@@ -400,6 +407,8 @@ export interface AskAnswer {
   pace?: SalesPaceReport;
   /** For leads: the lead desk as it stands now. */
   leads?: LeadDeskSummary;
+  /** For lead_scorecard: the whole scorecard the answer is drawn from. */
+  leadScorecard?: LeadScorecard;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   notes: string[];
@@ -729,6 +738,25 @@ function answerLeads(question: string, data: AskData, period: AskPeriod | undefi
   return { ...answer, leads, facts, text: [leads.text, ...answer.notes].join("\n") };
 }
 
+function answerLeadScorecard(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "lead_scorecard", "answered"), ...(period ? { period } : {}) };
+  const card = data.leadScorecard;
+  if (!card) return { ...answer, status: "no_data", text: "The lead desk isn't set up on this instance, so there is no lead scorecard." };
+  if (period) answer.notes.push(`The scorecard covers each week and the last 28 days; the period asked about (${period.label}) doesn't narrow it.`);
+  const t = card.trailing.current;
+  if (t.overall.leads === 0 && card.trailing.previous.overall.leads === 0 && !data.latestSynced) {
+    return { ...answer, status: "no_data", leadScorecard: card, text: "Nothing has synced for that yet: no forms, messages, calls or bookings have come into this instance." };
+  }
+  const facts: AskFact[] = [];
+  const citation = t.citation;
+  if (has(citation)) {
+    facts.push({ label: "leads in, last 28 days", value: t.overall.leads, unit: "count", citation });
+    facts.push({ label: "leads won, last 28 days", value: t.overall.won.count, unit: "count", citation });
+    facts.push({ label: "won revenue, last 28 days", value: t.overall.won.cents, unit: "cents", citation });
+  }
+  return { ...answer, leadScorecard: card, facts, text: [card.text, ...answer.notes].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 /** Answers a routed question from the data the server read for it. Pure: the same input always gives the same answer. */
@@ -744,6 +772,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
   if (intent === "sync_health") return answerSync(question, data, period);
   if (intent === "docs") return answerDocs(question, data);
   if (intent === "files") return answerFiles(question, data);
+  if (intent === "lead_scorecard") return answerLeadScorecard(question, data, period);
   if (intent === "leads") return { ...answerLeads(question, data, period), ...(period ? { period } : {}) };
   const answer = answerFindings(question, intent, data, period);
   return period ? { ...answer, period } : answer;

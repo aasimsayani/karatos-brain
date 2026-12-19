@@ -7,7 +7,7 @@ Each morning an instance builds a short summary of the store's previous day from
 3. **Anything unusual.** These are open findings of the payout, stock-count, waiting-customer and return-rate rules, plus any connector that failed, went stale, hasn't run or isn't syncing.
 4. **Recommendations waiting on you.** These are the other open recommendations, with the highest dollar impact first.
 
-On an instance with the [lead desk](lead-desk.md), a **Leads** section comes before "Waiting on you": new inquiries past their reply time, those still waiting, and those gone quiet with a suggested follow-up, as the desk stood when the brief was built (`brief.leads`). If the desk can't be read, the brief is built without the section and the instance logs why.
+On an instance with the [lead desk](lead-desk.md), a **Leads** section comes before "Waiting on you": new inquiries past their reply time, those still waiting, and those gone quiet with a suggested follow-up, as the desk stood when the brief was built (`brief.leads`). If the desk can't be read, the brief is built without the section and the instance logs why. After it comes the [lead scorecard](lead-desk.md#the-scorecard) (`brief.leadScorecard`): on the store's first open day of the week a **Lead scorecard, weekly** section with last week against the week before, the last 28 days and the slowest channel and best-converting source; on other days one line on the last 28 days. It is worked out as of when the brief is built, and left out when the store had no leads in the last 56 days or the scorecard can't be worked out.
 
 The brief only reports what was synced. It never estimates a missing figure. When the instance has no data, the brief says so in words and shows no zeros.
 

@@ -176,8 +176,8 @@ describe("support access: which routes the support key reaches", () => {
     expect(await res.json()).toEqual({ error: SUPPORT_KEY_REFUSAL });
     expect(read).toEqual([]);
     expect((await call("/v1/thresholds/suggestions", { auth: INSTANCE_KEY })).status).toBe(200);
-    // One read each for replies, bench work, stock, customers and finance.
-    expect(read).toEqual([ORG, ORG, ORG, ORG, ORG]);
+    // One read each for replies, bench work, stock, customers, finance and leads.
+    expect(read).toEqual([ORG, ORG, ORG, ORG, ORG, ORG]);
   });
 
   it("turns the support key down on a search of the business's files, before searching", async () => {
@@ -414,6 +414,8 @@ describe("GET /v1/support/status", () => {
         BENCH_LABOR_RATE: { value: 50, default: 45, isDefault: false, jewelers: 1 },
         BENCH_DAILY_HOURS: { value: 6, default: 6, isDefault: true, jewelers: 0 },
         SALES_PACE_ALERT_PERCENT: { value: 50, default: 50, isDefault: true },
+        LEAD_REPLY_TARGET_HOURS: { value: 2, default: 2, isDefault: true },
+        LEAD_QUIET_DAYS: { value: 3, default: 3, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

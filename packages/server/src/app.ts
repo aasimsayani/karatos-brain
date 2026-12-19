@@ -1,7 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
 import { COLLAB_CONVERSATION_STATUSES, collabStepView, LEAD_CLOSE_NOTE_MAX, LEAD_STATUSES, type LeadStatus, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
-import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type PaceSettings } from "@karatos/retail";
+import { addDays, ASK_MAX_QUESTION_CHARS, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type PaceSettings } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
 import type { FileSearch } from "./file-search.js";
@@ -116,7 +116,7 @@ export interface BrainAppOptions {
    */
   webhooks?: BrainWebhookSettings;
   /**
-   * The lead desk at GET /v1/leads, GET /v1/leads/:id and POST /v1/leads/:id/close, a Leads section in the daily
+   * The lead desk at GET /v1/leads, GET /v1/leads/scorecard, GET /v1/leads/:id and POST /v1/leads/:id/close, a Leads section and the lead scorecard in the daily
    * brief, and lead questions to /v1/ask. Read-only toward customers: nothing is drafted or sent. Instance key only.
    * Without it those routes answer 503. See docs/lead-desk.md.
    */
@@ -540,6 +540,12 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
       /^\/v1\/leads$/,
       async (_req, _params, url) => [200, await ops.leads(url.searchParams.get("status"), url.searchParams.get("limit"))],
     ],
+    // Before /v1/leads/:id, which the same path would match. Instance key only: it is worked out from the store's own leads.
+    [
+      "GET",
+      /^\/v1\/leads\/scorecard$/,
+      async (_req, _params, url) => [200, await ops.leadScorecard(url.searchParams.get("weeks"))],
+    ],
     [
       "GET",
       /^\/v1\/leads\/([^/]+)$/,
@@ -612,7 +618,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.brief?.pace ? { pace: options.brief.pace } : {}),
     ...(options.docs ? { docs: options.docs } : {}),
     ...(options.files ? { files: options.files } : {}),
-    ...(options.leads ? { leads: () => options.leads!.summary() } : {}),
+    ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecardReport: () => options.leads!.scorecard() } : {}),
   });
   return {
     async reason(): Promise<Required<ReasonPass>> {
@@ -657,7 +663,7 @@ export function brainOperations(options: BrainAppOptions) {
           now: () => at,
           ...(options.brief?.sync ? { sync: options.brief.sync } : {}),
           ...(options.brief?.pace ? { pace: options.brief.pace } : {}),
-          ...(options.leads ? { leads: () => options.leads!.summary() } : {}),
+          ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecard: (day: string) => options.leads!.briefScorecard(day) } : {}),
         },
         date,
       );
@@ -689,6 +695,13 @@ export function brainOperations(options: BrainAppOptions) {
       if (!/^\d+$/.test(rawLimit ?? "50") || limit < 1 || limit > LEADS_MAX_LIMIT) throw new HttpError(400, `limit must be a whole number from 1 to ${LEADS_MAX_LIMIT}`);
       const { leads, summary } = await desk.list(statuses ? { status: statuses as LeadStatus[] } : {}, limit);
       return { leads, summary, settings: desk.settings };
+    },
+    /** The lead scorecard: how the store turns inquiries into sales, by week and over the last 28 days. Read-only. */
+    async leadScorecard(rawWeeks: string | null) {
+      const desk = leadDesk(options);
+      const weeks = rawWeeks === null ? SCORECARD_DEFAULT_WEEKS : Number(rawWeeks);
+      if (!/^\d+$/.test(rawWeeks ?? "1") || weeks < 1 || weeks > SCORECARD_MAX_WEEKS) throw new HttpError(400, `weeks must be a whole number from 1 to ${SCORECARD_MAX_WEEKS}`);
+      return { scorecard: await desk.scorecard(weeks) };
     },
     /**
      * The passages closest to a query, with where each came from and its score. Read-only. `corpus` picks

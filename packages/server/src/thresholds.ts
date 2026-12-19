@@ -13,9 +13,12 @@ import {
   dailyPaceShares,
   daysBetween,
   dayBounds,
+  detectLeads,
   INVENTORY_AGED_DAYS,
   INVOICE_OVERDUE_DAYS,
   latestBySubject,
+  LEAD_REPLY_TARGET_HOURS,
+  LEAD_SIGNAL_KINDS,
   localDay,
   PACE_ALERT_SHARE,
   PACE_BASELINE_WEEKS,
@@ -53,6 +56,7 @@ export const CALIBRATED_SETTINGS = [
   "INVOICE_OVERDUE_DAYS",
   "CASH_DEPOSIT_LAG_DAYS",
   "SALES_PACE_ALERT_PERCENT",
+  "LEAD_REPLY_TARGET_HOURS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -99,6 +103,8 @@ export interface ThresholdSettings {
   retailLimits?: RetailDayLimits;
   /** SALES_PACE_ALERT_PERCENT. Absent: 50. */
   salesPaceAlertPercent?: number;
+  /** LEAD_REPLY_TARGET_HOURS. Absent: 2. */
+  leadReplyTargetHours?: number;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -581,6 +587,33 @@ export function cashDepositLags(signals: readonly Signal[], from: string, to: st
 }
 
 // ---------------------------------------------------------------------------
+// Leads
+
+/** How long a lead waited for its first reply: open hours to the reply, or, unanswered, to its win, its close or now. */
+interface LeadWait {
+  hours: number;
+  answered: boolean;
+}
+
+/**
+ * Every lead first seen in the period that needed a first reply, as the lead desk works leads out (see
+ * docs/lead-desk.md): open hours on the store's clock from first seen to the store's first answer. A lead that
+ * began with the customer booking a time needs no reply and is left out. An unanswered lead counts up to the
+ * purchase that won it, a close, or now, whichever came first.
+ */
+export function leadReplyWaits(signals: readonly Signal[], from: string, to: string, hours: StoreHours): LeadWait[] {
+  const lookbackDays = Math.max(1, Math.ceil((Date.parse(to) - Date.parse(from)) / DAY_MS) + 1);
+  return detectLeads(signals, "calibration", to, { storeHours: hours, lookbackDays })
+    .filter((l) => l.replyDueAt !== null && inPeriod(l.firstSeenAt, from, to))
+    .sort((a, b) => a.firstSeenAt.localeCompare(b.firstSeenAt) || a.id.localeCompare(b.id))
+    .map((l) =>
+      l.firstReplyBusinessHours !== null
+        ? { hours: l.firstReplyBusinessHours, answered: true }
+        : { hours: businessHoursBetween(l.firstSeenAt, l.won?.at ?? l.closedAt ?? to, hours), answered: false },
+    );
+}
+
+// ---------------------------------------------------------------------------
 // The report
 
 /** The signal kinds each rule's history is read from. */
@@ -605,6 +638,8 @@ export interface ThresholdInput {
   saleEvents?: readonly StoredEvent[];
   /** The store day of the first sale the instance has, so a week before it isn't read as a week without sales. */
   firstSaleDay?: string | null;
+  /** LEAD_SIGNAL_KINDS, for LEAD_REPLY_TARGET_HOURS. Absent: none. */
+  leadSignals?: Signal[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -828,6 +863,24 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  const leadWaits = leadReplyWaits(input.leadSignals ?? [], from, to, settings.storeHours);
+  suggestions.push(
+    suggestion({
+      setting: "LEAD_REPLY_TARGET_HOURS",
+      unit: "business hours",
+      current: settings.leadReplyTargetHours ?? LEAD_REPLY_TARGET_HOURS,
+      sample: leadWaits.filter((w) => w.answered).map((w) => w.hours),
+      judged: leadWaits.map((w) => w.hours),
+      // A lead goes past due once its wait passes the target.
+      raises: (hours, target) => hours > target,
+      suggest: (p90) => clamp(Math.ceil(p90), REPLY_HOURS_RANGE),
+      shown: round1,
+      what: "new leads that needed a first reply",
+      basis: `Open hours, on the store's clock, from when the lead desk first saw a new inquiry (a form, a message, a missed call) to the store's first answer, for leads first seen in the period and answered; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, rounded up to a whole hour, from 1 to 72. It is what the store manages now; a shorter target can be the better goal.`,
+      tooFew: "answered leads",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -847,12 +900,13 @@ export async function readThresholdSuggestions(
   now: string,
   days: number = THRESHOLD_DEFAULT_DAYS,
 ): Promise<ThresholdReport> {
-  const [replySignals, benchSignals, stockSignals, customerSignals, financeSignals] = await Promise.all([
+  const [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals] = await Promise.all([
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, REPLY_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, BENCH_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, STOCK_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, CUSTOMER_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, FINANCE_KINDS),
+    memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, LEAD_SIGNAL_KINDS),
   ]);
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
@@ -871,11 +925,12 @@ export async function readThresholdSuggestions(
     stockSignals: own(stockSignals),
     customerSignals: own(customerSignals),
     financeSignals: own(financeSignals),
+    leadSignals: own(leadSignals),
     saleEvents: sales.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, sales].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, sales].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }
