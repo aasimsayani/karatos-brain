@@ -176,8 +176,8 @@ describe("support access: which routes the support key reaches", () => {
     expect(await res.json()).toEqual({ error: SUPPORT_KEY_REFUSAL });
     expect(read).toEqual([]);
     expect((await call("/v1/thresholds/suggestions", { auth: INSTANCE_KEY })).status).toBe(200);
-    // One read each for replies, bench work, stock, customers, finance and leads.
-    expect(read).toEqual([ORG, ORG, ORG, ORG, ORG, ORG]);
+    // One read each for replies, bench work, stock, customers, finance, leads and custom quotes.
+    expect(read).toEqual([ORG, ORG, ORG, ORG, ORG, ORG, ORG]);
   });
 
   it("turns the support key down on a search of the business's files, before searching", async () => {
@@ -434,6 +434,7 @@ describe("GET /v1/support/status", () => {
         STRUCTURING_REVIEW_DAYS: { value: 30, default: 30, isDefault: true },
         WARRANTY_REVIEW_DAYS: { value: 90, default: 90, isDefault: true },
         REORDER_SALES_DAYS: { value: 60, default: 60, isDefault: true },
+        CUSTOM_QUOTE_FOLLOWUP_DAYS: { value: 3, default: 3, isDefault: true },
       },
       departments: ["sales", "inventory"],
       integrations: [

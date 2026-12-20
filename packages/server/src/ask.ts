@@ -16,6 +16,7 @@ import {
   type AskData,
   type LeadScorecard,
   type MoneyList,
+  type CustomFunnel,
   type MarketingReturn,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
@@ -37,6 +38,8 @@ export interface AskSources extends BriefSources {
   leadScorecardReport?: () => Promise<LeadScorecard>;
   /** The money list as of now, for "what should we do today to make money?". Absent: the answer says there is none. */
   moneyListReport?: () => Promise<MoneyList>;
+  /** The custom deal funnel as of now, for "how are custom deals converting?". Absent: the answer says there is none. */
+  customFunnelReport?: () => Promise<CustomFunnel>;
   /** The marketing return report as of now, for "is our advertising working?". Absent: worked out from the store alone, without leads. */
   marketingReport?: () => Promise<MarketingReturn>;
 }
@@ -98,6 +101,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
     return answerQuestion(question, route, { ...data, latestSynced, ...(leadScorecard ? { leadScorecard } : {}) });
   }
 
+  if (intent === "custom_funnel") {
+    const customFunnel = sources.customFunnelReport ? await sources.customFunnelReport() : undefined;
+    return answerQuestion(question, route, { ...data, ...(customFunnel ? { customFunnel } : {}) });
+  }
   if (intent === "money_list") {
     const moneyList = sources.moneyListReport ? await sources.moneyListReport() : undefined;
     return answerQuestion(question, route, { ...data, ...(moneyList ? { moneyList } : {}) });

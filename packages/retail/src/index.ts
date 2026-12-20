@@ -14,7 +14,7 @@ import {
   upcomingOccasionsReasoner,
 } from "./departments/clienteling.js";
 import { compliance, DIAMOND_WARRANTY_RULE, diamondWarrantyReasoner, STRUCTURING_WATCH_RULE, structuringWatchReasoner } from "./departments/compliance.js";
-import { CUSTOM_ORDER_PROGRESS_RULE, customOrderProgressReasoner, customOrders } from "./departments/custom-orders.js";
+import { CUSTOM_ORDER_PROGRESS_RULE, CUSTOM_QUOTE_FOLLOW_UP_RULE, customOrderProgressReasoner, customOrders, customQuoteFollowUpReasoner } from "./departments/custom-orders.js";
 import { CASH_DEPOSITS_RULE, cashDepositsReasoner, finance, OVERDUE_RECEIVABLES_RULE, overdueReceivablesReasoner } from "./departments/finance.js";
 import { AGED_STOCK_RULE, agedStockReasoner, inventory, REORDER_RULE, reorderReasoner } from "./departments/inventory.js";
 import { CAMPAIGN_RETURN_RULE, campaignReturnReasoner, marketing } from "./departments/marketing.js";
@@ -35,6 +35,7 @@ export * from "./lead-desk.js";
 export * from "./lead-scorecard.js";
 export * from "./money-list.js";
 export * from "./marketing-return.js";
+export * from "./custom-funnel.js";
 export * from "./durable-history.js";
 export {
   DEFAULT_PAYOUT_SCHEDULE_DAYS,
@@ -98,7 +99,18 @@ export {
   CUSTOM_ORDER_AT_RISK_DAYS,
   CUSTOM_ORDER_PROGRESS_RULE,
   CUSTOM_ORDER_STALLED_DAYS,
+  CUSTOM_QUOTE_FOLLOWUP_DAYS,
+  CUSTOM_QUOTE_FOLLOW_UP_RULE,
+  CUSTOM_QUOTE_SIGNAL_KINDS,
+  CUSTOM_QUOTE_STATUSES,
+  QUOTE_CLOSE_RATE,
   customOrderProgressReasoner,
+  customQuoteFollowUpReasoner,
+  readQuotes,
+  type CustomQuoteSignal,
+  type CustomQuoteStatus,
+  type CustomQuoteStatusSignal,
+  type QuoteView,
 } from "./departments/custom-orders.js";
 export { APPRAISAL_UPDATE_RULE, APPRAISAL_UPDATE_YEARS, appraisalUpdateReasoner } from "./departments/appraisals.js";
 export { CAMPAIGN_MEASURE_DAYS, CAMPAIGN_RETURN_RULE, campaignReturnReasoner } from "./departments/marketing.js";
@@ -209,6 +221,8 @@ export interface RetailSettings {
   warrantyReviewDays?: number;
   /** REORDER_SALES_DAYS: how many days of recent sales inventory's reorder rule counts. */
   reorderSalesDays?: number;
+  /** CUSTOM_QUOTE_FOLLOWUP_DAYS: how many days a custom quote goes with no answer before custom orders says to follow it up. */
+  customQuoteFollowUpDays?: number;
 }
 
 /** The retail rules' day limits (and the appraisal update's years): every retail setting but the store's hours and the awaiting-reply wait. */
@@ -246,6 +260,7 @@ function configuredRules(settings: RetailSettings): Map<string, Reasoner> {
   if (settings.structuringReviewDays !== undefined) rules.set(STRUCTURING_WATCH_RULE, structuringWatchReasoner(settings.structuringReviewDays));
   if (settings.warrantyReviewDays !== undefined) rules.set(DIAMOND_WARRANTY_RULE, diamondWarrantyReasoner(settings.warrantyReviewDays));
   if (settings.reorderSalesDays !== undefined) rules.set(REORDER_RULE, reorderReasoner(settings.reorderSalesDays));
+  if (settings.customQuoteFollowUpDays !== undefined) rules.set(CUSTOM_QUOTE_FOLLOW_UP_RULE, customQuoteFollowUpReasoner(settings.customQuoteFollowUpDays));
   return rules;
 }
 

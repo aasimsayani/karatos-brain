@@ -9,6 +9,8 @@ import {
   CUSTOM_LATE_STAGES,
   CUSTOM_ORDER_AT_RISK_DAYS,
   CUSTOM_ORDER_STALLED_DAYS,
+  CUSTOM_QUOTE_FOLLOWUP_DAYS,
+  CUSTOM_QUOTE_SIGNAL_KINDS,
   customerLinks,
   dailyPaceShares,
   daysBetween,
@@ -31,6 +33,7 @@ import {
   REPAIR_UNCLAIMED_DAYS,
   REPLY_BUSINESS_HOURS,
   REPLY_LOOKBACK_DAYS,
+  readQuotes,
   value,
   VIP_LAPSED_DAYS,
   VIP_LIFETIME_CENTS,
@@ -61,6 +64,7 @@ export const CALIBRATED_SETTINGS = [
   "SALES_PACE_ALERT_PERCENT",
   "LEAD_REPLY_TARGET_HOURS",
   "MARKETING_NO_SALES_DAYS",
+  "CUSTOM_QUOTE_FOLLOWUP_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -96,6 +100,7 @@ const OVERDUE_DAYS_RANGE = { min: 1, max: 365 };
 const DEPOSIT_LAG_RANGE = { min: 1, max: 14 };
 const PACE_PERCENT_RANGE = { min: 10, max: 90 };
 const NO_SALES_DAYS_RANGE = { min: 2, max: 56 };
+const QUOTE_FOLLOWUP_RANGE = { min: 1, max: 30 };
 
 const DAY_MS = 86_400_000;
 
@@ -621,6 +626,26 @@ export function leadReplyWaits(signals: readonly Signal[], from: string, to: str
     );
 }
 
+/** One quote's wait for the customer's answer, in whole days. */
+interface QuoteWait {
+  days: number;
+  answered: boolean;
+}
+
+/**
+ * Every quote sent in the period, as the quote follow-up rule reads quotes (see docs/custom-funnel.md): whole days
+ * from when it was first sent to the customer accepting or declining it, or, unanswered, to when it ran out or to now.
+ */
+export function quoteWaits(signals: readonly Signal[], from: string, to: string): QuoteWait[] {
+  return [...readQuotes(signals, to).values()]
+    .filter((q) => inPeriod(q.sentAt, from, to))
+    .sort((a, b) => a.sentAt.localeCompare(b.sentAt) || a.quoteId.localeCompare(b.quoteId))
+    .map((q) => {
+      const answered = q.state === "accepted" || q.state === "declined";
+      return { days: daysBetween(q.sentAt, q.answeredAt ?? to), answered };
+    });
+}
+
 // ---------------------------------------------------------------------------
 // The report
 
@@ -650,6 +675,8 @@ export interface ThresholdInput {
   leadSignals?: Signal[];
   /** Ad platforms' daily campaign rows over the period, for MARKETING_NO_SALES_DAYS, with saleEvents. Absent: none. */
   adEvents?: readonly StoredEvent[];
+  /** CUSTOM_QUOTE_SIGNAL_KINDS, for CUSTOM_QUOTE_FOLLOWUP_DAYS. Absent: none. */
+  quoteSignals?: Signal[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -910,6 +937,24 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  const quotes = quoteWaits(input.quoteSignals ?? [], from, to);
+  suggestions.push(
+    suggestion({
+      setting: "CUSTOM_QUOTE_FOLLOWUP_DAYS",
+      unit: "days",
+      current: limits.customQuoteFollowUpDays ?? CUSTOM_QUOTE_FOLLOWUP_DAYS,
+      sample: quotes.filter((q) => q.answered).map((q) => q.days),
+      judged: quotes.map((q) => q.days),
+      // The rule raises a quote once it has waited this many days with no answer.
+      raises: (days, limit) => days >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), QUOTE_FOLLOWUP_RANGE),
+      shown: (n) => n,
+      what: "custom quotes sent in the period",
+      basis: `Whole days from a custom quote being sent to the customer accepting or declining it, for quotes sent in the period and answered; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from 1 to 30 days, so a quote is followed up once it has waited longer than nine in ten of the store's answered quotes took.`,
+      tooFew: "custom quotes the customer answered",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -929,13 +974,14 @@ export async function readThresholdSuggestions(
   now: string,
   days: number = THRESHOLD_DEFAULT_DAYS,
 ): Promise<ThresholdReport> {
-  const [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals] = await Promise.all([
+  const [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals] = await Promise.all([
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, REPLY_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, BENCH_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, STOCK_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, CUSTOMER_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, FINANCE_KINDS),
     memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, LEAD_SIGNAL_KINDS),
+    memory.recentSignals(organizationId, THRESHOLD_SIGNAL_LIMIT, CUSTOM_QUOTE_SIGNAL_KINDS),
   ]);
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
@@ -957,12 +1003,13 @@ export async function readThresholdSuggestions(
     customerSignals: own(customerSignals),
     financeSignals: own(financeSignals),
     leadSignals: own(leadSignals),
+    quoteSignals: own(quoteSignals),
     adEvents: ads.filter((e) => e.organizationId === organizationId),
     saleEvents: sales.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, sales, ads].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

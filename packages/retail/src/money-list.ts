@@ -5,6 +5,7 @@ import { ASSUMPTIONS, dollars, latestBySubject, value } from "./department.js";
 import { APPRAISAL_UPDATE_YEARS } from "./departments/appraisals.js";
 import { OCCASION_LEAD_DAYS, VIP_LAPSED_DAYS, VIP_LIFETIME_CENTS } from "./departments/clienteling.js";
 import { REPAIR_PICKUP_REMINDER_DAYS } from "./departments/repairs.js";
+import { CUSTOM_FUNNEL_RATES, type CustomFollowUp, type CustomFollowUpKind, type CustomRate, type CustomRateName } from "./custom-funnel.js";
 import { leadKindWords, stableDigest } from "./lead-desk.js";
 import { collectsOwnPayment, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
@@ -13,7 +14,9 @@ import { collectsOwnPayment, type PaceRead, type SalesPaceReport } from "./sales
  * bring in revenue today, built from what the instance already keeps: the
  * lead desk, sales pace's recoverable sales, repairs and custom orders ready
  * for pickup, invoices with a balance, occasions, wish-listed pieces back in
- * stock, insurance appraisals due an update and CRM deals set to close.
+ * stock, insurance appraisals due an update, CRM deals set to close, and the
+ * custom deal funnel's follow-ups (quotes with no answer or about to run out,
+ * accepted quotes with no deposit, custom leads with no quote).
  *
  * Each opportunity has an expected value (a base amount times a rate, both
  * named), an urgency from when it is due or runs out, and a score of value
@@ -103,7 +106,8 @@ export type MoneyRateName =
   | "occasion"
   | "backInStock"
   | "appraisalTakeUp"
-  | "dealClose";
+  | "dealClose"
+  | CustomRateName;
 
 /** The default rates. Each is a planning figure until the store's own data can say; only the lead win rate is learned today. */
 export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
@@ -117,6 +121,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   backInStock: { rate: 0.25, label: "of customers told a wish-listed piece is back buy it", from: "default" },
   appraisalTakeUp: { rate: ASSUMPTIONS.appraisalTakeUp.likely, label: "of customers offered an appraisal update take it", from: "default" },
   dealClose: { rate: 0.3, label: "of deals followed up near their close date close", from: "default" },
+  quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
+  depositCollect: CUSTOM_FUNNEL_RATES.depositCollect,
 };
 
 /** A repair inquiry's base when the store has no repair tickets to average: a typical repair, in cents. */
@@ -139,6 +145,10 @@ export const MONEY_SOURCES = [
   "back_in_stock",
   "appraisal_update",
   "deal_closing",
+  "quote_follow_up",
+  "quote_expiring",
+  "deposit_due",
+  "custom_lead_no_quote",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -283,6 +293,11 @@ export interface MoneyListInput {
   signals: readonly Signal[];
   /** The lead desk's leads, or null when the instance has no lead desk. */
   leads: readonly Lead[] | null;
+  /**
+   * The custom deal funnel's follow-ups and the rates they were valued with, or null (or absent) when the instance has
+   * no funnel. A lead the funnel follows up (it has a quote, or is listed for one) isn't also listed as gone quiet.
+   */
+  customFunnel?: { followUps: readonly CustomFollowUp[]; rates: Readonly<Record<CustomRateName, CustomRate>>; quotedLeadIds: readonly string[] } | null;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
@@ -516,6 +531,13 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  if (input.customFunnel) {
+    rates.quoteClose = { ...input.customFunnel.rates.quoteClose };
+    rates.depositCollect = { ...input.customFunnel.rates.depositCollect };
+  }
+  // Leads the custom funnel follows up more closely: their gone-quiet follow-up gives way to the quote's.
+  const funnelLeads = new Set([...(input.customFunnel?.quotedLeadIds ?? []), ...(input.customFunnel?.followUps ?? []).flatMap((f) => (f.leadId === null ? [] : [f.leadId]))]);
+
   const drafts: Draft[] = [];
   const available = new Map<MoneySource, boolean>(MONEY_SOURCES.map((s) => [s, false]));
   const seen = (source: MoneySource) => available.set(source, true);
@@ -548,7 +570,7 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
           dueAt: due,
           words: { overdue: "reply was due", due: "reply due", open: "no reply time" },
         });
-      } else if (lead.status === "gone_quiet" && lead.followUp) {
+      } else if (lead.status === "gone_quiet" && lead.followUp && !funnelLeads.has(lead.id)) {
         drafts.push({
           ...common,
           source: "lead_follow_up",
@@ -887,6 +909,28 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     });
   }
 
+  // The custom deal funnel's follow-ups: quotes with no answer or about to run out, deposits due, custom leads with no quote.
+  if (input.customFunnel) {
+    for (const source of FUNNEL_SOURCES.values()) seen(source);
+    for (const f of input.customFunnel.followUps) {
+      const source = FUNNEL_SOURCES.get(f.kind)!;
+      drafts.push({
+        source,
+        key: f.id,
+        record: f.quoteId !== null ? { kind: "custom_quote", id: f.quoteId, system: null } : f.orderId !== null ? { kind: "custom_order", id: f.orderId, system: null } : { kind: "lead", id: f.leadId ?? f.dealId, system: f.source },
+        customerRef: f.customerRef,
+        why: f.why,
+        nextStep: f.nextStep,
+        baseCents: f.baseCents,
+        baseLabel: f.baseLabel,
+        rateName: f.rateName,
+        dueAt: Date.parse(f.dueAt),
+        words: FUNNEL_WORDS[source]!,
+        eventIds: f.eventIds,
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -986,6 +1030,22 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
   return { ...list, text: moneyListText(list, entries.length) };
 }
 
+/** The money list source of each custom funnel follow-up. */
+const FUNNEL_SOURCES: ReadonlyMap<CustomFollowUpKind, MoneySource> = new Map([
+  ["quote_no_answer", "quote_follow_up"],
+  ["quote_expiring", "quote_expiring"],
+  ["accepted_no_deposit", "deposit_due"],
+  ["lead_no_quote", "custom_lead_no_quote"],
+]);
+
+/** How each custom funnel source says when it is due. */
+const FUNNEL_WORDS: Readonly<Partial<Record<MoneySource, Draft["words"]>>> = {
+  quote_follow_up: { overdue: "follow-up went stale", due: "follow up by", open: "" },
+  quote_expiring: { overdue: "quote ran out", due: "quote runs out", open: "" },
+  deposit_due: { overdue: "deposit was due", due: "deposit due", open: "" },
+  custom_lead_no_quote: { overdue: "quote went stale", due: "send a quote by", open: "" },
+};
+
 /** A short phrase for each source, used when one customer has more than one. */
 const SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   lead_reply: "an inquiry waiting on a reply",
@@ -1001,6 +1061,10 @@ const SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   back_in_stock: "a wish-listed piece back in stock",
   appraisal_update: "an insurance appraisal due an update",
   deal_closing: "a deal set to close",
+  quote_follow_up: "a custom quote with no answer",
+  quote_expiring: "a custom quote about to run out",
+  deposit_due: "an accepted custom deal with no deposit",
+  custom_lead_no_quote: "a custom inquiry with no quote",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1018,6 +1082,10 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   back_in_stock: "wishlist.item_added and stock readings from product.updated and inventory.counted",
   appraisal_update: "appraisal.completed for insurance, APPRAISAL_UPDATE_YEARS or more old",
   deal_closing: "crm.deal_updated from HubSpot, open with an amount and a close date",
+  quote_follow_up: "the custom deal funnel: custom_quote.sent with no answer after CUSTOM_QUOTE_FOLLOWUP_DAYS",
+  quote_expiring: "the custom deal funnel: open quotes whose expiresOn is 7 days away or fewer",
+  deposit_due: "the custom deal funnel: accepted quotes and custom orders with no custom_order.payment_received",
+  custom_lead_no_quote: "the custom deal funnel: custom design leads the store answered with no quote after 3 days",
 };
 
 /** The latest version of each record, by its id field. */

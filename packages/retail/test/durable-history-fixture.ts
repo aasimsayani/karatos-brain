@@ -4,7 +4,7 @@
  * from, returns, the catalog and its stock readings, unpaid orders on every
  * storefront and marketplace sales pace knows, abandoned checkouts, product
  * views, CRM deals, ad rows with revisions, analytics rows, email campaigns,
- * repairs, bench jobs, payouts, custom orders, messages and calls. Generated
+ * repairs, bench jobs, payouts, custom quotes and orders, messages and calls. Generated
  * from a fixed seed so every run is the same. Every name, id and reference is
  * made up.
  */
@@ -216,7 +216,17 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
     push("stripe", "payout.updated", ago(d), { payoutId: `stripe:payout:${d}`, amountCents: 120_000 + d, status, bankLast4: "0000" });
   }
   push("stripe", "payout.updated", ago(11), { payoutId: "stripe:payout:12", amountCents: 120_012, status: "paid" });
-  push("manual", "custom_order.created", ago(55), { orderId: "CO-1", customerId: "pos_customer:co1", description: "Sapphire ring", quotedCents: 600_000, dueBy: addDays(TODAY, 20) });
+  // Custom quotes, for the custom deal funnel: accepted and signed, run out, still waiting, declined, and accepted with no deposit.
+  push("manual", "custom_quote.sent", ago(60), { quoteId: "Q-1", customerId: "pos_customer:co1", amountCents: 600_000, sentAt: ago(60), description: "Sapphire ring" });
+  push("manual", "custom_quote.status_changed", ago(57), { quoteId: "Q-1", status: "accepted" });
+  push("manual", "custom_quote.sent", ago(45), { quoteId: "Q-2", customerId: "pos_customer:q2", amountCents: 300_000, sentAt: ago(45), expiresOn: addDays(TODAY, -20) });
+  push("manual", "custom_quote.sent", ago(10), { quoteId: "Q-3", customerId: "pos_customer:q3", amountCents: 250_000, sentAt: ago(10) });
+  push("manual", "custom_quote.sent", ago(40), { quoteId: "Q-4", customerId: "pos_customer:q4", amountCents: 150_000, sentAt: ago(40) });
+  push("manual", "custom_quote.status_changed", ago(35), { quoteId: "Q-4", status: "declined" });
+  push("manual", "custom_quote.sent", ago(20), { quoteId: "Q-5", customerId: "pos_customer:q5", amountCents: 400_000, sentAt: ago(20) });
+  push("manual", "custom_quote.status_changed", ago(16), { quoteId: "Q-5", status: "accepted" });
+  push("manual", "custom_order.created", ago(55), { orderId: "CO-1", customerId: "pos_customer:co1", description: "Sapphire ring", quotedCents: 600_000, dueBy: addDays(TODAY, 20), quoteId: "Q-1" });
+  push("manual", "custom_order.payment_received", ago(54), { orderId: "CO-1", amountCents: 200_000 });
   push("manual", "custom_order.created", ago(15), { orderId: "CO-2", customerId: "pos_customer:co2", description: "Band", quotedCents: 100_000, dueBy: addDays(TODAY, 30) });
   for (const d of [75, 42, 18, 2]) {
     push("podium", "communication.message_logged", ago(d), { messageId: `podium:message:${d}`, contactRef: `podium:contact:${d}`, direction: d % 2 ? "inbound" : "outbound", body: "Is my ring ready?" });

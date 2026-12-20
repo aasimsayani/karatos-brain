@@ -10,6 +10,10 @@ import {
   buildSalesPace,
   hasWord,
   BRIDAL_WORDS,
+  buildCustomFunnel,
+  customFunnelRates,
+  customOrders,
+  detectCustomDeals,
   LEAD_RATE_MIN_LEADS,
   MONEY_LIST_BRIEF_SHOWN,
   MONEY_RATES,
@@ -295,7 +299,8 @@ describe("the money list: a realistic store", () => {
     expect(list.sources.map((s) => s.source)).toEqual([...MONEY_SOURCES]);
     expect(by.abandoned_checkout).toMatchObject({ available: true, opportunities: 1, valueCents: 60_000 });
     expect(by.lead_follow_up).toMatchObject({ available: true, opportunities: 0, valueCents: 0 });
-    for (const s of list.sources) expect(s.available).toBe(true);
+    // Every source but the custom deal funnel's, which this store doesn't hand in.
+    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote"]);
     expect(list.text.split("\n")[0]).toBe("Money list for 2026-12-18: 11 actions worth about $10,011.00 in expected value.");
     expect(list.text).toContain("1. customer pos_customer:dev: about $3,600.00 (pickup reminder due 2027-01-14).");
   });
@@ -666,5 +671,84 @@ describe("the money list's helpers", () => {
     expect(yesterday.notes).toEqual(["The money list is for today (2026-12-18); the period asked about (yesterday (2026-12-17)) doesn't change it."]);
     const empty = buildMoneyList(input({ leads: null, signals: [], deals: none, products: none, sales: [], pace: pace([], [], []) }));
     expect(answerQuestion("money list", routeQuestion("money list", { now, timeZone: TZ }), { organizationId: ORG, timeZone: TZ, generatedAt: NOW, moneyList: empty }).status).toBe("no_data");
+  });
+});
+
+describe("the money list: custom deals", () => {
+  let k = 0;
+  const custom = (type: string, payload: Record<string, unknown>, at: string): Signal[] => {
+    k++;
+    return customOrders.extractors.flatMap(
+      (x) => x.extract([], { id: `ev_cf_${k}`, organizationId: ORG, source: "manual", type, occurredAt: at, receivedAt: at, idempotencyKey: `cf:${k}`, payload }) as Signal[],
+    );
+  };
+  const leads = [
+    // Quoted and gone quiet: the quote's follow-up stands in for the lead desk's.
+    lead("quoted", { status: "gone_quiet", pastDue: false, firstSeenAt: ago(12), followUp: { dueAt: ago(1), suggestion: "Send a short follow-up." }, lastCustomerAt: ago(12) }),
+    // Answered, never quoted.
+    lead("unquoted", { status: "replied", pastDue: false, firstSeenAt: ago(5) }),
+    // Gone quiet with no quote: the funnel lists it, so the lead desk's follow-up gives way.
+    lead("quiet", { status: "gone_quiet", pastDue: false, firstSeenAt: ago(8), followUp: { dueAt: ago(1), suggestion: "Send a short follow-up." }, lastCustomerAt: ago(8) }),
+  ];
+  const signals = [
+    ...custom("custom_quote.sent", { quoteId: "Q-1", leadId: leads[0]!.id, amountCents: 400_000, sentAt: ago(10) }, ago(10)),
+    ...custom("custom_quote.sent", { quoteId: "Q-2", customerId: "pos_customer:exp", amountCents: 200_000, sentAt: ago(4), expiresOn: "2026-12-20" }, ago(4)),
+    ...custom("custom_quote.sent", { quoteId: "Q-3", customerId: "pos_customer:acc", amountCents: 500_000, sentAt: ago(9) }, ago(9)),
+    ...custom("custom_quote.status_changed", { quoteId: "Q-3", status: "accepted" }, ago(6)),
+  ];
+  const deals = detectCustomDeals({ organizationId: ORG, timeZone: TZ, now: NOW, signals, leads });
+  const funnel = buildCustomFunnel({ organizationId: ORG, timeZone: TZ, now: NOW, deals, leads });
+  const handIn = { followUps: funnel.followUps, rates: customFunnelRates(deals, NOW), quotedLeadIds: deals.filter((d) => d.leadId !== null && d.quotedAt !== null).map((d) => d.leadId!) };
+  const list = buildMoneyList(input({ signals: [], deals: none, leads, pace: pace([], [], []), sales: [], products: none, customFunnel: handIn }));
+  const all = list.items.flatMap((i) => i.opportunities);
+
+  it("lists each custom deal follow-up once, under its own source, with its value and next step", () => {
+    expect(all.map((o) => [o.source, o.valueCents]).sort()).toEqual([
+      ["custom_lead_no_quote", 128_333],
+      ["custom_lead_no_quote", 128_333],
+      ["deposit_due", 400_000],
+      ["quote_expiring", 70_000],
+      ["quote_follow_up", 140_000],
+    ]);
+    const deposit = all.find((o) => o.source === "deposit_due")!;
+    expect(deposit).toMatchObject({ baseCents: 500_000, rate: 0.8, rateFrom: "default", id: opportunityId("deposit_due", funnel.followUps.find((f) => f.kind === "accepted_no_deposit")!.id) });
+    expect(deposit.formula).toBe("$5,000.00 the accepted quote × 80% (of accepted custom quotes go on to pay a deposit once followed up) = $4,000.00");
+    expect(deposit.nextStep).toContain("take the deposit");
+    // Each is filed under the record it is about.
+    expect(all.filter((o) => o.source !== "lead_reply").map((o) => [o.source, o.record.kind, o.record.id]).sort()).toEqual([
+      ["custom_lead_no_quote", "lead", leads[2]!.id],
+      ["custom_lead_no_quote", "lead", leads[1]!.id],
+      ["deposit_due", "custom_quote", "Q-3"],
+      ["quote_expiring", "custom_quote", "Q-2"],
+      ["quote_follow_up", "custom_quote", "Q-1"],
+    ]);
+    expect(all.find((o) => o.source === "quote_follow_up")!.nextStep).toContain("quote Q-1");
+    const by = Object.fromEntries(list.sources.map((s) => [s.source, s]));
+    expect(by.quote_follow_up).toMatchObject({ available: true, opportunities: 1, valueCents: 140_000 });
+    expect(by.deposit_due).toMatchObject({ available: true, opportunities: 1, valueCents: 400_000 });
+    expect(list.rates.quoteClose).toEqual(MONEY_RATES.quoteClose);
+  });
+
+  it("leaves out the lead desk's follow-up for a lead the funnel already covers", () => {
+    expect(all.some((o) => o.source === "lead_follow_up")).toBe(false);
+    const without = buildMoneyList(input({ signals: [], deals: none, leads, pace: pace([], [], []), sales: [], products: none }));
+    expect(without.items.flatMap((i) => i.opportunities).filter((o) => o.source === "lead_follow_up")).toHaveLength(2);
+    expect(without.sources.find((s) => s.source === "deposit_due")).toMatchObject({ available: false, opportunities: 0 });
+  });
+
+  it("keeps the same ids from one day to the next, and says when each is due", () => {
+    const again = buildMoneyList(input({ signals: [], deals: none, leads, pace: pace([], [], []), sales: [], products: none, customFunnel: handIn }));
+    expect(again.items.flatMap((i) => i.opportunities).map((o) => o.id)).toEqual(all.map((o) => o.id));
+    const expiring = all.find((o) => o.source === "quote_expiring")!;
+    expect(expiring.urgency).toMatchObject({ level: "this_week", dueAt: "2026-12-21T05:00:00.000Z" });
+    expect(all.find((o) => o.source === "deposit_due")!.urgency).toMatchObject({ level: "overdue", reason: "deposit was due 2026-12-15" });
+  });
+
+  it("takes the store's own rates when the funnel hands them in", () => {
+    const rates = { ...handIn.rates, depositCollect: { rate: 0.5, label: "of this store's accepted custom deals paid a deposit (5 of 10 settled)", from: "store" as const } };
+    const followUps = handIn.followUps.map((f) => (f.kind === "accepted_no_deposit" ? { ...f, rate: 0.5, rateFrom: "store" as const, valueCents: 250_000 } : f));
+    const own = buildMoneyList(input({ signals: [], deals: none, leads, pace: pace([], [], []), sales: [], products: none, customFunnel: { ...handIn, rates, followUps } }));
+    expect(own.rates.depositCollect).toEqual(rates.depositCollect);
+    expect(own.items.flatMap((i) => i.opportunities).find((o) => o.source === "deposit_due")).toMatchObject({ rate: 0.5, rateFrom: "store", valueCents: 250_000 });
   });
 });

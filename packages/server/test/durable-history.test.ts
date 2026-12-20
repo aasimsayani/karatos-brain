@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
+import { BrainPipeline, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
 import { PostgresMemoryStore } from "@karatos/store-postgres";
 import { combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
 import {
+  createCustomFunnel,
   createDashboardService,
   createMoneyList,
   createRetentionRunner,
@@ -65,7 +66,10 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   const sources = { memory, organizationId: ORG, timeZone: TZ, now };
   const out: Record<string, string> = {};
   for (const day of PACE_DAYS) out[`pace ${day}`] = JSON.stringify(await readSalesPace(sources, day));
-  out["money list"] = JSON.stringify(await createMoneyList({ memory, store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now }).list(500));
+  // The custom deal funnel reads only signals, which retention keeps; it and its money list sources must not change.
+  const funnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now, log: () => undefined });
+  out["custom funnel"] = JSON.stringify(await funnel.report());
+  out["money list"] = JSON.stringify(await createMoneyList({ memory, store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now, customFunnel: () => funnel.forMoneyList() }).list(500));
   out["marketing return"] = JSON.stringify(await readMarketingReturn(sources));
   out["thresholds"] = JSON.stringify(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90));
   for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief(sources, day));
@@ -109,11 +113,25 @@ describe("durable history: reports give the same answer after retention clears p
       const posted = await ingest(memory);
       expect(memory.deadLetters).toEqual([]);
       const before = await reports(memory);
+      // The custom funnel has something to lose: deals, follow-ups and their money list entries.
+      const funnel = JSON.parse(before["custom funnel"]!) as { last90: { current: { deals: number } }; followUps: { kind: string; quoteId: string }[] };
+      expect(funnel.last90.current.deals).toBe(6);
+      expect(funnel.followUps.map((f) => [f.kind, f.quoteId])).toEqual([
+        ["accepted_no_deposit", "Q-5"],
+        ["quote_no_answer", "Q-3"],
+        // CO-2, an order with no deposit yet.
+        ["accepted_no_deposit", null],
+      ]);
+      expect(before["money list"]).toContain('"source":"deposit_due"');
       const result = await purge(memory, days, DURABLE_FIELDS);
       expect(result!.events).toBeGreaterThan(days === 30 ? posted / 2 : posted * 0.9);
-      // Every cleared event of a type a report reads kept its fields; the wish list, read from its signal, kept none.
+      // Every cleared event of a type a report reads kept its fields.
       const keptTypes = memory.events.filter((e) => e.payload.cleared === true && Object.hasOwn(DURABLE_FIELDS, e.type)).length;
-      expect([result!.eventsKept, result!.events - result!.eventsKept]).toEqual([keptTypes, 1]);
+      // Events of a type no long-window report reads raw: the wish list and the custom quotes, payments and stages,
+      // which are read from their signals.
+      const unkept = memory.events.filter((e) => e.payload.cleared === true && !Object.hasOwn(DURABLE_FIELDS, e.type));
+      expect(new Set(unkept.map((e) => e.type))).toEqual(new Set(["wishlist.item_added", "custom_quote.sent", "custom_quote.status_changed", "custom_order.payment_received"]));
+      expect([result!.eventsKept, result!.events - result!.eventsKept]).toEqual([keptTypes, unkept.length]);
       // The payloads really are gone.
       const cleared = memory.events.filter((e) => e.payload.cleared === true);
       expect(cleared).toHaveLength(result!.events);
@@ -133,7 +151,8 @@ describe("durable history: reports give the same answer after retention clears p
     expect((await client.query<{ n: number }>("select count(*)::int as n from dead_letter_events")).rows[0]!.n).toBe(0);
     const before = await reports(store);
     const result = await purge(store, 30, DURABLE_FIELDS);
-    expect(result!.events - result!.eventsKept).toBe(1);
+    const unkept = storeHistory().filter((e) => Date.parse(e.occurredAt) < Date.parse(NOW) - 30 * 86_400_000 && !Object.hasOwn(DURABLE_FIELDS, e.type)).length;
+    expect(result!.events - result!.eventsKept).toBe(unkept);
     const { rows } = await client.query<{ cleared: number; raw: number; kept: number }>(
       `select count(*) filter (where payload_cleared_at is not null)::int as cleared,
               count(*) filter (where payload_cleared_at is not null and payload <> jsonb_build_object('cleared', true, 'at', $1::text, 'reason', 'retention'))::int as raw,
@@ -149,7 +168,7 @@ describe("durable history: reports give the same answer after retention clears p
     await ingest(memory);
     await purge(memory, 30, DURABLE_FIELDS);
     const inMemory = await reports(memory);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "brief 2026-10-15"]) expect(inMemory[key], key).toBe(after[key]);
+    for (const key of ["pace 2026-12-18", "money list", "custom funnel", "marketing return", "brief 2026-10-15"]) expect(inMemory[key], key).toBe(after[key]);
   }, 120_000);
 
   it("without the policy, the reports shrink: the bug this fixes", async () => {

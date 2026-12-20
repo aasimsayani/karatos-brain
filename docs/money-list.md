@@ -23,10 +23,14 @@ Only sources backed by data the instance already reads are listed. A source with
 | `back_in_stock` | A piece on a customer's wish list that came back in stock (on hand went from none to some) in the last 14 days, still in stock, with a price | `wishlist.item_added`, and stock from `product.updated` and `inventory.counted` | Wish lists: none yet, posted to `/v1/events`. Stock: Shopify, Square, Lightspeed and the others that send products |
 | `appraisal_update` | An insurance appraisal `APPRAISAL_UPDATE_YEARS` or more old | `appraisal.completed` | None yet: posted to `/v1/events` |
 | `deal_closing` | An open CRM deal with an amount, closing within 14 days or up to 30 days past its close date. A stage that names won, lost or closed is left out | `crm.deal_updated` | HubSpot |
+| `quote_follow_up` | A custom quote with no answer `CUSTOM_QUOTE_FOLLOWUP_DAYS` (3) or more days after it was last sent | The [custom deal funnel](custom-funnel.md#follow-ups): `custom_quote.sent` and `custom_quote.status_changed` | None yet: posted to `/v1/events` by the store's own tools |
+| `quote_expiring` | A custom quote with no answer that runs out within 7 days | The same | The same |
+| `deposit_due` | A custom quote accepted, or a custom order taken, with no deposit yet | The funnel: quotes, `custom_order.created` and `custom_order.payment_received` | The same |
+| `custom_lead_no_quote` | A custom design inquiry the store answered 3 to 60 days ago that has had no quote | The funnel, from the lead desk's custom design leads and the quotes | Forms, Meta and the lead desk's other sources, with quotes posted to `/v1/events` |
 
 **Consent.** An occasion is listed only for a customer whose latest profile says they agreed to hear from the store, as clienteling's occasion rule requires. A purchase anniversary is left out for a customer whose profile says they didn't; when no profile says either way, its next step says to reach out only if they agreed. A lapsed best customer's next step says the same. HubSpot profiles never say a contact may be contacted, so a HubSpot customer's occasions aren't listed.
 
-**Not listed, and why.** Layaways and deposits kept only in a point of sale aren't read by any connector, so they appear only when they are a custom order with payments or an invoice in the books. Bench jobs are listed through the repair ticket or custom order they belong to, so a job isn't counted twice. Abandoned checkouts with no customer record and pieces added to carts (sales pace's `highIntent`) have no one to contact, so they stay in sales pace.
+**Not listed, and why.** Layaways and deposits kept only in a point of sale aren't read by any connector, so they appear only when they are a custom order with payments or an invoice in the books. Bench jobs are listed through the repair ticket or custom order they belong to, so a job isn't counted twice. A lead the custom deal funnel has quoted or lists isn't listed again as a `lead_follow_up`: its quote's follow-up stands in for it. Abandoned checkouts with no customer record and pieces added to carts (sales pace's `highIntent`) have no one to contact, so they stay in sales pace.
 
 ## What each entry says
 
@@ -55,8 +59,11 @@ Each opportunity has:
 | `back_in_stock` | The piece's price | 25% |
 | `appraisal_update` | A $100 update fee | 30% |
 | `deal_closing` | The deal amount | 30% |
+| `quote_follow_up`, `quote_expiring` | The quote | 35% (`quoteClose`), or the store's own once 10 quoted deals have settled |
+| `deposit_due` | The custom order's amount, else the accepted quote | 80% (`depositCollect`), or the store's own once 10 accepted deals have settled |
+| `custom_lead_no_quote` | The store's average custom quote over the last year, else its average custom order, else $3,000 | 35% (`quoteClose`) |
 
-The rates other than the lead win rate are planning figures (`rateFrom: "default"`), the same ones the department rules use where they overlap, until the store's own results can replace them. Every rate is in the response's `rates`, with its words. An opportunity worth nothing (a repair with no estimate, a custom order paid in full) isn't listed.
+The rates other than the lead win rate and the custom funnel's are planning figures (`rateFrom: "default"`), the same ones the department rules use where they overlap, until the store's own results can replace them. Every rate is in the response's `rates`, with its words. An opportunity worth nothing (a repair with no estimate, a custom order paid in full) isn't listed.
 
 ### Urgency
 
@@ -67,7 +74,7 @@ The rates other than the lead win rate are planning figures (`rateFrom: "default
 | `this_week` | 1.5 | Due within 7 days |
 | `open` | 1 | Due later, or nothing makes it due |
 
-What makes each due: a lead's reply due time (or a day after a customer wrote again); a quiet lead's follow-up time plus a week; a checkout's 7-day window; an order waiting on payment 7 days after it was placed, when card authorizations usually lapse, or at once when its authorization has expired; a ready repair or custom order `REPAIR_PICKUP_REMINDER_DAYS` (30) after it was ready; an invoice's due date; an occasion or anniversary its day; a piece back in stock 14 days after it came back; a deal its close date. Lapsed customers and appraisals have no due date.
+What makes each due: a lead's reply due time (or a day after a customer wrote again); a quiet lead's follow-up time plus a week; a checkout's 7-day window; an order waiting on payment 7 days after it was placed, when card authorizations usually lapse, or at once when its authorization has expired; a ready repair or custom order `REPAIR_PICKUP_REMINDER_DAYS` (30) after it was ready; an invoice's due date; an occasion or anniversary its day; a piece back in stock 14 days after it came back; a deal its close date; a quote's follow-up a week after it fell due, a quote about to run out the end of its last day, a deposit 3 days after the quote was accepted, and a custom inquiry's quote a week after it fell due. Lapsed customers and appraisals have no due date.
 
 ### Ranking, once per customer
 
@@ -97,7 +104,7 @@ The list also appears:
 
 ## Settings
 
-The list reads the settings its sources already have; it adds none.
+The list reads the settings its sources already have; it adds none of its own.
 
 | Setting | Used for |
 | --- | --- |
@@ -106,12 +113,13 @@ The list reads the settings its sources already have; it adds none.
 | `REPAIR_PICKUP_REMINDER_DAYS` | Days a ready repair or custom order waits before it is overdue for pickup (30) |
 | `VIP_LAPSED_DAYS`, `SALES_PACE_ALERT_PERCENT`, `INVENTORY_AGED_DAYS` | Sales pace's, for lapsed best customers and the recoverable sales |
 | `LEAD_REPLY_TARGET_HOURS`, `LEAD_QUIET_DAYS` | The lead desk's, for when a reply or a follow-up is due |
+| `CUSTOM_QUOTE_FOLLOWUP_DAYS` | The custom deal funnel's, for when a quote with no answer is followed up (3) |
 
 ## Limits
 
 - **Expected values are estimates.** A base times a rate, both named. Only the lead win rate is learned from the store today; the others are planning figures.
 - **Customers are matched by reference.** Two records are one customer only when identity matching links them. A repair ticket's POS customer and a Shopify customer with no record naming both are listed apart.
-- **Occasions, wish lists, custom orders and appraisals have no connector yet.** They are listed when the store's tools post them to `/v1/events`.
+- **Occasions, wish lists, custom orders, quotes and appraisals have no connector yet.** They are listed when the store's tools post them to `/v1/events`.
 - **Back in stock needs a stock reading at zero.** A piece that was never seen out of stock (or whose readings are older than 60 days) isn't listed as back.
 - **Dates are store days.** Occasions and anniversaries fall on the store's calendar; invoice and deal dates are read as written.
 - **Sales come from signals; products, stock and deals from what retention keeps.** Sales history (averages, lapsed best customers, what was bought) is read from the `sale.customer_purchase` and `sale.line` signals, which are kept. Product titles, types, tags, prices and stock come from `product.updated`, `inventory.counted` and `inventory.received`, and deals from `crm.deal_updated`. Their payloads are cleared after `RAW_RETENTION_DAYS` (30), but retention keeps the fields the list reads ([durable history](architecture/data-retention.md#durable-history)), so a bridal piece last synced a year ago still makes its anniversary, and stock readings of any age still count. A deal keeps no name, as people write customers' names into it: a deal last updated before the window is named by its id. Events cleared before durable history kept nothing and are left out.

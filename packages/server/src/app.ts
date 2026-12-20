@@ -23,6 +23,7 @@ import { readReadiness, supportReadiness, type ReadinessOptions, type SupportRea
 import { sendWebhookReply, WEBHOOK_PATH_PREFIX, webhookHandler, type BrainWebhookSettings } from "./webhooks.js";
 import { LeadDeskError, type LeadDesk } from "./lead-desk.js";
 import { MoneyListError, type MoneyListService } from "./money-list.js";
+import type { CustomFunnelService } from "./custom-funnel.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -130,6 +131,12 @@ export interface BrainAppOptions {
    * See docs/money-list.md.
    */
   moneyList?: MoneyListService;
+  /**
+   * The custom deal funnel at GET /v1/custom/funnel, a Custom deals section in the daily brief, and "how are custom
+   * deals converting?" or "which quotes need a follow-up?" in /v1/ask. Read-only toward customers and vendors: nothing
+   * is drafted or sent. Instance key only. Without it that route answers 503. See docs/custom-funnel.md.
+   */
+  customFunnel?: CustomFunnelService;
   /**
    * Marketing return's settings, for GET /v1/marketing/return, the brief's marketing section, marketing questions to
    * /v1/ask and the spend-without-sales rule: MARKETING_NO_SALES_DAYS, and the store's hours for the weekly brief day.
@@ -597,6 +604,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ],
     ["POST", /^\/v1\/money-list\/([^/]+)\/done$/, (req, [id]) => markMoneyList(options, req, idFrom(id!), "done", limit)],
     ["POST", /^\/v1\/money-list\/([^/]+)\/snooze$/, (req, [id]) => markMoneyList(options, req, idFrom(id!), "snoozed", limit)],
+    // Instance key only: it is worked out from the store's own leads, quotes and custom orders.
+    ["GET", /^\/v1\/custom\/funnel$/, async () => [200, await ops.customFunnel()]],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
   ];
@@ -683,6 +692,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.files ? { files: options.files } : {}),
     ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecardReport: () => options.leads!.scorecard() } : {}),
     ...(options.moneyList ? { moneyListReport: () => options.moneyList!.list(10) } : {}),
+    ...(options.customFunnel ? { customFunnelReport: () => options.customFunnel!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
   });
   return {
@@ -730,6 +740,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.brief?.pace ? { pace: options.brief.pace } : {}),
           ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecard: (day: string) => options.leads!.briefScorecard(day) } : {}),
           ...(options.moneyList ? { moneyList: () => options.moneyList!.brief() } : {}),
+          ...(options.customFunnel ? { customFunnel: () => options.customFunnel!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
         },
         date,
@@ -778,6 +789,14 @@ export function brainOperations(options: BrainAppOptions) {
       const limit = rawLimit === null ? MONEY_LIST_DEFAULT_LIMIT : Number(rawLimit);
       if (!/^\d+$/.test(rawLimit ?? "1") || limit < 1 || limit > MONEY_LIST_MAX_LIMIT) throw new HttpError(400, `limit must be a whole number from 1 to ${MONEY_LIST_MAX_LIMIT}`);
       return { moneyList: await list.list(limit) };
+    },
+    /**
+     * The custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days
+     * against the period before, and the deals to follow up, each with an expected value. Read-only toward customers.
+     */
+    async customFunnel() {
+      if (!options.customFunnel) throw new HttpError(503, "the custom deal funnel isn't set up on this instance");
+      return { funnel: await options.customFunnel.report() };
     },
     /** The lead scorecard: how the store turns inquiries into sales, by week and over the last 28 days. Read-only. */
     async leadScorecard(rawWeeks: string | null) {
