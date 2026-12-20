@@ -49,7 +49,7 @@ describe("createRetentionRunner", () => {
     runner.start();
     expect(t.pending).toHaveLength(1);
     expect(await t.fire()).toBe(0);
-    expect(lines).toEqual(["retention: cleared raw data older than 30 days from 1 events, 0 dead letters and 0 file imports"]);
+    expect(lines).toEqual(["retention: cleared raw data older than 30 days from 1 events (0 kept their durable fields), 0 dead letters and 0 file imports"]);
     expect(t.pending.map((p) => p.ms)).toEqual([RETENTION_INTERVAL_MS]);
     expect(RETENTION_INTERVAL_MS).toBe(86_400_000);
     await t.fire();
@@ -67,7 +67,7 @@ describe("createRetentionRunner", () => {
         calls++;
         expect([organizationId, retentionDays]).toEqual([ORG, 7]);
         if (calls === 1) return new Promise<PurgeResult>((_, reject) => (release = () => reject(new Error("database went away"))));
-        return Promise.resolve({ organizationId, ranAt: now.toISOString(), cutoff: now.toISOString(), retentionDays: 7, events: 0, deadLetters: 0, fileImports: 0 });
+        return Promise.resolve({ organizationId, ranAt: now.toISOString(), cutoff: now.toISOString(), retentionDays: 7, events: 0, eventsKept: 0, deadLetters: 0, fileImports: 0 });
       },
     };
     const lines: string[] = [];
@@ -83,9 +83,23 @@ describe("createRetentionRunner", () => {
     await runner.stop();
   });
 
+  it("hands the store the keep policy it was given, and logs how many events kept their fields", async () => {
+    const memory = new InMemoryStore();
+    const event = (id: string, type: string, payload: Record<string, unknown>) => ({ id, organizationId: ORG, source: "shopify", type, occurredAt: "2026-09-01T00:00:00Z", receivedAt: "2026-09-01T00:00:00Z", idempotencyKey: `shopify:${id}`, payload });
+    await memory.appendEvent(event("e1", "sale.completed", { saleId: "s1", totalCents: 500, note: "gift for Mia" }));
+    await memory.appendEvent(event("e2", "order.created", { orderId: "o1" }));
+    const lines: string[] = [];
+    const runner = createRetentionRunner({ store: memory, organizationId: ORG, retentionDays: 30, keep: { "sale.completed": ["saleId", "totalCents"] }, log: (l) => lines.push(l), now: () => NOW });
+    const result = await runner.runOnce();
+    expect([result?.events, result?.eventsKept]).toEqual([2, 1]);
+    expect(lines).toEqual(["retention: cleared raw data older than 30 days from 2 events (1 kept their durable fields), 0 dead letters and 0 file imports"]);
+    expect((await memory.getEvent(ORG, "e1"))?.kept).toEqual({ saleId: "s1", totalCents: 500 });
+    expect((await memory.getEvent(ORG, "e2"))?.kept).toBeUndefined();
+  });
+
   it("uses real timers by default and stops cleanly", async () => {
     const store: RawDataRetention = {
-      purgeRawData: async (organizationId, now, retentionDays = 30) => ({ organizationId, ranAt: now.toISOString(), cutoff: now.toISOString(), retentionDays, events: 0, deadLetters: 0, fileImports: 0 }),
+      purgeRawData: async (organizationId, now, retentionDays = 30) => ({ organizationId, ranAt: now.toISOString(), cutoff: now.toISOString(), retentionDays, events: 0, eventsKept: 0, deadLetters: 0, fileImports: 0 }),
     };
     const lines: string[] = [];
     const runner = createRetentionRunner({ store, organizationId: ORG, retentionDays: 30, log: (l) => lines.push(l) });

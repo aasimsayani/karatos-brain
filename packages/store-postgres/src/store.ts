@@ -1,6 +1,7 @@
 import {
   DEFAULT_RAW_RETENTION_DAYS,
   IdentityCollisionError,
+  keptFor,
   rawRetentionCutoff,
   sha256Json,
   sourceReferenceFor,
@@ -13,6 +14,7 @@ import {
   type MemoryStore,
   type ModelReasoningRecord,
   type NormalizedEntity,
+  type KeepPolicy,
   type PurgeResult,
   type RawDataRetention,
   type BriefStore,
@@ -51,7 +53,11 @@ interface EventRow {
   source_url: string | null;
   payload_sha256: string;
   payload_cleared_at: Date | string | null;
+  kept?: Record<string, unknown> | null;
 }
+
+/** Events read, given their kept fields and cleared together, per round of a purge with a policy. */
+export const PURGE_KEEP_BATCH = 500;
 
 interface EntityRow {
   organization_id: string;
@@ -173,19 +179,52 @@ export class PostgresMemoryStore implements MemoryStore, RawDataRetention, Brief
    * keys, hashes and source references, so replays are still duplicates and
    * provenance still resolves. Each run is recorded in retention_runs.
    */
-  async purgeRawData(organizationId: string, now: Date, retentionDays = DEFAULT_RAW_RETENTION_DAYS): Promise<PurgeResult> {
+  async purgeRawData(organizationId: string, now: Date, retentionDays = DEFAULT_RAW_RETENTION_DAYS, keep?: KeepPolicy): Promise<PurgeResult> {
     const cutoff = rawRetentionCutoff(now, retentionDays).toISOString();
     const at = now.toISOString();
     const count = async (sql: string) => (await this.db.query<{ n: number }>(sql, [organizationId, cutoff, at])).rows[0]!.n;
-    const events = await count(
-      `with cleared as (
-         update events set
-           payload = jsonb_build_object('cleared', true, 'at', $3::text, 'reason', 'retention'),
-           payload_cleared_at = $3::timestamptz
-         where organization_id = $1 and payload_cleared_at is null and received_at < $2::timestamptz
-         returning 1
-       ) select count(*)::int as n from cleared`,
-    );
+    // Events of a type the policy names first, a batch at a time: each keeps its fields in the same update that clears
+    // its payload, so none is cleared without them. A batch read is cleared before the next is read, so this ends.
+    let eventsKept = 0;
+    const keptTypes = keep ? Object.keys(keep) : [];
+    while (keptTypes.length) {
+      const { rows } = await this.db.query<{ id: string; type: string; payload: Record<string, unknown> }>(
+        `select id, type, payload from events
+         where organization_id = $1 and payload_cleared_at is null and received_at < $2::timestamptz and type = any($3::text[])
+         order by received_at, id limit $4`,
+        [organizationId, cutoff, keptTypes, PURGE_KEEP_BATCH],
+      );
+      if (rows.length === 0) break;
+      const batch = rows.map((r) => ({ id: r.id, kept: keptFor(keep, r.type, r.payload) ?? {} }));
+      const { rows: cleared } = await this.db.query<{ n: number }>(
+        `with input as (
+           select x ->> 'id' as id, x -> 'kept' as kept from jsonb_array_elements($4::jsonb) x
+         ), cleared as (
+           update events e set
+             payload = jsonb_build_object('cleared', true, 'at', $3::text, 'reason', 'retention'),
+             payload_cleared_at = $3::timestamptz,
+             kept = input.kept
+           from input
+           where e.organization_id = $1 and e.id = input.id and e.payload_cleared_at is null and e.received_at < $2::timestamptz
+           returning 1
+         ) select count(*)::int as n from cleared`,
+        [organizationId, cutoff, at, JSON.stringify(batch)],
+      );
+      eventsKept += cleared[0]!.n;
+      if (rows.length < PURGE_KEEP_BATCH || cleared[0]!.n === 0) break;
+    }
+    // Every other event past the window: its payload cleared, nothing kept.
+    const events =
+      eventsKept +
+      (await count(
+        `with cleared as (
+           update events set
+             payload = jsonb_build_object('cleared', true, 'at', $3::text, 'reason', 'retention'),
+             payload_cleared_at = $3::timestamptz
+           where organization_id = $1 and payload_cleared_at is null and received_at < $2::timestamptz
+           returning 1
+         ) select count(*)::int as n from cleared`,
+      ));
     // Dead letters that named no organization are this instance's too.
     const deadLetters = await count(
       `with cleared as (
@@ -204,11 +243,11 @@ export class PostgresMemoryStore implements MemoryStore, RawDataRetention, Brief
        ) select count(*)::int as n from cleared`,
     );
     await this.db.query(
-      `insert into retention_runs (organization_id, ran_at, cutoff, retention_days, events_cleared, dead_letters_cleared, file_imports_cleared)
-       values ($1, $2, $3, $4, $5, $6, $7)`,
-      [organizationId, at, cutoff, retentionDays, events, deadLetters, fileImports],
+      `insert into retention_runs (organization_id, ran_at, cutoff, retention_days, events_cleared, events_kept, dead_letters_cleared, file_imports_cleared)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [organizationId, at, cutoff, retentionDays, events, eventsKept, deadLetters, fileImports],
     );
-    return { organizationId, ranAt: at, cutoff, retentionDays, events, deadLetters, fileImports };
+    return { organizationId, ranAt: at, cutoff, retentionDays, events, eventsKept, deadLetters, fileImports };
   }
 
   async appendDeadLetter(deadLetter: DeadLetter): Promise<void> {
@@ -533,6 +572,7 @@ function toStoredEvent(r: EventRow): StoredEvent {
     sourceRef: { system: r.source, recordId: r.source_record_id, ...(r.source_url ? { url: r.source_url } : {}) },
     payloadSha256: r.payload_sha256,
     payloadClearedAt: r.payload_cleared_at === null ? null : iso(r.payload_cleared_at),
+    ...(r.kept ? { kept: r.kept } : {}),
   };
 }
 

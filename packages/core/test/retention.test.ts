@@ -173,6 +173,7 @@ describe("InMemoryStore.purgeRawData", () => {
       cutoff: ago(30 * DAY),
       retentionDays: 30,
       events: 1,
+      eventsKept: 0,
       deadLetters: 0,
       fileImports: 0,
     });

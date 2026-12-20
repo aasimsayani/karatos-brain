@@ -1,4 +1,4 @@
-import type { StoredEvent } from "@karatos/core";
+import { durableEvent, payloadGone, type StoredEvent } from "@karatos/core";
 import type { AskPeriod } from "./ask.js";
 import { addDays, dayBounds, localDay } from "./brief.js";
 import { measureById, VIEW_DEFAULT_LIMIT, VIEW_MAX_EVENTS, VIEW_SNAPSHOT_LOOKBACK_DAYS, type ViewDimension, type ViewMeasure, type ViewSpec, type ViewUnit } from "./views.js";
@@ -161,7 +161,7 @@ function dailyLatest(events: readonly StoredEvent[], fromDay: string, toDay: str
   const latest = new Map<string, StoredEvent>();
   const unkeyed: StoredEvent[] = [];
   for (const e of events) {
-    const k = e.payloadClearedAt === null ? dailyKey(e) : undefined;
+    const k = payloadGone(e) ? undefined : dailyKey(e);
     if (k === undefined) {
       unkeyed.push(e);
       continue;
@@ -184,7 +184,7 @@ function snapshotParts(measure: ViewMeasure, events: readonly StoredEvent[], at:
     const latest = new Map<string, StoredEvent>();
     for (const e of events) {
       const sku = str(e.payload.sku);
-      if (e.payloadClearedAt !== null || !sku || nonNegInt(e.payload.onHand) === undefined) {
+      if (payloadGone(e) || !sku || nonNegInt(e.payload.onHand) === undefined) {
         uncounted++;
         continue;
       }
@@ -195,7 +195,7 @@ function snapshotParts(measure: ViewMeasure, events: readonly StoredEvent[], at:
   // open_repairs: each ticket received in the lookback, at its latest status.
   const tickets = new Map<string, { status: string; events: StoredEvent[] }>();
   for (const e of events) {
-    const ticket = e.payloadClearedAt === null ? str(e.payload.ticketId) : undefined;
+    const ticket = payloadGone(e) ? undefined : str(e.payload.ticketId);
     const status = e.type === "repair.received" ? "received" : str(e.payload.status);
     if (!ticket || !status) {
       uncounted++;
@@ -326,7 +326,8 @@ export function evaluateView(spec: ViewSpec, period: AskPeriod, data: ViewData):
   for (const m of measures) {
     const read = data.events[m.id] ?? { events: [], truncated: false };
     if (read.truncated) truncated = true;
-    const events = read.events.slice(0, VIEW_MAX_EVENTS);
+    // Events past the retention window are read from the fields it kept (DURABLE_FIELDS), the same as new ones.
+    const events = read.events.slice(0, VIEW_MAX_EVENTS).map(durableEvent);
     const out: { part: Part; events: StoredEvent[] }[] = [];
     if (m.kind === "snapshot") {
       const snap = snapshotParts(
@@ -368,14 +369,14 @@ export function evaluateView(spec: ViewSpec, period: AskPeriod, data: ViewData):
         const latest = new Map<string, StoredEvent>();
         const unkeyed: StoredEvent[] = [];
         for (const e of list) {
-          const k = e.payloadClearedAt === null ? latestKey(e) : undefined;
+          const k = payloadGone(e) ? undefined : latestKey(e);
           if (k === undefined) unkeyed.push(e);
           else latest.set(`${e.source}\u0000${k}`, e);
         }
         list = [...unkeyed, ...latest.values()];
       }
       for (const e of list) {
-        const parts = e.payloadClearedAt === null ? READERS[m.id]!(e, { at: Date.parse(e.occurredAt), dims: { system: e.source }, amount: 0, count: 0 }) : null;
+        const parts = payloadGone(e) ? null : READERS[m.id]!(e, { at: Date.parse(e.occurredAt), dims: { system: e.source }, amount: 0, count: 0 });
         if (parts === null) {
           uncounted++;
           continue;

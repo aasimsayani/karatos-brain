@@ -1,0 +1,101 @@
+import type { KeepPolicy, KeptField } from "@karatos/core";
+import { BRIEF_SALE_TYPES } from "./brief.js";
+import { MARKETING_AD_TYPES, MARKETING_ANALYTICS_TYPES, MARKETING_EMAIL_TYPES, MARKETING_SALE_TYPES } from "./marketing-return.js";
+import { MONEY_DEAL_TYPES, MONEY_PRODUCT_TYPES } from "./money-list.js";
+import { PACE_CHECKOUT_TYPES, PACE_INTENT_TYPES, PACE_ORDER_TYPES, PACE_SALE_TYPES, PACE_STOCK_TYPES } from "./sales-pace.js";
+import { VIEW_MEASURES } from "./views.js";
+
+/**
+ * Durable history: what retention keeps of an event's payload when it clears
+ * it (RAW_RETENTION_DAYS), so the reports that look back further than that
+ * give the same answer for an old event as for a new one. Sales pace reads
+ * three years of sales and a year of stock, the money list a year of pieces
+ * and deals, marketing return eight weeks of ad rows, sales and analytics,
+ * and views, ask and the brief any period asked for.
+ *
+ * For each event type one of them reads, only the fields it reads are kept:
+ * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
+ * campaign names, and the customer and contact references signals already
+ * hold. Never a person's name, an email address, a phone number, an address,
+ * a note or a message. A sale keeps its lines and where its visit came from
+ * (already reduced to tags and host names by the storefront connector), not
+ * its payments or salesperson; a CRM deal keeps its amount, stage and dates,
+ * not its name, which people often write a customer's name into. Everything
+ * else in a payload is cleared as before. See docs/architecture/data-retention.md.
+ */
+
+const SALE_LINE: KeptField = { field: "lines", fields: ["sku", "quantity", "unitPriceCents", "discountCents"] };
+const ATTRIBUTION: KeptField = { field: "attribution", fields: ["utmSource", "utmMedium", "utmCampaign", "referrerHost", "landingPath", "clickId", "sourceName"] };
+
+export const DURABLE_FIELDS: KeepPolicy = {
+  // Sales pace, the brief, ask, views, thresholds and marketing return (which credits online orders by attribution).
+  "sale.completed": ["saleId", "customerId", "channel", "totalCents", SALE_LINE, ATTRIBUTION],
+  // The brief, ask and views: what each return refunded.
+  "sale.returned": [{ field: "lines", fields: ["refundCents"] }],
+  // Sales pace's stock, the money list's pieces (bridal anniversaries, back in stock): catalog facts and stock readings.
+  "product.updated": ["title", "productType", "tags", { field: "variants", fields: ["sku", "priceCents", "inventoryQuantity"] }],
+  "inventory.counted": ["sku", "title", "onHand"],
+  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "category"],
+  "inventory.adjusted": ["sku", "delta", "reason"],
+  // Sales pace's recoverable sales, for an instance whose window is shorter than the two weeks they look back.
+  "order.updated": [
+    "orderId",
+    "name",
+    "createdAt",
+    "customerId",
+    "channel",
+    "totalCents",
+    "amountDueCents",
+    "financialStatus",
+    "status",
+    "statusId",
+    "state",
+    "payment",
+    "paymentStatus",
+    "paid",
+    "fulfillment",
+    "testMode",
+    "cancelled",
+    "cancelledAt",
+  ],
+  "checkout.abandoned": ["checkoutId", "createdAt", "completedAt", "customerId", "totalCents", { field: "lines", fields: ["sku", "quantity"] }],
+  "analytics.product_views_reported": ["itemId", "itemName", "views", "addedToCart", "purchased"],
+  // The money list's CRM deals.
+  "crm.deal_updated": ["dealId", "amountCents", "currency", "stage", "closeDate", "contactIds"],
+  // Marketing return, views and thresholds: ad rows, analytics rows and email campaigns.
+  "ads.campaign_reported": ["accountId", "customerId", "campaignId", "campaignName", "day", "costCents", "clicks", "impressions", "conversions", "conversionValueCents", "currency"],
+  "analytics.traffic_reported": ["propertyId", "day", "channel", "source", "medium", "sessions", "purchases", "revenueCents", "thresholded"],
+  "campaign.sent": ["campaignId", "name"],
+  "marketing.campaign_metrics_reported": ["campaignId", "messageId", "channel", "year", "from", "conversions", "revenueCents"],
+  // Views.
+  "repair.received": ["ticketId", "estimateCents"],
+  "repair.status_changed": ["ticketId", "status"],
+  "bench_job.opened": ["jobId", "metal"],
+  "bench_job.stage_recorded": ["stage", "laborMinutes", "jeweler", "qcResult", "failedStage"],
+  "payout.updated": ["payoutId", "amountCents", "status"],
+  "custom_order.created": ["orderId", "quotedCents"],
+  "communication.message_logged": ["messageId", "direction"],
+  "communication.call_logged": ["callId", "direction", "missed"],
+};
+
+/**
+ * Every event type a report reads over a window that can be longer than the retention window: each has fields in
+ * DURABLE_FIELDS (a test holds this), so a report added later that reads a new type fails until its fields are named.
+ */
+export const DURABLE_REPORT_TYPES: readonly string[] = [
+  ...new Set([
+    ...PACE_SALE_TYPES,
+    ...PACE_STOCK_TYPES,
+    ...PACE_ORDER_TYPES,
+    ...PACE_CHECKOUT_TYPES,
+    ...PACE_INTENT_TYPES,
+    ...MONEY_PRODUCT_TYPES,
+    ...MONEY_DEAL_TYPES,
+    ...MARKETING_AD_TYPES,
+    ...MARKETING_SALE_TYPES,
+    ...MARKETING_ANALYTICS_TYPES,
+    ...MARKETING_EMAIL_TYPES,
+    ...BRIEF_SALE_TYPES,
+    ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
+  ]),
+].sort();

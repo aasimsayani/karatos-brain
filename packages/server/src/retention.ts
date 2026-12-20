@@ -1,10 +1,13 @@
-import type { PurgeResult, RawDataRetention } from "@karatos/core";
+import type { KeepPolicy, PurgeResult, RawDataRetention } from "@karatos/core";
 
 /**
  * Clears raw vendor data past RAW_RETENTION_DAYS once a day. The first purge
  * runs when the instance starts. Purges never overlap, a failed purge is
  * logged and retried at the next interval, and each purge records itself in
- * the store so the owner can see it ran.
+ * the store so the owner can see it ran. With a keep policy (the retail
+ * DURABLE_FIELDS on a running instance), each cleared event of a type it names
+ * keeps those fields, so reports that look back further than the window keep
+ * their history.
  */
 
 export const RETENTION_INTERVAL_MS = 24 * 60 * 60_000;
@@ -13,6 +16,8 @@ export interface RetentionRunnerOptions {
   store: RawDataRetention;
   organizationId: string;
   retentionDays: number;
+  /** The payload fields each event type keeps when its payload is cleared. Absent: nothing is kept. */
+  keep?: KeepPolicy;
   /** Defaults to once a day. */
   intervalMs?: number;
   log?: (line: string) => void;
@@ -34,11 +39,11 @@ export function createRetentionRunner(options: RetentionRunnerOptions) {
   /** One purge. A purge already in progress is joined, never doubled. Resolves null when it failed. */
   function runOnce(): Promise<PurgeResult | null> {
     running ??= options.store
-      .purgeRawData(options.organizationId, now(), options.retentionDays)
+      .purgeRawData(options.organizationId, now(), options.retentionDays, options.keep)
       .then(
         (result) => {
           log(
-            `retention: cleared raw data older than ${result.retentionDays} days from ${result.events} events, ${result.deadLetters} dead letters and ${result.fileImports} file imports`,
+            `retention: cleared raw data older than ${result.retentionDays} days from ${result.events} events (${result.eventsKept} kept their durable fields), ${result.deadLetters} dead letters and ${result.fileImports} file imports`,
           );
           return result;
         },

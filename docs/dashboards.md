@@ -77,7 +77,7 @@ Before a view is worked out, each measure is checked against the organization:
 - its department must be turned on (`ENABLED_DEPARTMENTS`), or the view says the department is off;
 - something must have synced for it, or the view says "nothing has synced for gross sales yet" and names built connectors that send those events.
 
-A view that fails either check is **unanswerable**, never shown as zeros. Once data exists, a quiet period is a real zero, and the result says that nothing was counted. An event whose raw data was cleared, or that isn't the shape its type promises, is counted as unreadable and the figures are marked a floor. More than 20,000 events for one measure marks the figures partial, never guessed.
+A view that fails either check is **unanswerable**, never shown as zeros. Once data exists, a quiet period is a real zero, and the result says that nothing was counted. An event whose raw data was cleared, or that isn't the shape its type promises, is counted as unreadable and the figures are marked a floor. Retention keeps the fields every measure reads when it clears an event ([durable history](architecture/data-retention.md#durable-history)), so only an event cleared before durable history counts as unreadable for that reason. More than 20,000 events for one measure marks the figures partial, never guessed.
 
 Each row of a result says how many events it was counted from and which systems sent them.
 
