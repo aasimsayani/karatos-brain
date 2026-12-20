@@ -1,4 +1,4 @@
-import type { StoredEvent } from "@karatos/core";
+import { durableEvent, payloadGone, type StoredEvent } from "@karatos/core";
 import { addDays, cite, dayBounds, isDay, isTimeZone, localDay, type Citation } from "./brief.js";
 import { dollars } from "./department.js";
 import { VIP_LAPSED_DAYS, VIP_LIFETIME_CENTS } from "./departments/clienteling.js";
@@ -324,8 +324,10 @@ interface Sale {
   lines: SaleLine[];
 }
 
-function readSale(e: StoredEvent): Sale | null {
-  if (e.payloadClearedAt !== null || e.type !== "sale.completed") return null;
+function readSale(event: StoredEvent): Sale | null {
+  // An old sale is read from the fields retention kept of it (DURABLE_FIELDS), the same as a new one.
+  const e = durableEvent(event);
+  if (payloadGone(e) || e.type !== "sale.completed") return null;
   const p = e.payload;
   const cents = nonNegInt(p.totalCents);
   const at = Date.parse(e.occurredAt);
@@ -346,8 +348,9 @@ function readSale(e: StoredEvent): Sale | null {
 /** The latest version of each record, by its id field, from events oldest first. */
 function latestBy(events: readonly StoredEvent[], field: string): StoredEvent[] {
   const latest = new Map<string, StoredEvent>();
-  for (const e of events) {
-    if (e.payloadClearedAt !== null) continue;
+  for (const event of events) {
+    const e = durableEvent(event);
+    if (payloadGone(e)) continue;
     const id = str(e.payload[field]);
     if (!id) continue;
     const key = `${e.source}:${id}`;
@@ -603,9 +606,10 @@ function unpaidOrders(input: SalesPaceInput, asOf: number, allSales: readonly Sa
   const paid = new Set(allSales.flatMap((s) => (s.saleId ? [`${s.system}:${s.saleId}`] : [])));
   // Orders seen waiting on payment at any version read: one paid since came back on its own.
   const waited = new Set<string>();
-  for (const e of input.orders.events) {
+  for (const event of input.orders.events) {
+    const e = durableEvent(event);
     const id = str(e.payload.orderId);
-    if (id && e.payloadClearedAt === null && unpaidState(e.payload, e.source) !== null) waited.add(`${e.source}:${id}`);
+    if (id && !payloadGone(e) && unpaidState(e.payload, e.source) !== null) waited.add(`${e.source}:${id}`);
   }
   const items: UnpaidOrder[] = [];
   let paidSince = 0;
@@ -641,8 +645,9 @@ function unpaidOrders(input: SalesPaceInput, asOf: number, allSales: readonly Sa
 function highIntent(input: SalesPaceInput, asOf: number) {
   const since = asOf - RECOVER_INTENT_DAYS * DAY_MS;
   const byItem = new Map<string, { name: string | null; views: number; added: number; bought: number; ids: string[] }>();
-  for (const e of input.intent.events) {
-    if (e.payloadClearedAt !== null) continue;
+  for (const event of input.intent.events) {
+    const e = durableEvent(event);
+    if (payloadGone(e)) continue;
     const at = Date.parse(e.occurredAt);
     const itemId = str(e.payload.itemId);
     if (Number.isNaN(at) || at < since || at >= asOf || !itemId || itemId === "(not set)") continue;
@@ -720,9 +725,10 @@ function stockBySku(events: readonly StoredEvent[], asOf: number): Map<string, S
     l.firstSeen = Math.min(l.firstSeen, at);
     return l;
   };
-  for (const e of events) {
+  for (const event of events) {
+    const e = durableEvent(event);
     const at = Date.parse(e.occurredAt);
-    if (e.payloadClearedAt !== null || Number.isNaN(at) || at >= asOf) continue;
+    if (payloadGone(e) || Number.isNaN(at) || at >= asOf) continue;
     const p = e.payload;
     if (e.type === "product.updated") {
       for (const v of Array.isArray(p.variants) ? (p.variants as unknown[]) : []) {

@@ -1,6 +1,6 @@
 # Data retention: the slim copy
 
-Brain A keeps a slim copy of a client's data. It keeps the cleaned-up facts and the signals built on them, each with a link back to the record it came from, and it clears raw vendor data after 30 days.
+Brain A keeps a slim copy of a client's data. It keeps the cleaned-up facts and the signals built on them, each with a link back to the record it came from, and it clears raw vendor data after 30 days, keeping only the few fields of each event that reports looking further back read (see [durable history](#durable-history)).
 
 The client's own systems (their store, POS, payments, bank and books) stay the source of truth. Holding a second full copy of every vendor record would make each instance a store of the client's data, with the cost and responsibility that come with it. Brain A doesn't need the raw copy to do its job: once a record has been turned into entities and signals, the raw version is only useful for checking a detail, and the vendor can give us that again.
 
@@ -18,6 +18,7 @@ Kept for as long as the instance runs:
 | Connections, sync runs, checkpoints, webhook deliveries | `integration_connections`, `sync_runs`, `sync_checkpoints`, `webhook_deliveries` | What ran and when. Webhook deliveries already hold only a SHA-256 of what was sent. |
 | Audit trails | `audit_log`, `write_audit` | Who changed what |
 | Every event row, minus its raw payload once cleared | `events` | See below |
+| The few payload fields the long-window reports read, for events of the types they read | `events.kept` | So sales pace, the money list, marketing return, views, ask and the brief give the same answer for an old event as for a new one. See [durable history](#durable-history) |
 | Every retention run | `retention_runs` | So the owner can see the purge ran and what it cleared |
 | Business file search's passages, and the text read from files where `FILE_CONTENT_FETCH` is on | `doc_chunks`, `documentation_registry`, `file_contents` | What file search finds. Kept while the file is indexed, and deleted when it is removed in its system, excluded, or its connector's content is turned off. See [file search](../file-search.md#reading-what-is-inside-files) |
 
@@ -37,7 +38,43 @@ Clearing replaces the payload with a small marker:
 { "cleared": true, "at": "2026-11-21T03:00:00.000Z", "reason": "retention" }
 ```
 
-Rows are never deleted. Signals, entities and recommendations cite event ids, and those ids keep resolving to a row with its source reference after the payload is gone. The database enforces this: events are append-only, and the only change it allows is replacing a payload with that marker, once, with every other column left as it was.
+Rows are never deleted. Signals, entities and recommendations cite event ids, and those ids keep resolving to a row with its source reference after the payload is gone. The database enforces this: events are append-only, and the only change it allows is replacing a payload with that marker, once, with every other column left as it was, except `kept` (below), which may be set in that same update and never after.
+
+## Durable history
+
+Some reports look back further than the window: sales pace reads three years of sales and a year of stock, the money list a year of pieces and deals, marketing return eight weeks of ad rows, orders and analytics, threshold calibration a baseline eight weeks before its period, and views, ask and the brief whatever period is asked for. Reading those from cleared payloads made them quietly shrink once their events were older than the window: fewer baseline weeks, lapsed best customers gone, a bridal piece's title gone.
+
+So when the purge clears an event whose type one of those reports reads, it keeps the fields that report reads, in `events.kept`, in the same update that clears the payload. The list is `DURABLE_FIELDS` in [`packages/retail/src/durable-history.ts`](../../packages/retail/src/durable-history.ts), and the instance passes it to every purge. Everything else in the payload is cleared as before.
+
+| Event type | Kept |
+| --- | --- |
+| `sale.completed` | `saleId`, `customerId`, `channel`, `totalCents`, each line's `sku`, `quantity`, `unitPriceCents` and `discountCents`, and where the visit came from (`attribution`: UTM source, medium and campaign, referring host, landing path, the click parameter's name and the storefront's source name, already stripped of anything personal by the storefront connector) |
+| `sale.returned` | each line's `refundCents` |
+| `product.updated` | `title`, `productType`, `tags`, each variant's `sku`, `priceCents` and `inventoryQuantity` |
+| `inventory.counted` | `sku`, `title`, `onHand` |
+| `inventory.received` | `sku`, `title`, `quantity`, `retailPriceCents`, `category` |
+| `inventory.adjusted` | `sku`, `delta`, `reason` (a fixed category) |
+| `order.updated` | `orderId`, `name` (the order number), `createdAt`, `customerId`, `channel`, `totalCents`, `amountDueCents` and the payment state fields sales pace reads (`financialStatus`, `status`, `statusId`, `state`, `payment`, `paymentStatus`, `paid`, `fulfillment`, `testMode`, `cancelled`, `cancelledAt`) |
+| `checkout.abandoned` | `checkoutId`, `createdAt`, `completedAt`, `customerId`, `totalCents`, each line's `sku` and `quantity` |
+| `analytics.product_views_reported` | `itemId`, `itemName`, `views`, `addedToCart`, `purchased` |
+| `crm.deal_updated` | `dealId`, `amountCents`, `currency`, `stage`, `closeDate`, `contactIds` |
+| `ads.campaign_reported` | `accountId`, `customerId` (the ad account), `campaignId`, `campaignName`, `day`, `costCents`, `clicks`, `impressions`, `conversions`, `conversionValueCents`, `currency` |
+| `analytics.traffic_reported` | `propertyId`, `day`, `channel`, `source`, `medium`, `sessions`, `purchases`, `revenueCents`, `thresholded` |
+| `campaign.sent` | `campaignId`, `name` (the campaign's) |
+| `marketing.campaign_metrics_reported` | `campaignId`, `messageId`, `channel`, `year`, `from`, `conversions`, `revenueCents` |
+| `repair.received`, `repair.status_changed` | `ticketId`, and `estimateCents` or `status` |
+| `bench_job.opened`, `bench_job.stage_recorded` | `jobId` and `metal`; `stage`, `laborMinutes`, `jeweler`, `qcResult`, `failedStage` |
+| `payout.updated` | `payoutId`, `amountCents`, `status` |
+| `custom_order.created` | `orderId`, `quotedCents` |
+| `communication.message_logged`, `communication.call_logged` | `messageId` or `callId`, `direction`, and `missed` for a call |
+
+Only amounts, quantities, SKUs, channels, states, dates, record ids, catalog and campaign names, and the customer and contact references signals already hold are kept. Never a person's name, an email address, a phone number, an address, a note, a message's text, a sale's payments or its salesperson. A CRM deal keeps no name, since people write customers' names into it: a deal last updated before the window is named by its id on the money list. That is the one difference retention makes to any report. Every other answer is the same before and after; [`packages/server/test/durable-history.test.ts`](../../packages/server/test/durable-history.test.ts) builds a store's history through the real pipeline, runs the real retention runner on Postgres and in memory with windows of 30 days and 1 day, and checks every report, and that each field kept changes some report when it is left out.
+
+The database checks what is kept: `kept` must be a record, set once in the update that clears the payload, with only keys the payload had and, at its top level, the payload's own values. Each purge records how many of the events it cleared kept fields (`retention_runs.events_kept`).
+
+Events cleared before durable history (migration `20261220000003_durable_history.sql`) kept nothing, and nothing can bring their fields back but a re-import from the vendor. Events still inside the window when an instance upgrades keep their fields when they are cleared.
+
+A report reads an event through `durableEvent`: a cleared event with kept fields reads as those fields, still marked cleared. One with nothing kept is still left out and counted as unreadable, as before. Raw-data readers (file search, verify sync) don't use kept fields.
 
 The window counts from when Brain A received the data (`received_at`, or `uploaded_at` for files), not from when it happened at the vendor. A five-year history import is kept for 30 days from the import.
 
@@ -67,7 +104,7 @@ A file uploaded again after its contents were cleared is still matched by its SH
 
 ## How the purge runs
 
-`purgeRawData(organizationId, now, retentionDays)` is on both stores (`PostgresMemoryStore`, and `InMemoryStore` for tests). It clears what is older than the window, returns counts of events, dead letters and file imports cleared, and records the run in `retention_runs` (row-level security on, append-only). Running it twice changes nothing the second time. Data exactly `retentionDays` old is kept; anything older is cleared.
+`purgeRawData(organizationId, now, retentionDays, keep?)` is on both stores (`PostgresMemoryStore`, and `InMemoryStore` for tests). It clears what is older than the window, keeping each event's fields by the `keep` policy when one is given (the instance always gives `DURABLE_FIELDS`), returns counts of events (and of those, how many kept fields), dead letters and file imports cleared, and records the run in `retention_runs` (row-level security on, append-only). On Postgres, events of the policy's types are cleared 500 at a time, each with its kept fields in the same update. Running it twice changes nothing the second time. Data exactly `retentionDays` old is kept; anything older is cleared.
 
 An instance runs the purge when it starts and then once a day, and logs the counts.
 

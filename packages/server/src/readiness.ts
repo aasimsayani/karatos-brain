@@ -619,7 +619,7 @@ function backupsCheck(latest: SavedBackupRun | null, sources: ReadinessSources):
 }
 
 function retentionCheck(sources: ReadinessSources): ReadinessCheck {
-  return check("retention", "retention", null, "pass", `raw vendor data is cleared after ${sources.retentionDays} days (RAW_RETENTION_DAYS); facts, signals and source references stay`, null);
+  return check("retention", "retention", null, "pass", `raw vendor data is cleared after ${sources.retentionDays} days (RAW_RETENTION_DAYS); facts, signals, source references and the few fields the long-window reports read (DURABLE_FIELDS) stay`, null);
 }
 
 function monitoringCheck(sources: ReadinessSources): ReadinessCheck {

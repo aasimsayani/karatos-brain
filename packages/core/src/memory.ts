@@ -9,10 +9,12 @@ import type { BriefStore, SavedBrief } from "./briefs.js";
 import {
   clearedPayload,
   isRawExpired,
+  keptFor,
   rawRetentionCutoff,
   sha256Json,
   sourceReferenceFor,
   DEFAULT_RAW_RETENTION_DAYS,
+  type KeepPolicy,
   type PurgeResult,
   type RawDataRetention,
   type SourceReference,
@@ -23,6 +25,7 @@ interface EventMeta {
   sourceRef: SourceReference;
   payloadSha256: string;
   payloadClearedAt: string | null;
+  kept?: Record<string, unknown>;
 }
 
 /** In-process MemoryStore for tests and local experiments. */
@@ -83,16 +86,22 @@ export class InMemoryStore implements MemoryStore, RawDataRetention, BriefStore 
       .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }
 
-  async purgeRawData(organizationId: string, now: Date, retentionDays = DEFAULT_RAW_RETENTION_DAYS): Promise<PurgeResult> {
+  async purgeRawData(organizationId: string, now: Date, retentionDays = DEFAULT_RAW_RETENTION_DAYS, keep?: KeepPolicy): Promise<PurgeResult> {
     const cutoff = rawRetentionCutoff(now, retentionDays);
     const tombstone = clearedPayload(now);
     let events = 0;
+    let eventsKept = 0;
     this.events.forEach((event, index) => {
       const meta = this.eventMeta.get(`${event.organizationId}:${event.id}`);
       if (event.organizationId !== organizationId || !meta || meta.payloadClearedAt !== null) return;
       if (!isRawExpired(event.receivedAt, now, retentionDays)) return;
+      const kept = keptFor(keep, event.type, event.payload);
       this.events[index] = { ...event, payload: { ...tombstone } };
       meta.payloadClearedAt = tombstone.at;
+      if (kept) {
+        meta.kept = kept;
+        eventsKept++;
+      }
       events++;
     });
     let deadLetters = 0;
@@ -109,6 +118,7 @@ export class InMemoryStore implements MemoryStore, RawDataRetention, BriefStore 
       cutoff: cutoff.toISOString(),
       retentionDays,
       events,
+      eventsKept,
       deadLetters,
       fileImports: 0,
     };

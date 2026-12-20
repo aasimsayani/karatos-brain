@@ -34,7 +34,7 @@ A connector is called stale when its last finished sync is more than 24 hours ol
 
 - **No sales ever synced.** The sales section says no sales have synced and shows no figures. If nothing else has synced either (no recommendations and no successful sync), the whole brief says the instance has no synced data. It still lists any connector that failed or is missing its settings, because that is usually why.
 - **A quiet day.** If sales have synced before, a day with none shows "no sales; no refunds". The brief also cites the latest earlier sale (its event id, system and time), so the zero is backed by the record that shows sales were syncing.
-- **Data it couldn't read.** If an event's raw payload was cleared by [retention](architecture/data-retention.md) or can't be read, it isn't counted. Its id is listed under `uncounted`, and that day's figures are marked `partial`. The same applies to a day with more than 10,000 sale events: only the first 10,000 are read.
+- **Data it couldn't read.** Retention keeps the fields the brief reads when it clears a sale or a return ([durable history](architecture/data-retention.md#durable-history)), so a brief for an old day is counted in full. An event whose payload was cleared with nothing kept (before durable history), or that can't be read, isn't counted. Its id is listed under `uncounted`, and that day's figures are marked `partial`. The same applies to a day with more than 10,000 sale events: only the first 10,000 are read.
 - **Sync results unknown.** If the brief is built without sync results, it says so instead of reporting that no connector had a problem.
 
 ## Days and time zones

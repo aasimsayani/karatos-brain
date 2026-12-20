@@ -514,7 +514,7 @@ This repository is public. Never commit a secret, customer data, a bank statemen
 - Every secret and setting an instance needs is described, without its value, in [`secrets/manifest.json`](secrets/manifest.json), generated from [`secrets/manifest/`](secrets/manifest/). Follow [docs/secrets.md](docs/secrets.md) to add one.
 - Use test-only sandbox accounts for connector tests, never a client's.
 - CI runs `npm run secrets:scan` on every push.
-- Raw vendor payloads are cleared after 30 days; the facts drawn from them, and the links back to their source, stay.
+- Raw vendor payloads are cleared after 30 days; the facts drawn from them, the links back to their source, and the few fields long-range reports read (amounts, SKUs, dates, ids, never a name or contact detail) stay.
 - `SUPPORT_API_KEY` lets someone debug an instance without reaching its data: it opens only the health, integrations and support status routes. See [support access](docs/security.md#support-access-without-seeing-data).
 - The [instance monitor](docs/monitoring.md) checks each instance's health, syncs, dead letters, migrations and scheduled reasoning with the support key alone, from a private ops repo on a schedule, and can keep one GitHub issue per instance.
 - How the code, the instance API, the website and CI are protected is in [docs/security.md](docs/security.md).

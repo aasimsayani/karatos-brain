@@ -1,4 +1,4 @@
-import type { Lead, StoredEvent } from "@karatos/core";
+import { durableEvent, payloadGone, type Lead, type StoredEvent } from "@karatos/core";
 import { addDays, cite, dayBounds, localDay, type Citation } from "./brief.js";
 import { dollars } from "./department.js";
 import { isFirstOpenDayOfWeek, SCORECARD_MIN_SAMPLE } from "./lead-scorecard.js";
@@ -286,8 +286,10 @@ const later = (a: StoredEvent, b: StoredEvent) => (b.receivedAt > a.receivedAt |
 function latestBy(events: readonly StoredEvent[], keyOf: (e: StoredEvent) => string | undefined): { kept: StoredEvent[]; unreadable: number } {
   const latest = new Map<string, StoredEvent>();
   let unreadable = 0;
-  for (const e of events) {
-    const key = e.payloadClearedAt === null ? keyOf(e) : undefined;
+  for (const event of events) {
+    // An event past the retention window is read from the fields it kept (DURABLE_FIELDS).
+    const e = durableEvent(event);
+    const key = payloadGone(e) ? undefined : keyOf(e);
     if (key === undefined) {
       unreadable++;
       continue;
@@ -357,10 +359,11 @@ function orderCredits(events: readonly StoredEvent[], timeZone: string): { order
   let unreadable = 0;
   let storeSales = 0;
   const seen = new Set<string>();
-  for (const e of events) {
+  for (const event of events) {
+    const e = durableEvent(event);
     const p = e.payload;
     const cents = nonNegInt(p.totalCents);
-    if (e.payloadClearedAt !== null || cents === undefined || !str(p.saleId)) {
+    if (payloadGone(e) || cents === undefined || !str(p.saleId)) {
       unreadable++;
       continue;
     }
@@ -430,8 +433,9 @@ interface EmailCampaign {
 function emailCampaigns(events: readonly StoredEvent[], timeZone: string): { campaigns: EmailCampaign[]; unreadable: number; undated: number } {
   // When each campaign was first reported sent, and its name.
   const sent = new Map<string, { at: string; name: string | null; event: StoredEvent }>();
-  for (const e of events) {
-    if (e.type !== "campaign.sent" || e.payloadClearedAt !== null) continue;
+  for (const event of events) {
+    const e = durableEvent(event);
+    if (e.type !== "campaign.sent" || payloadGone(e)) continue;
     const id = str(e.payload.campaignId);
     if (!id) continue;
     const key = `${e.source}\u0000${id}`;

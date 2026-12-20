@@ -120,6 +120,10 @@ The same report reaches people in three other ways:
 | `INVENTORY_AGED_DAYS` | `270` | Days without a sale before a piece with stock is listed as slow |
 | `VIP_LAPSED_DAYS` | `365` | Days without a purchase before a best customer is listed as lapsed |
 
+## History past raw-data retention
+
+Raw vendor payloads are cleared after `RAW_RETENTION_DAYS` (30 by default), and the report reaches much further back: three years of sales for the baseline weeks, last year and lapsed best customers, a year of stock. When retention clears a sale, order, checkout, product view or stock reading, it keeps the fields the report reads (each sale's id, customer reference, channel, total and lines; each order's and checkout's ids, totals, dates, customer reference and payment state; each piece's title, price and stock; see [durable history](architecture/data-retention.md#durable-history)). The report reads those exactly as it reads a payload still held, so its answer for a day doesn't change when that day's events pass the window, whatever the window is set to. Only events cleared before durable history kept nothing; they are left out as before, and a re-import from the storefront brings them back.
+
 ## Limits
 
 - **Abandoned checkouts come from Shopify and Wix only.** BigCommerce, WooCommerce, Square, Clover, Squarespace and the marketplaces aren't read for them (see the table above for why). Shopify's need no scope beyond `read_orders`, but do need the app's protected customer data access; without it, the stream is skipped and the list is unavailable. Wix's need Read Orders, which orders already need. A checkout's recovery link, email, phone and addresses are never read, so the store follows up from the storefront itself.

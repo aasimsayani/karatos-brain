@@ -1,4 +1,4 @@
-import type { Feedback, Impact, Recommendation, StoredEvent } from "@karatos/core";
+import { durableEvent, payloadGone, type Feedback, type Impact, type Recommendation, type StoredEvent } from "@karatos/core";
 import { dollars } from "./department.js";
 import type { SalesPaceReport } from "./sales-pace.js";
 import type { LeadCallouts, LeadScore } from "./lead-scorecard.js";
@@ -347,8 +347,10 @@ export interface DailyBrief {
 const intCents = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null);
 
 /** What one sale event adds, or null when it can't be read. */
-function readSale(event: StoredEvent): { channel: string; sale: boolean; cents: number } | null {
-  if (event.payloadClearedAt !== null) return null;
+function readSale(stored: StoredEvent): { channel: string; sale: boolean; cents: number } | null {
+  // A sale past the retention window is read from the fields it kept (DURABLE_FIELDS).
+  const event = durableEvent(stored);
+  if (payloadGone(event)) return null;
   const p = event.payload;
   if (event.type === "sale.completed") {
     const cents = intCents(p.totalCents);

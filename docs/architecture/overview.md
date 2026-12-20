@@ -44,7 +44,7 @@ reason(org) ──► DocumentationSource.current()
 | File imports | `file_imports` | Bank and card statements (CSV or PDF) and other uploads. The same file uploaded twice is one import, keyed by SHA-256. |
 | Entity links | `entity_links` | How entities relate (an order's customer, a repair's product), readable in both directions |
 | Write audit | `write_audit` | `PostgresIngestionLog` is a `WriteAuditLog`, so every write attempt, refusals included, is kept. Append-only. |
-| Retention runs | `retention_runs`, `purgeRawData` | Raw vendor data is cleared after `RAW_RETENTION_DAYS` (default 30) while facts, signals and source references stay. Every purge is recorded. Append-only. |
+| Retention runs | `retention_runs`, `purgeRawData` | Raw vendor data is cleared after `RAW_RETENTION_DAYS` (default 30) while facts, signals and source references stay, and so do the payload fields the long-window reports read (`events.kept`, by `DURABLE_FIELDS`). Every purge is recorded. Append-only. |
 | Sessions and agent tasks | `createWorkService`, `reasoning_sessions`, `agent_tasks`, `work_audit` | The work around one question (notes, linked recommendations and evidence, tasks) survives a restart. A task runs only an allowed read-only operation, under a lease that runs out, and every change is in an append-only audit trail. See [sessions and tasks](../sessions-and-tasks.md). |
 | Slack commands and approvals | `slackCommandHandler`, `createApprovalService`, `approval_requests` | Founders ask and decide from Slack. Requests are verified by Slack's signature, served only to configured members by role, run as persistent tasks and answered only to the person who asked. Consequential actions need an approval bound to its scope and data version, with soft and hard gates, an expiry and no self-approval. See [Slack commands and approvals](../slack-commands.md). |
 | Slack agents | `slackAgentHandlers`, `SlackAgentStore`, `slack_agent_tasks` | An @mention of one of the business's agent bots queues a task for that agent, verified by its app's signing secret, deduplicated by event id, never from a bot, and marked a founder's approval only when a founder wrote it. Each agent claims its own queue under a lease with its own key and replies in the thread as its own bot. See [Slack agents](../slack-agents.md). |
@@ -55,7 +55,7 @@ reason(org) ──► DocumentationSource.current()
 
 All of these tables have row-level security keyed on the organization, and the migration ledger (`schema_migrations`) has row-level security with no policy, so only the service role can touch it.
 
-Brain A keeps a slim copy: cleaned-up facts and signals with a link back to each source record, and raw vendor data only for 30 days. See [data retention](data-retention.md).
+Brain A keeps a slim copy: cleaned-up facts and signals with a link back to each source record, and raw vendor data only for 30 days, less the few fields reports that look further back read. See [data retention](data-retention.md).
 
 See [why Brain A compounds in value](../vision/compounding-value.md) and the [incident runbook](../runbooks/incidents.md).
 

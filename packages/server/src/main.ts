@@ -15,6 +15,7 @@ import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
 import { StaticDocumentationSource } from "./documentation.js";
 import { createRetentionRunner } from "./retention.js";
+import { DURABLE_FIELDS } from "@karatos/retail";
 import { createReasoningRunner, readLastRun, reasonNow } from "./reasoning.js";
 import { isSelfHostedDatabase, readinessSetup } from "./readiness.js";
 import { postgresDiagnostics } from "./support.js";
@@ -385,8 +386,9 @@ void docSearch.sync().then(
 );
 void syncFiles();
 
-// Slim copy: raw vendor data older than RAW_RETENTION_DAYS is cleared once a day. Facts, signals and source references stay.
-const retention = createRetentionRunner({ store: memory, organizationId: config.ORGANIZATION_ID, retentionDays: config.RAW_RETENTION_DAYS });
+// Slim copy: raw vendor data older than RAW_RETENTION_DAYS is cleared once a day. Facts, signals and source references stay,
+// and so do the few payload fields the long-window reports read (DURABLE_FIELDS), so their history doesn't shrink.
+const retention = createRetentionRunner({ store: memory, organizationId: config.ORGANIZATION_ID, retentionDays: config.RAW_RETENTION_DAYS, keep: DURABLE_FIELDS });
 retention.start();
 
 // Yesterday's brief, built and saved once each morning at BRIEF_HOUR on the store's clock. Sent on only to BRIEF_WEBHOOK_URL, when an operator set one.
