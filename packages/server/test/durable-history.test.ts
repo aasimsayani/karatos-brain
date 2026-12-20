@@ -1,0 +1,226 @@
+import { describe, expect, it } from "vitest";
+import { BrainPipeline, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
+import { PostgresMemoryStore } from "@karatos/store-postgres";
+import { combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
+import {
+  createCustomFunnel,
+  createDashboardService,
+  createMoneyList,
+  createRetentionRunner,
+  instanceDepartments,
+  readAnswer,
+  readDailyBrief,
+  readMarketingReturn,
+  readSalesPace,
+  readThresholdSuggestions,
+  StaticDocumentationSource,
+  type ThresholdSettings,
+} from "../src/index.js";
+import { freshDatabase } from "../../store-postgres/test/helpers.js";
+import { NOW, ORG, storeHistory, TZ } from "../../retail/test/durable-history-fixture.js";
+
+/**
+ * Durable history: a store's history is built through the real pipeline,
+ * every report that looks back further than the retention window is worked
+ * out, the real retention runner clears raw payloads (with the instance's
+ * DURABLE_FIELDS), and every report is worked out again. They must be the
+ * same. Without the policy they aren't, which is the bug this guards.
+ */
+
+const SETTINGS: ThresholdSettings = { storeHours: storeHours(TZ, "mon-sat 10:00-18:00; sun closed") };
+const DEPARTMENTS = [...new Set(VIEW_MEASURES.map((m) => m.department))];
+
+type Store = MemoryStore & RawDataRetention;
+
+async function ingest(memory: MemoryStore): Promise<number> {
+  // Every department an instance runs by default, retail and bench, with their payload checks.
+  const pipeline = new BrainPipeline({ memory, ...combineDepartments(instanceDepartments([])), documentation: new StaticDocumentationSource([]), now: () => new Date(NOW) });
+  const events = storeHistory();
+  let n = 0;
+  for (const e of events) {
+    n++;
+    await pipeline.ingest({ id: `evt_${e.source}_${n}`, organizationId: ORG, source: e.source, type: e.type, occurredAt: e.occurredAt, receivedAt: e.receivedAt, idempotencyKey: `${e.source}:${n}`, payload: e.payload });
+  }
+  return events.length;
+}
+
+/** Each view a person could ask for over the history: every measure, by each of its dimensions, in total and by week. */
+function viewSpecs(): ViewSpec[] {
+  const specs: ViewSpec[] = [];
+  for (const m of VIEW_MEASURES) {
+    const period = { kind: "relative" as const, name: "last_n_days" as const, days: 120 };
+    specs.push({ version: 1, title: m.id, measures: [m.id], period, grain: "total", chart: "table" });
+    for (const dimension of m.dimensions) specs.push({ version: 1, title: `${m.id} by ${dimension}`, measures: [m.id], period, grain: "total", chart: "table", dimension });
+    if (m.kind === "flow") specs.push({ version: 1, title: `${m.id} weekly`, measures: [m.id], period, grain: "week", chart: "line" });
+  }
+  return specs;
+}
+
+const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
+const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
+const QUESTIONS = ["How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Sales on 2026-10-02"];
+
+/** Every fixed report, as JSON, on the clock the history was built for. */
+async function reports(memory: MemoryStore): Promise<Record<string, string>> {
+  const now = () => new Date(NOW);
+  const sources = { memory, organizationId: ORG, timeZone: TZ, now };
+  const out: Record<string, string> = {};
+  for (const day of PACE_DAYS) out[`pace ${day}`] = JSON.stringify(await readSalesPace(sources, day));
+  // The custom deal funnel reads only signals, which retention keeps; it and its money list sources must not change.
+  const funnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now, log: () => undefined });
+  out["custom funnel"] = JSON.stringify(await funnel.report());
+  out["money list"] = JSON.stringify(await createMoneyList({ memory, store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now, customFunnel: () => funnel.forMoneyList() }).list(500));
+  out["marketing return"] = JSON.stringify(await readMarketingReturn(sources));
+  out["thresholds"] = JSON.stringify(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90));
+  for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief(sources, day));
+  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer(sources, q));
+  const views = createDashboardService({ memory, organizationId: ORG, timeZone: TZ, store: new InMemoryDashboardStore(), departments: DEPARTMENTS, now, log: () => undefined });
+  for (const spec of viewSpecs()) out[`view ${spec.title}`] = JSON.stringify(await views.evaluate(spec));
+  return out;
+}
+
+/**
+ * The one difference retention makes on purpose: a CRM deal's name isn't kept (people write customers' names into
+ * it), so a deal last updated before the window is named by its id. This is the report before, with that applied.
+ */
+function withDealIds(json: string): string {
+  let out = json;
+  for (const e of storeHistory()) {
+    if (e.type !== "crm.deal_updated") continue;
+    out = out.split(`Deal \\"${String(e.payload.name)}\\"`).join(`Deal \\"${String(e.payload.dealId)}\\"`);
+  }
+  return out;
+}
+
+/** Checks every report after retention against before, a deal's name aside. */
+function expectSame(before: Record<string, string>, after: Record<string, string>): void {
+  expect(Object.keys(after)).toEqual(Object.keys(before));
+  for (const key of Object.keys(before)) expect(after[key], key).toBe(withDealIds(before[key]!));
+}
+
+const purge = (store: Store, days: number, keep?: KeepPolicy) =>
+  createRetentionRunner({ store, organizationId: ORG, retentionDays: days, ...(keep ? { keep } : {}), now: () => new Date(NOW), log: () => undefined }).runOnce();
+
+describe("durable history: reports give the same answer after retention clears payloads", () => {
+  it("covers every event type a long-window report reads", () => {
+    expect(DURABLE_REPORT_TYPES.filter((t) => !Object.hasOwn(DURABLE_FIELDS, t))).toEqual([]);
+    expect(Object.keys(DURABLE_FIELDS).filter((t) => !DURABLE_REPORT_TYPES.includes(t))).toEqual([]);
+  });
+
+  for (const days of [30, 1]) {
+    it(`in memory, with RAW_RETENTION_DAYS=${days}`, async () => {
+      const memory = new InMemoryStore();
+      const posted = await ingest(memory);
+      expect(memory.deadLetters).toEqual([]);
+      const before = await reports(memory);
+      // The custom funnel has something to lose: deals, follow-ups and their money list entries.
+      const funnel = JSON.parse(before["custom funnel"]!) as { last90: { current: { deals: number } }; followUps: { kind: string; quoteId: string }[] };
+      expect(funnel.last90.current.deals).toBe(6);
+      expect(funnel.followUps.map((f) => [f.kind, f.quoteId])).toEqual([
+        ["accepted_no_deposit", "Q-5"],
+        ["quote_no_answer", "Q-3"],
+        // CO-2, an order with no deposit yet.
+        ["accepted_no_deposit", null],
+      ]);
+      expect(before["money list"]).toContain('"source":"deposit_due"');
+      const result = await purge(memory, days, DURABLE_FIELDS);
+      expect(result!.events).toBeGreaterThan(days === 30 ? posted / 2 : posted * 0.9);
+      // Every cleared event of a type a report reads kept its fields.
+      const keptTypes = memory.events.filter((e) => e.payload.cleared === true && Object.hasOwn(DURABLE_FIELDS, e.type)).length;
+      // Events of a type no long-window report reads raw: the wish list and the custom quotes, payments and stages,
+      // which are read from their signals.
+      const unkept = memory.events.filter((e) => e.payload.cleared === true && !Object.hasOwn(DURABLE_FIELDS, e.type));
+      expect(new Set(unkept.map((e) => e.type))).toEqual(new Set(["wishlist.item_added", "custom_quote.sent", "custom_quote.status_changed", "custom_order.payment_received"]));
+      expect([result!.eventsKept, result!.events - result!.eventsKept]).toEqual([keptTypes, unkept.length]);
+      // The payloads really are gone.
+      const cleared = memory.events.filter((e) => e.payload.cleared === true);
+      expect(cleared).toHaveLength(result!.events);
+      expect(JSON.stringify(cleared.map((e) => e.payload))).not.toMatch(/example\.test|Example St|staff:7|Customer changed/);
+      const after = await reports(memory);
+      expectSame(before, after);
+      // Only the money list names a deal, and only there does the name give way to its id.
+      expect(Object.keys(before).filter((k) => before[k] !== after[k])).toEqual(["money list"]);
+    });
+  }
+
+  it("on Postgres, with the store's own purge", async () => {
+    const { client } = await freshDatabase();
+    await client.query("insert into organizations (id, name) values ($1, 'Example Jewelers')", [ORG]);
+    const store = new PostgresMemoryStore(client);
+    await ingest(store);
+    expect((await client.query<{ n: number }>("select count(*)::int as n from dead_letter_events")).rows[0]!.n).toBe(0);
+    const before = await reports(store);
+    const result = await purge(store, 30, DURABLE_FIELDS);
+    const unkept = storeHistory().filter((e) => Date.parse(e.occurredAt) < Date.parse(NOW) - 30 * 86_400_000 && !Object.hasOwn(DURABLE_FIELDS, e.type)).length;
+    expect(result!.events - result!.eventsKept).toBe(unkept);
+    const { rows } = await client.query<{ cleared: number; raw: number; kept: number }>(
+      `select count(*) filter (where payload_cleared_at is not null)::int as cleared,
+              count(*) filter (where payload_cleared_at is not null and payload <> jsonb_build_object('cleared', true, 'at', $1::text, 'reason', 'retention'))::int as raw,
+              count(*) filter (where kept is not null)::int as kept
+       from events`,
+      [NOW],
+    );
+    expect(rows).toEqual([{ cleared: result!.events, raw: 0, kept: result!.eventsKept }]);
+    const after = await reports(store);
+    expectSame(before, after);
+    // The same answers as the in-memory store gives.
+    const memory = new InMemoryStore();
+    await ingest(memory);
+    await purge(memory, 30, DURABLE_FIELDS);
+    const inMemory = await reports(memory);
+    for (const key of ["pace 2026-12-18", "money list", "custom funnel", "marketing return", "brief 2026-10-15"]) expect(inMemory[key], key).toBe(after[key]);
+  }, 120_000);
+
+  it("without the policy, the reports shrink: the bug this fixes", async () => {
+    const memory = new InMemoryStore();
+    await ingest(memory);
+    const before = await reports(memory);
+    await purge(memory, 30);
+    const after = await reports(memory);
+    const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales"]) expect(changed, key).toContain(key);
+    const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
+    expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
+    expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);
+    const sources = (json: string) => (JSON.parse(json) as { items: { opportunities: { source: string }[] }[] }).items.flatMap((i) => i.opportunities.map((o) => o.source));
+    expect(sources(before["money list"]!)).toEqual(expect.arrayContaining(["purchase_anniversary", "deal_closing", "lapsed_customer"]));
+    expect(sources(after["money list"]!)).not.toContain("purchase_anniversary");
+    expect(sources(after["money list"]!)).not.toContain("deal_closing");
+  });
+});
+
+/** The policy without one field, by its path: "title", or "lines.sku" for a field of each line. */
+function without(policy: KeepPolicy, type: string, path: string): KeepPolicy {
+  const drop = (fields: readonly KeptField[], parts: string[]): KeptField[] =>
+    fields.flatMap((f) => {
+      const name = typeof f === "string" ? f : f.field;
+      if (name !== parts[0]) return [f];
+      if (parts.length === 1 || typeof f === "string") return [];
+      return [{ field: f.field, fields: drop(f.fields, parts.slice(1)) }];
+    });
+  return { ...policy, [type]: drop(policy[type]!, path.split(".")) };
+}
+
+function paths(fields: readonly KeptField[], prefix = ""): string[] {
+  return fields.flatMap((f) => (typeof f === "string" ? [`${prefix}${f}`] : [`${prefix}${f.field}`, ...paths(f.fields, `${prefix}${f.field}.`)]));
+}
+
+describe("durable history keeps only what the reports read", () => {
+  it("every field kept changes some report when it is left out", async () => {
+    const memory = new InMemoryStore();
+    await ingest(memory);
+    const before = await reports(memory);
+    const unneeded: string[] = [];
+    for (const type of Object.keys(DURABLE_FIELDS)) {
+      for (const path of paths(DURABLE_FIELDS[type]!)) {
+        const copy = new InMemoryStore();
+        await ingest(copy);
+        await purge(copy, 1, without(DURABLE_FIELDS, type, path));
+        const after = await reports(copy);
+        if (Object.keys(before).every((k) => withDealIds(before[k]!) === after[k])) unneeded.push(`${type} ${path}`);
+      }
+    }
+    expect(unneeded).toEqual([]);
+  }, 600_000);
+});
+

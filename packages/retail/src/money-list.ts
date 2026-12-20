@@ -1,5 +1,5 @@
 import type { Lead, MoneyListAction, Signal, StoredEvent } from "@karatos/core";
-import { actionHides } from "@karatos/core";
+import { actionHides, durableEvent, payloadGone } from "@karatos/core";
 import { cite, dayBounds, localDay, type Citation } from "./brief.js";
 import { ASSUMPTIONS, dollars, latestBySubject, value } from "./department.js";
 import { APPRAISAL_UPDATE_YEARS } from "./departments/appraisals.js";
@@ -430,9 +430,11 @@ function readPieces(read: PaceRead, now: number): Map<string, Piece> {
     return p;
   };
   const events = [...read.events].sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
-  for (const e of events) {
+  for (const event of events) {
+    // Pieces and stock readings past the retention window are read from the fields it kept (DURABLE_FIELDS).
+    const e = durableEvent(event);
     const at = Date.parse(e.occurredAt);
-    if (e.payloadClearedAt !== null || Number.isNaN(at) || at > now) continue;
+    if (payloadGone(e) || Number.isNaN(at) || at > now) continue;
     const p = e.payload;
     if (e.type === "product.updated") {
       const words = [str(p.title) ?? "", str(p.productType) ?? "", ...(Array.isArray(p.tags) ? (p.tags as unknown[]).flatMap((t) => str(t) ?? []) : [])].join(" ");
@@ -1089,8 +1091,9 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
 /** The latest version of each record, by its id field. */
 function latestEvents(events: readonly StoredEvent[], field: string): StoredEvent[] {
   const latest = new Map<string, StoredEvent>();
-  for (const e of events) {
-    if (e.payloadClearedAt !== null) continue;
+  for (const event of events) {
+    const e = durableEvent(event);
+    if (payloadGone(e)) continue;
     const id = str(e.payload[field]);
     if (!id) continue;
     const key = `${e.source}:${id}`;

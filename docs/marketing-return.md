@@ -87,6 +87,7 @@ Authorization: Bearer <instance key>
 - Pinterest, Microsoft Ads and other ad platforms without a spend connector show their orders with no spend, so no ROAS.
 - Email and text revenue is the email tool's own claim for campaigns sent in the period, beside the orders the store traced to email and text.
 - Orders before the connectors kept attribution have none, so the first weeks after an upgrade show more unattributed orders.
+- The report reads 56 days, longer than the default raw-data window (`RAW_RETENTION_DAYS`, 30). When retention clears an ad row, an order, an analytics row or an email campaign's figures, it keeps the fields the report reads (amounts, counts, days, campaign and account ids and names, channels, and an order's attribution), so the earlier weeks don't fall away; see [durable history](architecture/data-retention.md#durable-history). Events cleared before durable history kept nothing and count as unreadable.
 
 ## Code
 

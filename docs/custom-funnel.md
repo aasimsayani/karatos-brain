@@ -97,6 +97,7 @@ The custom orders department's rule **`custom-orders.quote-follow-up`** raises a
 - **Quotes have no connector yet.** They are counted when the store's tools post them to `/v1/events`.
 - **Linking is by id and by customer.** A quote or order that names neither its lead nor a customer identity matching links to the lead stands as its own deal.
 - **Expected values are estimates**: a base times a rate, both named.
+- **Past raw-data retention.** The funnel reads quotes, orders, payments and stages from their signals, never from raw payloads, so clearing payloads after `RAW_RETENTION_DAYS` changes nothing it reports.
 - **Reads are capped** at 50,000 funnel signals; a deal saved before the oldest signal read stays as saved.
 - **One cold signal per deal.** A second quote on the same deal going cold is followed up and raised by the rule, but no second signal is kept.
 

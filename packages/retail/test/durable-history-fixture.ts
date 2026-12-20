@@ -1,0 +1,237 @@
+/**
+ * A store's history for the durable history harness: a year and a half of
+ * sales across Shopify, Square and Wix with where each online visit came
+ * from, returns, the catalog and its stock readings, unpaid orders on every
+ * storefront and marketplace sales pace knows, abandoned checkouts, product
+ * views, CRM deals, ad rows with revisions, analytics rows, email campaigns,
+ * repairs, bench jobs, payouts, custom quotes and orders, messages and calls. Generated
+ * from a fixed seed so every run is the same. Every name, id and reference is
+ * made up.
+ */
+
+/** Friday 2026-12-18, 10:00 in New York. */
+export const NOW = "2026-12-18T15:00:00.000Z";
+export const ORG = "example-jewelers";
+export const TZ = "America/New_York";
+const DAY = 86_400_000;
+
+export interface FixtureEvent {
+  source: string;
+  type: string;
+  occurredAt: string;
+  receivedAt: string;
+  payload: Record<string, unknown>;
+}
+
+const localDay = (ms: number) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * DAY).toISOString().slice(0, 10);
+
+export function storeHistory(now: string = NOW): FixtureEvent[] {
+  const NOW_MS = Date.parse(now);
+  const TODAY = localDay(NOW_MS);
+  const ago = (days: number) => new Date(NOW_MS - days * DAY).toISOString();
+  let seed = 20261218;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = <T>(list: readonly T[]): T => list[Math.floor(rand() * list.length)]!;
+  const events: FixtureEvent[] = [];
+  const push = (source: string, type: string, occurredAt: string, payload: Record<string, unknown>, receivedAt = occurredAt) => events.push({ source, type, occurredAt, receivedAt, payload });
+
+  // ---------------------------------------------------------------------------
+  // Sales: most days for 130 days, a week a year back, and a lapsed best customer's purchases.
+  const SKUS = ["RING-1", "BAND-2", "PEND-3", "EAR-4", "CHAIN-5"];
+  const CUSTOMERS = Array.from({ length: 14 }, (_, i) => `shopify:customer:c${i + 1}`);
+  const ATTRIBUTION: (Record<string, string> | null)[] = [
+    { utmSource: "google", utmMedium: "cpc", utmCampaign: "holiday-rings" },
+    { clickId: "gclid", landingPath: "/products/ring" },
+    { utmSource: "facebook", utmMedium: "paid_social", utmCampaign: "gift-guide" },
+    { referrerHost: "pinterest.com" },
+    { landingPath: "/" },
+    { sourceName: "typein" },
+    { utmSource: "klaviyo", utmMedium: "email", utmCampaign: "december-drop" },
+    { clickId: "ttclid" },
+    { referrerHost: "google.com" },
+    { clickId: "fbclid" },
+    null,
+  ];
+  let saleN = 0;
+  const sale = (at: string, source: string, channel: string, customer: string | null, lines: { sku: string; quantity: number; unitPriceCents: number; discountCents: number }[], attribution: Record<string, string> | null = null, saleId?: string) => {
+    saleN++;
+    const totalCents = lines.reduce((n, l) => n + l.unitPriceCents * l.quantity - l.discountCents, 0);
+    push(source, "sale.completed", at, {
+      saleId: saleId ?? `${source}:order:${1000 + saleN}`,
+      ...(customer ? { customerId: customer } : {}),
+      channel,
+      lines,
+      totalCents,
+      payments: [{ method: channel === "store" ? pick(["card", "cash"] as const) : "card", amountCents: totalCents }],
+      ...(channel === "store" ? { salespersonId: "staff:7" } : {}),
+      ...(attribution ? { attribution } : {}),
+    });
+    return saleId ?? `${source}:order:${1000 + saleN}`;
+  };
+  const someLines = () =>
+    Array.from({ length: 1 + Math.floor(rand() * 2) }, () => {
+      const unit = 10_000 + Math.floor(rand() * 40) * 2_500;
+      const quantity = 1 + Math.floor(rand() * 2);
+      return { sku: pick(SKUS), quantity, unitPriceCents: unit, discountCents: rand() < 0.2 ? 1_500 : 0 };
+    });
+  for (let d = 130; d >= 0; d--) {
+    const day = addDays(TODAY, -d);
+    const online = d === 0 ? 1 : Math.floor(rand() * 4);
+    for (let i = 0; i < online; i++) {
+      const hour = 13 + Math.floor(rand() * 10);
+      const at = new Date(Date.parse(`${day}T${String(hour).padStart(2, "0")}:15:00.000Z`)).toISOString();
+      if (Date.parse(at) >= NOW_MS) continue;
+      sale(at, "shopify", "online", rand() < 0.75 ? pick(CUSTOMERS) : null, someLines(), pick(ATTRIBUTION));
+    }
+    if (rand() < 0.6) sale(`${day}T16:30:00.000Z`, "square", "store", rand() < 0.5 ? pick(CUSTOMERS) : null, someLines());
+    if (rand() < 0.15) sale(`${day}T18:45:00.000Z`, "wix", "online", null, someLines(), { utmSource: "instagram", utmMedium: "social" });
+  }
+  // The same week a year back, for last year's figures.
+  for (let d = 368; d >= 360; d--) sale(`${addDays(TODAY, -d)}T17:00:00.000Z`, "shopify", "online", pick(CUSTOMERS), someLines(), pick(ATTRIBUTION));
+  // A best customer, $7,500 over two orders, the last 400 days ago: lapsed.
+  sale(ago(500), "shopify", "online", "shopify:customer:vip", [{ sku: "RING-1", quantity: 1, unitPriceCents: 300_000, discountCents: 0 }]);
+  sale(ago(400), "square", "store", "shopify:customer:vip", [{ sku: "CHAIN-5", quantity: 1, unitPriceCents: 450_000, discountCents: 0 }]);
+  // An engagement ring bought a year ago, ten days from now: a purchase anniversary, if the catalog still says it is bridal.
+  const anniversary = addDays(TODAY, 10);
+  sale(`${Number(anniversary.slice(0, 4)) - 1}${anniversary.slice(4)}T17:00:00.000Z`, "shopify", "online", "shopify:customer:hal", [{ sku: "ENG-1", quantity: 1, unitPriceCents: 500_000, discountCents: 0 }]);
+  const anniversary2 = addDays(TODAY, 12);
+  sale(`${Number(anniversary2.slice(0, 4)) - 1}${anniversary2.slice(4)}T17:00:00.000Z`, "shopify", "online", "shopify:customer:ivo", [{ sku: "WB-7", quantity: 1, unitPriceCents: 150_000, discountCents: 0 }]);
+  // A pending order since paid: it came back on its own.
+  const paidLater = sale(ago(2), "shopify", "online", "shopify:customer:c3", [{ sku: "BAND-2", quantity: 1, unitPriceCents: 60_000, discountCents: 0 }], null, "shopify:order:9001");
+
+  // Returns.
+  for (const d of [80, 45, 20, 10, 3]) {
+    push("shopify", "sale.returned", ago(d), { saleId: `shopify:order:${1000 + d}`, returnId: `shopify:return:${d}`, lines: [{ sku: pick(SKUS), quantity: 1, refundCents: 5_000 + d * 100 }], reason: "Customer changed their mind" });
+  }
+
+  // ---------------------------------------------------------------------------
+  // The catalog and stock: titles, bridal tags, prices and stock readings, most of them past any retention window.
+  const product = (d: number, id: string, title: string, extra: Record<string, unknown>, variants: { sku: string; priceCents: number; inventoryQuantity: number }[]) =>
+    push("shopify", "product.updated", ago(d), { productId: `shopify:product:${id}`, title, vendor: "Example Supply", ...extra, variants: variants.map((v) => ({ ...v, barcode: `BC-${v.sku}` })) });
+  // Bridal by its tags alone, and another by its product type alone.
+  product(300, "eng", "Oval Ring", { productType: "Rings", tags: ["bridal", "oval"] }, [{ sku: "ENG-1", priceCents: 500_000, inventoryQuantity: 2 }]);
+  product(100, "eng", "Oval Ring", { productType: "Rings", tags: ["bridal", "oval"] }, [{ sku: "ENG-1", priceCents: 500_000, inventoryQuantity: 1 }]);
+  product(250, "classic", "Classic Band", { productType: "Wedding Bands", tags: [] }, [{ sku: "WB-7", priceCents: 150_000, inventoryQuantity: 3 }]);
+  product(120, "ring", "Stacking Ring", { productType: "Rings", tags: [] }, [{ sku: "RING-1", priceCents: 30_000, inventoryQuantity: 9 }, { sku: "RING-1-S", priceCents: 30_000, inventoryQuantity: 4 }]);
+  product(60, "pend", "Pearl Pendant", { productType: "Necklaces", tags: ["pearl"] }, [{ sku: "PEND-3", priceCents: 90_000, inventoryQuantity: 0 }]);
+  product(9, "pend", "Pearl Pendant", { productType: "Necklaces", tags: ["pearl"] }, [{ sku: "PEND-3", priceCents: 90_000, inventoryQuantity: 3 }]);
+  product(200, "slow", "Vintage Brooch", { productType: "Brooches", tags: [] }, [{ sku: "BROOCH-9", priceCents: 120_000, inventoryQuantity: 4 }]);
+  product(40, "band", "Wedding Band", { productType: "Bands", tags: ["wedding"] }, [{ sku: "BAND-2", priceCents: 60_000, inventoryQuantity: 1 }]);
+  push("manual", "wishlist.item_added", ago(50), { customerId: "shopify:customer:c5", sku: "PEND-3" });
+  push("inventory_pos", "inventory.counted", ago(50), { sku: "EAR-4", title: "Diamond Studs", onHand: 6, location: "front case" });
+  // A watch known only from the count and a receipt, long unsold: its title from the count, its price from the receipt.
+  push("inventory_pos", "inventory.received", ago(310), { sku: "WATCH-6", title: "Steel Watch", category: "watch", costCents: 90_000, retailPriceCents: 210_000, quantity: 2 });
+  push("inventory_pos", "inventory.counted", ago(300), { sku: "WATCH-6", title: "Steel Watch, Gift Box", onHand: 2 });
+  push("inventory_pos", "inventory.counted", ago(290), { sku: "GEM-8", title: "Loose Sapphire", onHand: 1 });
+  push("inventory_pos", "inventory.counted", ago(12), { sku: "CHAIN-5", onHand: 1 });
+  push("inventory_pos", "inventory.received", ago(70), { sku: "EAR-4", title: "Diamond Studs", category: "earrings", costCents: 40_000, retailPriceCents: 95_000, quantity: 6, vendorId: "vendor:acme" });
+  push("inventory_pos", "inventory.received", ago(35), { sku: "CHAIN-5", title: "Rope Chain", category: "necklace", costCents: 20_000, retailPriceCents: 55_000, quantity: 3 });
+  push("inventory_pos", "inventory.adjusted", ago(50), { sku: "EAR-4", delta: -1, reason: "damage" });
+  push("inventory_pos", "inventory.adjusted", ago(20), { sku: "RING-1", delta: 2, reason: "count" });
+
+  // ---------------------------------------------------------------------------
+  // Orders waiting on payment, on each system sales pace reads, and one cancelled.
+  const order = (d: number, source: string, id: string, totalCents: number, fields: Record<string, unknown>) =>
+    push(source, "order.updated", ago(d), { orderId: `${source}:order:${id}`, createdAt: ago(d + 0.4), customerId: `${source}:customer:${id}`, totalCents, shippingAddress: "12 Example St", email: "buyer@example.test", ...fields });
+  order(5, "shopify", "77", 180_000, { name: "#1077", financialStatus: "PENDING", channel: "online" });
+  order(4, "shopify", "78", 50_000, { name: "#1078", financialStatus: "PENDING", cancelledAt: ago(3) });
+  push("shopify", "order.updated", ago(3), { orderId: paidLater, createdAt: ago(3), customerId: "shopify:customer:c3", totalCents: 60_000, financialStatus: "PENDING" });
+  order(6, "woocommerce", "12", 40_000, { status: "on-hold" });
+  order(6, "bigcommerce", "13", 41_000, { statusId: 7, status: "Awaiting Payment" });
+  order(7, "bigcommerce", "14", 42_000, { statusId: 1 });
+  order(5, "square", "15", 43_000, { state: "OPEN", amountDueCents: 43_000, channel: "store" });
+  order(5, "clover", "16", 44_000, { state: "open", financialStatus: "open" });
+  order(4, "squarespace", "17", 45_000, { payment: "pending", fulfillment: "pending", testMode: false });
+  order(4, "squarespace", "18", 46_000, { payment: "pending", testMode: true });
+  order(3, "ebay", "19", 47_000, { paymentStatus: "pending" });
+  order(3, "amazon", "20", 48_000, { status: "Pending" });
+  order(2, "etsy", "21", 49_000, { paid: false });
+  order(2, "whatnot", "22", 39_000, { status: "pending", cancelled: false });
+  order(3, "woocommerce", "25", 36_000, { status: "pending", cancelled: true });
+  order(4, "squarespace", "26", 35_000, { payment: "pending", fulfillment: "canceled" });
+  order(2, "wix", "23", 38_000, { financialStatus: "NOT_PAID", status: "APPROVED" });
+  order(1, "manual", "24", 37_000, { financialStatus: "unpaid" });
+
+  // Abandoned checkouts in the last week: one with a customer, one guest, one completed later.
+  push("shopify", "checkout.abandoned", ago(2), { checkoutId: "shopify:checkout:1", createdAt: ago(2.3), customerId: "shopify:customer:c9", email: "c9@example.test", totalCents: 400_000, currency: "USD", lines: [{ sku: "ENG-1", quantity: 1, unitPriceCents: 400_000, title: "Oval" }] });
+  push("wix", "checkout.abandoned", ago(1), { checkoutId: "wix:checkout:2", createdAt: ago(1.2), totalCents: 90_000, lines: [{ sku: "PEND-3", quantity: 2 }] });
+  push("shopify", "checkout.abandoned", ago(4), { checkoutId: "shopify:checkout:3", createdAt: ago(4), customerId: "shopify:customer:c10", totalCents: 70_000, completedAt: ago(3), lines: [] });
+
+  // Product views: added to carts far more than bought.
+  for (const d of [2, 3, 4]) push("ga4", "analytics.product_views_reported", ago(d), { itemId: "ENG-1", itemName: "Oval Ring", views: 40 + d, addedToCart: 6, purchased: 1, propertyId: "ga4:property:1" });
+
+  // CRM deals: one closing in a week, last touched 40 days ago; one won; one in euros.
+  push("hubspot", "crm.deal_updated", ago(40), { dealId: "hubspot:deal:9", name: "Tennis bracelet for a client", stage: "contractsent", amountCents: 700_000, currency: "USD", closeDate: addDays(TODAY, 6), contactIds: ["hubspot:contact:kai"], ownerEmail: "owner@example.test" });
+  push("hubspot", "crm.deal_updated", ago(35), { dealId: "hubspot:deal:10", name: "Studs", stage: "closedwon", amountCents: 90_000, currency: "USD", closeDate: addDays(TODAY, 1), contactIds: ["hubspot:contact:won"] });
+  push("hubspot", "crm.deal_updated", ago(33), { dealId: "hubspot:deal:11", name: "Euro deal", stage: "appointmentscheduled", amountCents: 90_000, currency: "EUR", closeDate: addDays(TODAY, 2), contactIds: ["hubspot:contact:eu"] });
+  push("hubspot", "crm.deal_updated", ago(31), { dealId: "hubspot:deal:12", name: "Pendant", stage: "qualifiedtobuy", amountCents: 120_000, currency: "USD", closeDate: addDays(TODAY, -10), contactIds: ["hubspot:contact:late"] });
+
+  // ---------------------------------------------------------------------------
+  // Marketing: Google and Meta ad rows for 60 days (a few days revised later), GA4 rows, and email campaigns.
+  for (let d = 60; d >= 1; d--) {
+    const day = addDays(TODAY, -d);
+    const rowAt = `${day}T00:00:00.000Z`;
+    const received = `${addDays(day, 1)}T06:00:00.000Z`;
+    const cost = 4_000 + Math.floor(rand() * 20) * 500;
+    const ga = { day, channel: pick(["Organic Search", "Paid Search", "Direct", "Email"]), source: pick(["google", "(direct)", "klaviyo"]), medium: pick(["organic", "cpc", "(none)", "email"]) };
+    push("google_ads", "ads.campaign_reported", rowAt, { customerId: "google_ads:customer:1234567890", day, campaignId: "google_ads:campaign:1", campaignName: "Holiday rings", impressions: 1000 + d, clicks: 40, costCents: cost, conversions: 1.5, conversionValueCents: 30_000, currency: "USD" }, received);
+    if (d % 9 === 0) push("google_ads", "ads.campaign_reported", rowAt, { customerId: "google_ads:customer:1234567890", day, campaignId: "google_ads:campaign:1", campaignName: "Holiday rings", impressions: 1100 + d, clicks: 44, costCents: cost + 700, conversions: 2, conversionValueCents: 35_000, currency: "USD" }, `${addDays(day, 3)}T06:00:00.000Z`);
+    // A second Google Ads account running a campaign with the same id: its rows are its own, not revisions.
+    if (d % 5 === 0) push("google_ads", "ads.campaign_reported", rowAt, { customerId: "google_ads:customer:2222222222", day, campaignId: "google_ads:campaign:1", campaignName: "Holiday rings", impressions: 500, clicks: 10, costCents: 1_000, conversions: 0, conversionValueCents: 0, currency: d === 10 ? "CAD" : "USD" }, received);
+    // A second GA4 property with the same channel and source, and rows whose source isn't set.
+    if (d % 6 === 0) push("ga4", "analytics.traffic_reported", rowAt, { propertyId: "ga4:property:2", ...ga, sessions: 30, purchases: 1, revenueCents: 10_000 }, received);
+    // A second Meta ad account with a campaign of the same id.
+    if (d % 8 === 0) push("meta_ads", "ads.campaign_reported", rowAt, { accountId: "meta_ads:account:3", day, campaignId: "meta_ads:campaign:7", campaignName: "Gift guide", impressions: 800, clicks: 9, costCents: 900, conversions: 0, conversionValueCents: 0, currency: "USD" }, received);
+    if (d % 7 === 0) push("ga4", "analytics.traffic_reported", rowAt, { propertyId: "ga4:property:1", day, channel: pick(["Organic Social", "Referral"]), source: "(not set)", medium: "(not set)", sessions: 12, purchases: 1, revenueCents: 9_000 }, received);
+    if (d <= 45) push("meta_ads", "ads.campaign_reported", rowAt, { accountId: "meta_ads:account:2", day, campaignId: "meta_ads:campaign:7", campaignName: "Gift guide", impressions: 3000, clicks: 25, costCents: 2_500, conversions: 0, conversionValueCents: 0, currency: "USD" }, received);
+    push("ga4", "analytics.traffic_reported", rowAt, { propertyId: "ga4:property:1", ...ga, sessions: 100 + d, purchases: d % 4, revenueCents: (d % 4) * 25_000, thresholded: d % 17 === 0 }, received);
+  }
+  for (const [d, id, name] of [[45, "c1", "November drop"], [20, "c2", "December drop"]] as const) {
+    push("klaviyo", "campaign.sent", ago(d), { campaignId: `klaviyo:campaign:${id}`, name, channel: "email", costCents: 0, subject: "For you" });
+    push("klaviyo", "marketing.campaign_metrics_reported", ago(d - 1), { campaignId: `klaviyo:campaign:${id}`, messageId: `klaviyo:message:${id}`, channel: "email", year: 2026, from: ago(d), conversions: 3, revenueCents: 60_000, recipients: 900 });
+  }
+  // The same campaign's second message, and its figures reported again for the year before.
+  push("klaviyo", "marketing.campaign_metrics_reported", ago(18), { campaignId: "klaviyo:campaign:c2", messageId: "klaviyo:message:c2b", channel: "email", year: 2026, from: ago(20), conversions: 2, revenueCents: 30_000 });
+  push("klaviyo", "marketing.campaign_metrics_reported", ago(17), { campaignId: "klaviyo:campaign:c2", messageId: "klaviyo:message:c2", channel: "email", year: 2025, from: ago(20), conversions: 1, revenueCents: 5_000 });
+  push("klaviyo", "marketing.campaign_metrics_reported", ago(15), { campaignId: "klaviyo:campaign:s1", messageId: "klaviyo:message:s1", channel: "sms", year: 2026, from: ago(16), conversions: 1, revenueCents: 20_000 });
+
+  // ---------------------------------------------------------------------------
+  // Repairs, bench jobs, payouts, custom orders, messages and calls, for views.
+  for (const [d, id, status] of [[90, "R-1", "ready"], [60, "R-2", "picked_up"], [40, "R-3", "at_bench"], [10, "R-4", null]] as const) {
+    push("inventory_pos", "repair.received", ago(d), { ticketId: id, customerId: `pos_customer:${id}`, itemDescription: "Gold chain", work: "Solder clasp", promisedBy: addDays(TODAY, -d + 7), estimateCents: 8_000 + d * 10 });
+    if (status) push("inventory_pos", "repair.status_changed", ago(d - 5), { ticketId: id, status });
+  }
+  for (const d of [80, 50, 25]) {
+    push("bench", "bench_job.opened", ago(d), { jobId: `job-${d}`, metal: d === 50 ? "platinum" : "gold", description: "Ring for Example Client" });
+    push("bench", "bench_job.stage_recorded", ago(d - 2), { jobId: `job-${d}`, stage: "casting", laborMinutes: 45, jeweler: d === 50 ? "bench:3" : "bench:2" });
+    push("bench", "bench_job.stage_recorded", ago(d - 3), { jobId: `job-${d}`, stage: "qc", jeweler: "bench:4", qcResult: d === 25 ? "fail" : "pass", ...(d === 25 ? { failedStage: "setting" } : {}) });
+  }
+  for (const [d, status] of [[70, "paid"], [40, "paid"], [12, "in_transit"]] as const) {
+    push("stripe", "payout.updated", ago(d), { payoutId: `stripe:payout:${d}`, amountCents: 120_000 + d, status, bankLast4: "0000" });
+  }
+  push("stripe", "payout.updated", ago(11), { payoutId: "stripe:payout:12", amountCents: 120_012, status: "paid" });
+  // Custom quotes, for the custom deal funnel: accepted and signed, run out, still waiting, declined, and accepted with no deposit.
+  push("manual", "custom_quote.sent", ago(60), { quoteId: "Q-1", customerId: "pos_customer:co1", amountCents: 600_000, sentAt: ago(60), description: "Sapphire ring" });
+  push("manual", "custom_quote.status_changed", ago(57), { quoteId: "Q-1", status: "accepted" });
+  push("manual", "custom_quote.sent", ago(45), { quoteId: "Q-2", customerId: "pos_customer:q2", amountCents: 300_000, sentAt: ago(45), expiresOn: addDays(TODAY, -20) });
+  push("manual", "custom_quote.sent", ago(10), { quoteId: "Q-3", customerId: "pos_customer:q3", amountCents: 250_000, sentAt: ago(10) });
+  push("manual", "custom_quote.sent", ago(40), { quoteId: "Q-4", customerId: "pos_customer:q4", amountCents: 150_000, sentAt: ago(40) });
+  push("manual", "custom_quote.status_changed", ago(35), { quoteId: "Q-4", status: "declined" });
+  push("manual", "custom_quote.sent", ago(20), { quoteId: "Q-5", customerId: "pos_customer:q5", amountCents: 400_000, sentAt: ago(20) });
+  push("manual", "custom_quote.status_changed", ago(16), { quoteId: "Q-5", status: "accepted" });
+  push("manual", "custom_order.created", ago(55), { orderId: "CO-1", customerId: "pos_customer:co1", description: "Sapphire ring", quotedCents: 600_000, dueBy: addDays(TODAY, 20), quoteId: "Q-1" });
+  push("manual", "custom_order.payment_received", ago(54), { orderId: "CO-1", amountCents: 200_000 });
+  push("manual", "custom_order.created", ago(15), { orderId: "CO-2", customerId: "pos_customer:co2", description: "Band", quotedCents: 100_000, dueBy: addDays(TODAY, 30) });
+  for (const d of [75, 42, 18, 2]) {
+    push("podium", "communication.message_logged", ago(d), { messageId: `podium:message:${d}`, contactRef: `podium:contact:${d}`, direction: d % 2 ? "inbound" : "outbound", body: "Is my ring ready?" });
+    push("ringcentral", "communication.call_logged", ago(d), { callId: `ringcentral:call:${d}`, contactRef: `ringcentral:contact:${d}`, direction: "inbound", status: "completed", missed: d === 42, durationSeconds: 60 });
+  }
+
+  return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
+}

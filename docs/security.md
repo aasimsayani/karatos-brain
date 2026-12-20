@@ -26,7 +26,7 @@ Guards: `npm run secrets:scan` runs in CI on every push and fails on anything sh
 
 ## Keeping less
 
-An instance holds a slim copy of a client's data. Raw vendor records (event payloads, dead-lettered input, uploaded file contents) are cleared after `RAW_RETENTION_DAYS` (default 30); the cleaned-up facts, signals and a reference back to each source record are kept. Less raw data held means less to expose. See [data retention](architecture/data-retention.md).
+An instance holds a slim copy of a client's data. Raw vendor records (event payloads, dead-lettered input, uploaded file contents) are cleared after `RAW_RETENTION_DAYS` (default 30); the cleaned-up facts, signals and a reference back to each source record are kept, and so are the few payload fields the long-window reports read (amounts, SKUs, channels, states, dates, record ids, catalog and campaign names and customer references; never a name, email address, phone number, address, note or message; see [durable history](architecture/data-retention.md#durable-history)). Less raw data held means less to expose. See [data retention](architecture/data-retention.md).
 
 ### Someone reaches an instance's API
 
