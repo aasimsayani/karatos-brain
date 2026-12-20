@@ -110,7 +110,8 @@ The leads also appear:
 - in [ask](ask.md): "What leads are waiting?" or "Any new inquiries?";
 - as a [scorecard](#the-scorecard) at `GET /v1/leads/scorecard`;
 - as the `leads` [task kind](sessions-and-tasks.md#allowed-kinds);
-- on the [money list](money-list.md), where a lead waiting on a reply or gone quiet is valued and ranked beside the store's other opportunities;
+- on the [money list](money-list.md), where a lead waiting on a reply or gone quiet is valued and ranked beside the store's other opportunities. A custom design lead that has a quote, or that the [custom deal funnel](custom-funnel.md) lists for a quote, is listed there as its funnel follow-up instead of the desk's;
+- in the [custom deal funnel](custom-funnel.md), where each custom design lead starts a deal followed through quote, acceptance, deposit and delivery;
 - to the [agent runtime](agent-runtime.md): a Slack request that mentions leads or inquiries gets the desk's summary beside it, so an agent answers "what leads are waiting?" from the desk.
 
 ## How it runs

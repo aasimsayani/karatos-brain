@@ -1,7 +1,8 @@
 import type { Reasoner, Signal } from "@karatos/core";
 import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
-import { calendarDaysSince, daysBetween, dollars, entityFrom, estimate, extractor, latestBySubject, measured, recommend, signalFrom, value } from "../department.js";
+import { calendarDaysSince, daysBetween, dollars, entityFrom, estimate, extractor, latestBySubject, measured, pct, recommend, signalFrom, value } from "../department.js";
+import { customerLinks } from "./customer-match.js";
 
 export const CUSTOM_STAGES = ["design", "cad", "approval", "casting", "setting", "finishing", "ready", "delivered", "cancelled"] as const;
 type Stage = (typeof CUSTOM_STAGES)[number];
@@ -12,9 +13,205 @@ const CustomOrderCreated = z.object({
   description: z.string().min(1),
   quotedCents: z.number().int().positive(),
   dueBy: z.iso.date(),
+  /** The quote the order was signed from, when the store records it. */
+  quoteId: z.string().min(1).max(200).optional(),
+  /** The lead desk's lead it came from, when the store records it. */
+  leadId: z.string().min(1).max(200).optional(),
 });
 const StageChanged = z.object({ orderId: z.string().min(1), stage: z.enum(CUSTOM_STAGES) });
 const PaymentReceived = z.object({ orderId: z.string().min(1), amountCents: z.number().int().positive() });
+
+/** What a quote's status can change to: accepted, declined, revised (sent again, maybe at a new amount) or expired. */
+export const CUSTOM_QUOTE_STATUSES = ["accepted", "declined", "revised", "expired"] as const;
+export type CustomQuoteStatus = (typeof CUSTOM_QUOTE_STATUSES)[number];
+
+/** A quote or proposal sent to a customer for a custom piece. It names the lead it answers, the customer, or both. */
+const QuoteSent = z
+  .object({
+    quoteId: z.string().min(1).max(200),
+    leadId: z.string().min(1).max(200).optional(),
+    customerId: z.string().min(1).max(200).optional(),
+    amountCents: z.number().int().positive(),
+    /** When it went to the customer. Absent: when the event happened. */
+    sentAt: z.iso.datetime({ offset: true }).optional(),
+    /** The last day it holds. */
+    expiresOn: z.iso.date().optional(),
+    description: z.string().min(1).max(200).optional(),
+  })
+  .refine((p) => p.leadId !== undefined || p.customerId !== undefined, { message: "a quote must name its lead (leadId) or its customer (customerId)" });
+const QuoteStatusChanged = z.object({
+  quoteId: z.string().min(1).max(200),
+  status: z.enum(CUSTOM_QUOTE_STATUSES),
+  /** For a revision: the new amount. */
+  amountCents: z.number().int().positive().optional(),
+  /** For a revision: the new last day it holds. */
+  expiresOn: z.iso.date().optional(),
+});
+
+/** What a `custom.quote` signal keeps: the quote as sent. */
+export type CustomQuoteSignal = {
+  quoteId: string;
+  leadId: string | null;
+  customerId: string | null;
+  amountCents: number;
+  sentAt: string;
+  expiresOn: string | null;
+  description: string | null;
+};
+/** What a `custom.quote_status` signal keeps. */
+export type CustomQuoteStatusSignal = { quoteId: string; status: CustomQuoteStatus; amountCents: number | null; expiresOn: string | null };
+
+/** The signal kinds a quote is kept as. */
+export const CUSTOM_QUOTE_SIGNAL_KINDS = ["custom.quote", "custom.quote_status"] as const;
+
+/** A quote as it stands at a time, from its signals. */
+export interface QuoteView {
+  quoteId: string;
+  leadId: string | null;
+  customerId: string | null;
+  description: string | null;
+  amountCents: number;
+  sentAt: string;
+  lastSentAt: string;
+  expiresOn: string | null;
+  state: "open" | "accepted" | "declined" | "expired";
+  answeredAt: string | null;
+  revisions: number;
+  signals: Signal[];
+}
+
+const DAY_MS = 86_400_000;
+
+/**
+ * Every quote as it stands at `now`, by id. Its first `custom.quote` gives when it was sent. Everything after it is read
+ * in the order it happened: the quote sent again, or a `revised` status, is a revision that opens it again and may bring
+ * a new amount and last day; accepted, declined and expired answer it. An open quote past its last day (`today` is
+ * after `expiresOn`) has expired, at the end of that day as `dayEnd` gives it. Signals dated after `now` aren't read yet.
+ */
+export function readQuotes(signals: readonly Signal[], now: string, today: string = now.slice(0, 10), dayEnd: (day: string) => string = (day) => new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS).toISOString()): Map<string, QuoteView> {
+  const nowMs = Date.parse(now);
+  const byQuote = new Map<string, Signal[]>();
+  for (const s of signals) {
+    if (Date.parse(s.observedAt) > nowMs) continue;
+    if (s.kind !== "custom.quote" && s.kind !== "custom.quote_status") continue;
+    const id = s.subject.id;
+    byQuote.set(id, [...(byQuote.get(id) ?? []), s]);
+  }
+  // In time order; at the same moment a sent quote comes before what was said about it.
+  const rank = (s: Signal) => (s.kind === "custom.quote" ? 0 : 1);
+  const byTime = (a: Signal, b: Signal) => a.observedAt.localeCompare(b.observedAt) || rank(a) - rank(b) || a.id.localeCompare(b.id);
+  const out = new Map<string, QuoteView>();
+  for (const [id, list] of byQuote) {
+    list.sort(byTime);
+    const firstAt = list.findIndex((s) => s.kind === "custom.quote");
+    // A status with no quote sent is nothing to read.
+    if (firstAt < 0) continue;
+    const first = value<CustomQuoteSignal>(list[firstAt]!);
+    const q: QuoteView = {
+      quoteId: id,
+      leadId: first.leadId ?? null,
+      customerId: first.customerId ?? null,
+      description: first.description ?? null,
+      amountCents: first.amountCents,
+      sentAt: first.sentAt,
+      lastSentAt: first.sentAt,
+      expiresOn: first.expiresOn ?? null,
+      state: "open",
+      answeredAt: null,
+      revisions: 0,
+      signals: [list[firstAt]!],
+    };
+    for (const s of list.slice(firstAt + 1)) {
+      q.signals.push(s);
+      const reopen = () => {
+        q.state = "open";
+        q.answeredAt = null;
+        q.revisions += 1;
+        if (s.observedAt > q.lastSentAt) q.lastSentAt = s.observedAt;
+      };
+      if (s.kind === "custom.quote") {
+        const v = value<CustomQuoteSignal>(s);
+        reopen();
+        q.leadId = v.leadId ?? q.leadId;
+        q.customerId = v.customerId ?? q.customerId;
+        q.description = v.description ?? q.description;
+        q.amountCents = v.amountCents;
+        q.expiresOn = v.expiresOn ?? null;
+        continue;
+      }
+      const v = value<CustomQuoteStatusSignal>(s);
+      if (v.status === "revised") {
+        reopen();
+        if (v.amountCents !== null) q.amountCents = v.amountCents;
+        if (v.expiresOn !== null) q.expiresOn = v.expiresOn;
+      } else {
+        q.state = v.status;
+        q.answeredAt = s.observedAt;
+      }
+    }
+    if (q.state === "open" && q.expiresOn !== null && today > q.expiresOn) {
+      q.state = "expired";
+      q.answeredAt = dayEnd(q.expiresOn);
+    }
+    out.set(id, q);
+  }
+  return out;
+}
+
+/** Days a quote goes with no answer before the follow-up rule says to follow it up: CUSTOM_QUOTE_FOLLOWUP_DAYS's default. */
+export const CUSTOM_QUOTE_FOLLOWUP_DAYS = 3;
+/** The follow-up rule's name, by which an instance's own CUSTOM_QUOTE_FOLLOWUP_DAYS puts its rule in place of the default. */
+export const CUSTOM_QUOTE_FOLLOW_UP_RULE = "custom-orders.quote-follow-up";
+/** The planning share of followed-up custom quotes a store closes, until its own quotes say. */
+export const QUOTE_CLOSE_RATE = 0.35;
+/** Days with no answer after which a quote is taken as lost: neither the rule nor the funnel's follow-ups chase it any longer. */
+export const CUSTOM_QUOTE_STALE_DAYS = 60;
+
+/**
+ * Builds the quote follow-up rule: a quote sent (or last revised) `followUpDays` or more days ago that the customer
+ * hasn't accepted or declined, that hasn't run out, that is no more than CUSTOM_QUOTE_STALE_DAYS old and that no
+ * custom order has followed. A custom order counts when it names the quote, or is for the same customer (through
+ * identity matching) and came in after the quote was sent.
+ * CUSTOM_QUOTE_FOLLOWUP_DAYS sets the days. It suggests a follow-up to staff; KaratOS sends nothing.
+ */
+export function customQuoteFollowUpReasoner(followUpDays: number = CUSTOM_QUOTE_FOLLOWUP_DAYS): Reasoner {
+  if (!(followUpDays >= 1)) throw new RangeError("the quote follow-up limit must be at least 1 day");
+  if (!(followUpDays < CUSTOM_QUOTE_STALE_DAYS)) throw new RangeError(`the quote follow-up limit must be under ${CUSTOM_QUOTE_STALE_DAYS} days`);
+  return {
+    name: CUSTOM_QUOTE_FOLLOW_UP_RULE,
+    reason: ({ organizationId, signals, now }) => {
+      const links = customerLinks(signals);
+      const orders = [...latestBySubject(signals, ["custom.order"]).values()].map((s) => ({ signal: s, order: value<Order>(s) }));
+      const out = [];
+      for (const q of readQuotes(signals, now).values()) {
+        if (q.state !== "open") continue;
+        const days = daysBetween(q.lastSentAt, now);
+        if (days < followUpDays || days > CUSTOM_QUOTE_STALE_DAYS) continue;
+        const customer = q.customerId === null ? null : links.find(q.customerId);
+        const ordered = orders.some(
+          ({ signal, order }) => order.quoteId === q.quoteId || (customer !== null && order.quoteId === undefined && links.find(order.customerId) === customer && signal.observedAt >= q.sentAt),
+        );
+        if (ordered) continue;
+        const what = q.description ? ` (${q.description})` : "";
+        const impact = estimate("makes", `The ${dollars(q.amountCents)} quote, at the ${pct(QUOTE_CLOSE_RATE)} of followed-up custom quotes a store usually closes.`, () => q.amountCents * QUOTE_CLOSE_RATE);
+        out.push(
+          recommend({
+            department: "custom_orders",
+            key: `quote_cold_${q.quoteId}`,
+            organizationId,
+            summary: `Quote ${q.quoteId} for ${dollars(q.amountCents)}${what} was ${q.revisions ? "last revised" : "sent"} ${days} days ago, on ${q.lastSentAt.slice(0, 10)}, and the customer hasn't answered. Follow up: ask whether the design and price work for them, and offer to revise it${q.expiresOn ? ` before it runs out on ${q.expiresOn}` : ""}.`,
+            confidence: 0.7,
+            expectedImpact: "Turns a quote gone quiet into a signed custom order",
+            impact,
+            basedOn: q.signals,
+            now,
+          }),
+        );
+      }
+      return out;
+    },
+  };
+}
 
 type Order = z.infer<typeof CustomOrderCreated>;
 /** Days a custom order sits at one stage before the progress rule asks what's holding it up: CUSTOM_ORDER_STALLED_DAYS's default. */
@@ -107,15 +304,17 @@ export function customOrderProgressReasoner(stalledAfterDays: number = CUSTOM_OR
   };
 }
 
-/** Custom design and special orders, from sketch to delivery. */
+/** Custom design and special orders, from the quote and sketch to delivery. */
 export const customOrders: DepartmentModule = {
   id: "custom_orders",
   name: "Custom and Special Orders",
-  purpose: "Custom designs and special orders from first sketch to delivery, with deposits and deadlines.",
+  purpose: "Custom designs and special orders from the quote and first sketch to delivery, with deposits and deadlines.",
   events: {
     "custom_order.created": CustomOrderCreated,
     "custom_order.stage_changed": StageChanged,
     "custom_order.payment_received": PaymentReceived,
+    "custom_quote.sent": QuoteSent,
+    "custom_quote.status_changed": QuoteStatusChanged,
   },
   normalizers: [
     entityFrom<Order>("custom-orders", "custom_order.created", (p) => ({
@@ -142,10 +341,29 @@ export const customOrders: DepartmentModule = {
           const p = PaymentReceived.parse(event.payload);
           return [signalFrom(event, "custom.payment", ref(p.orderId), { amountCents: p.amountCents })];
         }
+        case "custom_quote.sent": {
+          const p = QuoteSent.parse(event.payload);
+          const sentAt = new Date(Date.parse(p.sentAt ?? event.occurredAt)).toISOString();
+          const quote: CustomQuoteSignal = {
+            quoteId: p.quoteId,
+            leadId: p.leadId ?? null,
+            customerId: p.customerId ?? null,
+            amountCents: p.amountCents,
+            sentAt,
+            expiresOn: p.expiresOn ?? null,
+            description: p.description ?? null,
+          };
+          return [{ ...signalFrom(event, "custom.quote", { kind: "custom_quote", id: p.quoteId }, { ...quote }), observedAt: sentAt }];
+        }
+        case "custom_quote.status_changed": {
+          const p = QuoteStatusChanged.parse(event.payload);
+          const status: CustomQuoteStatusSignal = { quoteId: p.quoteId, status: p.status, amountCents: p.amountCents ?? null, expiresOn: p.expiresOn ?? null };
+          return [signalFrom(event, "custom.quote_status", { kind: "custom_quote", id: p.quoteId }, { ...status })];
+        }
         default:
           return [];
       }
     }),
   ],
-  reasoners: [customOrderProgressReasoner()],
+  reasoners: [customOrderProgressReasoner(), customQuoteFollowUpReasoner()],
 };

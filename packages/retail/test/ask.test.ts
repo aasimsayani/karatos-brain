@@ -124,6 +124,27 @@ describe("routeQuestion: what is asked", () => {
     for (const [q, want] of cases) expect(intent(q), q).toBe(want);
   });
 
+  it("sends questions about custom deals and quotes to the funnel, and leaves the rest where they were", () => {
+    const cases: [string, string][] = [
+      ["How are custom deals converting?", "custom_funnel"],
+      ["Which quotes need a follow-up?", "custom_funnel"],
+      ["Any quotes expiring soon?", "custom_funnel"],
+      ["What's our custom close rate?", "custom_funnel"],
+      ["How many custom deposits came in this month?", "custom_funnel"],
+      ["How are bespoke deals doing?", "custom_funnel"],
+      // Asking whether something syncs stays with sync health.
+      ["Is the quote connector syncing?", "sync_health"],
+      // Without a custom or quote word, each keeps its own answer.
+      ["Did Stripe's deposit come in?", "payouts"],
+      ["How are we doing on leads?", "lead_scorecard"],
+      ["Which leads are waiting?", "leads"],
+      ["What should we do today to make money?", "money_list"],
+      ["What sold this week?", "sales"],
+    ];
+    for (const [q, want] of cases) expect(intent(q), q).toBe(want);
+    expect(ASK_QUESTIONS.find((q) => q.intent === "custom_funnel")!.example).toBe("How are custom deals converting?");
+  });
+
   it("doesn't guess at questions it has no answer for", () => {
     for (const q of ["What's the weather?", "Who are my best customers?", "hello", "", "   ", "?!", "how many employees do we have"]) expect(intent(q), q).toBe("unsupported");
   });

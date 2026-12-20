@@ -85,6 +85,11 @@ export const TASK_KINDS = {
     about: "The money list: the actions most likely to bring in revenue today, each with its customer, why, an expected value and its formula, urgency and a next step. Read-only toward customers and vendors.",
     input: z.object({ limit: z.number().int().min(1).max(100).optional() }).strict(),
   },
+  custom_funnel: {
+    operation: "GET /v1/custom/funnel",
+    about: "The custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days against the period before, and the quotes and deals to follow up, each with an expected value. Read-only toward customers and vendors.",
+    input: z.object({}).strict(),
+  },
   recommendations: {
     operation: "GET /v1/recommendations",
     about: "The latest recommendations, with provenance.",
@@ -123,6 +128,8 @@ async function runKind(ops: BrainOperations, kind: TaskKind, input: Record<strin
       return ops.leads((input.status as string[] | undefined)?.join(",") ?? null, input.limit === undefined ? null : String(input.limit));
     case "money_list":
       return ops.moneyList(input.limit === undefined ? null : String(input.limit));
+    case "custom_funnel":
+      return ops.customFunnel();
     case "recommendations":
       return ops.recommendations((input.limit as number | undefined) ?? 50);
   }

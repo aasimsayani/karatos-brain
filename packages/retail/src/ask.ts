@@ -4,6 +4,7 @@ import { PACE_SALE_TYPES, paceAnswer, type SalesPaceReport } from "./sales-pace.
 import type { LeadDeskSummary, LeadLine } from "./lead-desk.js";
 import { asksLeadScorecard, type LeadScorecard } from "./lead-scorecard.js";
 import { asksMoneyList, MONEY_SALE_TYPES, type MoneyList } from "./money-list.js";
+import { asksCustomFollowUps, asksCustomFunnel, customFunnelLine, followUpsText, type CustomFunnel } from "./custom-funnel.js";
 import { asksMarketingReturn, marketingAnswerText, marketingFacts, MARKETING_AD_TYPES, MARKETING_SALE_TYPES, type MarketingReturn } from "./marketing-return.js";
 import {
   addDays,
@@ -45,7 +46,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "custom_funnel" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -61,6 +62,7 @@ export const ASK_FINDINGS_SHOWN = 10;
 
 /** What the instance can answer, with a question that asks it. Listed when a question isn't understood. */
 export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answers: string }[] = [
+  { intent: "custom_funnel", example: "How are custom deals converting?", answers: "the custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days, with conversion, median days between steps, average quote, deposit share, conversion by source and won value, and the quotes and deals to follow up, each with an expected value" },
   { intent: "money_list", example: "What should we do today to make money?", answers: "the money list: the specific actions most likely to bring in revenue today, each with its customer, why, an expected value and its formula, how urgent it is and a next step" },
   { intent: "sales", example: "What sold this week?", answers: "sales, refunds and net for a period, by channel and by system" },
   { intent: "pace", example: "How are online sales today?", answers: "today and this week against a normal day and week, abandoned checkouts, unpaid orders, best sellers and pieces whose sales dropped" },
@@ -82,6 +84,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
  * instance that has none of them is told nothing has synced for it.
  */
 export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
+  custom_funnel: ["custom_quote.sent", "custom_quote.status_changed", "custom_order.created"],
   money_list: MONEY_SALE_TYPES,
   sales: BRIEF_SALE_TYPES,
   pace: PACE_SALE_TYPES,
@@ -202,6 +205,9 @@ export function fileSearchText(question: string): string {
 }
 
 function intentOf(text: string): AskIntent | null {
+  // "How are custom deals converting?" and "which quotes need a follow-up?" are about the custom deal funnel, before the
+  // scorecard and the words that name leads, deposits or sales, unless the question asks whether something is syncing.
+  if (asksCustomFunnel(text) && !INTENT_WORDS[0]![1].test(text)) return "custom_funnel";
   // "How are we doing on leads?" is about the scorecard, before the words that name the lead desk itself.
   if (asksLeadScorecard(text)) return "lead_scorecard";
   const found = INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
@@ -377,6 +383,8 @@ export interface AskData {
   leadScorecard?: LeadScorecard;
   /** For money_list: the money list as of now. Absent when the instance has no money list. */
   moneyList?: MoneyList;
+  /** For custom_funnel: the custom deal funnel as of now. Absent when the instance has none. */
+  customFunnel?: CustomFunnel;
   /** For marketing_return: the marketing return report as of now. */
   marketing?: MarketingReturn;
 }
@@ -426,6 +434,8 @@ export interface AskAnswer {
   leadScorecard?: LeadScorecard;
   /** For money_list: the whole list the answer is drawn from. */
   moneyList?: MoneyList;
+  /** For custom_funnel: the whole funnel the answer is drawn from. */
+  customFunnel?: CustomFunnel;
   /** For marketing_return: the whole report the answer is drawn from. */
   marketing?: MarketingReturn;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
@@ -797,6 +807,31 @@ function answerMoneyList(question: string, data: AskData, period: AskPeriod | un
   return { ...answer, moneyList: list, facts, text: [list.text, ...answer.notes].join("\n") };
 }
 
+// Custom deal funnel ------------------------------------------------------------
+
+function answerCustomFunnel(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "custom_funnel", "answered"), ...(period ? { period } : {}) };
+  const funnel = data.customFunnel;
+  if (!funnel) return { ...answer, status: "no_data", text: "The custom deal funnel isn't set up on this instance." };
+  if (period) answer.notes.push(`The custom deal funnel covers the last 30 and 90 days against the period before each; the period asked about (${period.label}) doesn't narrow it.`);
+  if (funnel.status === "no_data") return { ...answer, status: "no_data", customFunnel: funnel, text: funnel.text };
+  const p = funnel.last30.current;
+  const facts: AskFact[] = [];
+  if (has(p.citation)) {
+    facts.push({ label: "custom inquiries, last 30 days", value: p.deals, unit: "count", citation: p.citation });
+    facts.push({ label: "custom deals won (deposited), last 30 days", value: p.won, unit: "count", citation: p.citation });
+    facts.push({ label: "custom deals won value, last 30 days", value: p.wonCents, unit: "cents", citation: p.citation });
+  }
+  const followed: Citation = { eventIds: [...new Set(funnel.followUps.flatMap((f) => f.eventIds))], systems: sortedUnique(funnel.followUps.map((f) => f.source)) };
+  if (has(followed)) {
+    facts.push({ label: "custom deal follow-ups", value: funnel.followUps.length, unit: "count", citation: followed });
+    facts.push({ label: "expected value of custom deal follow-ups", value: funnel.followUpValueCents, unit: "cents", citation: followed });
+  }
+  // "Which quotes need a follow-up?" leads with the follow-ups; "how are custom deals converting?" with the funnel.
+  const text = asksCustomFollowUps(question) ? [followUpsText(funnel.followUps), customFunnelLine(funnel)] : [funnel.text];
+  return { ...answer, customFunnel: funnel, facts, text: [...text, ...answer.notes].join("\n") };
+}
+
 // Marketing return ------------------------------------------------------------
 
 function answerMarketing(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
@@ -824,6 +859,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
     return { ...base(question, data, null, "unclear_period"), text: `I couldn't read the period in that question: ${route.problem}. Try "today", "yesterday", "this week", "last week", "last 7 days", "this month", "last month", or dates such as 2026-11-01 to 2026-11-15.` };
   }
   const { intent, period } = route;
+  if (intent === "custom_funnel") return answerCustomFunnel(question, data, period);
   if (intent === "money_list") return answerMoneyList(question, data, period);
   if (intent === "sales") return answerSales(question, period!, data);
   if (intent === "pace") return answerPace(question, data, period);

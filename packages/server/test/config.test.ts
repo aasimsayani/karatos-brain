@@ -318,6 +318,7 @@ describe("clienteling, buying and finance day limits", () => {
         structuringReviewDays: 30,
         warrantyReviewDays: 90,
         reorderSalesDays: 60,
+        customQuoteFollowUpDays: 3,
       });
     }
   });
@@ -373,6 +374,7 @@ describe("tunable limits for support", () => {
       "STRUCTURING_REVIEW_DAYS",
       "WARRANTY_REVIEW_DAYS",
       "REORDER_SALES_DAYS",
+      "CUSTOM_QUOTE_FOLLOWUP_DAYS",
     ]);
     for (const [name, l] of Object.entries(limits)) expect(l.isDefault, name).toBe(true);
     expect(limits.AWAITING_REPLY_HOURS).toEqual({ value: 4, default: 4, isDefault: true });
@@ -444,6 +446,7 @@ describe("the remaining retail day limits", () => {
     STRUCTURING_REVIEW_DAYS: [30, 7, 365, "structuringReviewDays"],
     WARRANTY_REVIEW_DAYS: [90, 7, 365, "warrantyReviewDays"],
     REORDER_SALES_DAYS: [60, 14, 365, "reorderSalesDays"],
+    CUSTOM_QUOTE_FOLLOWUP_DAYS: [3, 1, 30, "customQuoteFollowUpDays"],
   };
 
   it("keeps the old values when unset or empty", () => {

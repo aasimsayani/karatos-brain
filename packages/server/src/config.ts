@@ -25,6 +25,7 @@ import {
   CASH_DEPOSIT_WINDOW_DAYS,
   CUSTOM_ORDER_AT_RISK_DAYS,
   CUSTOM_ORDER_STALLED_DAYS,
+  CUSTOM_QUOTE_FOLLOWUP_DAYS,
   DEFAULT_BRIEF_TIME_ZONE,
   DEFAULT_STORE_HOURS,
   INVENTORY_AGED_DAYS,
@@ -255,6 +256,8 @@ export const InstanceConfigSchema = z
   WARRANTY_REVIEW_DAYS: z.coerce.number().int().min(7).max(365).default(WARRANTY_REVIEW_DAYS),
   /** Days of recent sales inventory's reorder rule counts. */
   REORDER_SALES_DAYS: z.coerce.number().int().min(14).max(365).default(REORDER_SALES_DAYS),
+  /** Days a custom quote goes with no answer before custom orders and the custom deal funnel say to follow it up, 1 to 30. See docs/custom-funnel.md. */
+  CUSTOM_QUOTE_FOLLOWUP_DAYS: z.coerce.number().int().min(1).max(30).default(CUSTOM_QUOTE_FOLLOWUP_DAYS),
   /** Days in a row a paid ad channel can spend with no order the store can trace to it before marketing return signals it, 2 to 56. See docs/marketing-return.md. */
   MARKETING_NO_SALES_DAYS: z.coerce.number().int().min(2).max(56).default(MARKETING_NO_SALES_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
@@ -489,6 +492,7 @@ export const RETAIL_LIMIT_SETTINGS = {
   STRUCTURING_REVIEW_DAYS: { key: "structuringReviewDays", default: STRUCTURING_REVIEW_DAYS },
   WARRANTY_REVIEW_DAYS: { key: "warrantyReviewDays", default: WARRANTY_REVIEW_DAYS },
   REORDER_SALES_DAYS: { key: "reorderSalesDays", default: REORDER_SALES_DAYS },
+  CUSTOM_QUOTE_FOLLOWUP_DAYS: { key: "customQuoteFollowUpDays", default: CUSTOM_QUOTE_FOLLOWUP_DAYS },
 } as const satisfies Record<string, { key: keyof RetailDayLimits; default: number }>;
 export type RetailLimitSetting = keyof typeof RETAIL_LIMIT_SETTINGS;
 

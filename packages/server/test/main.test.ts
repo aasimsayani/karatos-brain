@@ -313,6 +313,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       STRUCTURING_REVIEW_DAYS: tuned(60, 30),
       WARRANTY_REVIEW_DAYS: tuned(90, 90),
       REORDER_SALES_DAYS: tuned(90, 60),
+      CUSTOM_QUOTE_FOLLOWUP_DAYS: tuned(5, 3),
     });
 
     const suggestions = await fetch(`${base}/v1/thresholds/suggestions?days=30`, { headers: instance });
@@ -334,6 +335,7 @@ describe("main: the remaining retail day limits", () => {
     CAMPAIGN_MEASURE_DAYS: "14",
     STRUCTURING_REVIEW_DAYS: "60",
     REORDER_SALES_DAYS: "90",
+    CUSTOM_QUOTE_FOLLOWUP_DAYS: "5",
   });
 
   it("lists each one for support as set, or as the default when written at it or left out, and calibrates against its own", async () => {
@@ -348,6 +350,7 @@ describe("main: the remaining retail day limits", () => {
       STRUCTURING_REVIEW_DAYS: { value: 60, default: 30, isDefault: false },
       WARRANTY_REVIEW_DAYS: { value: 90, default: 90, isDefault: true },
       REORDER_SALES_DAYS: { value: 90, default: 60, isDefault: false },
+      CUSTOM_QUOTE_FOLLOWUP_DAYS: { value: 5, default: 3, isDefault: false },
     });
 
     const instance = { authorization: `Bearer ${process.env.INSTANCE_API_KEY}` };
@@ -355,6 +358,7 @@ describe("main: the remaining retail day limits", () => {
       thresholds: { suggestions: { setting: string; current: number }[] };
     };
     expect(thresholds.suggestions.find((s) => s.setting === "CUSTOM_ORDER_AT_RISK_DAYS")).toMatchObject({ current: 10 });
+    expect(thresholds.suggestions.find((s) => s.setting === "CUSTOM_QUOTE_FOLLOWUP_DAYS")).toMatchObject({ current: 5 });
   });
 });
 
