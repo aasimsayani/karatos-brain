@@ -4,7 +4,7 @@ The public site lives in [`site/`](../site). `site/build.ts` renders three stati
 
 ## Reading order
 
-A visitor gives the page about a minute, so it leads with what they need to decide: the hero (one sentence, two buttons, three figures, a short "Connectors built for" line naming well-known built systems from `HERO_SYSTEMS` and counting the rest, and beside them an illustrative morning list from the Brain Console), then the holiday pilot straight after the morning list, what it solves (the plays), how it works in three short steps, payback and pricing. The reference sections follow: write-back rules, your data, departments, and a short integrations section with the four newest connectors and a "See all N systems" link to the integrations page. The nav keeps seven links or fewer. A test checks the order and the limits on the hero sentence and the "Connectors built for" line. The page says "built", never "connected" or "works today", because a built connector has been tested against the vendor's sandbox or sample files but not yet run on a live store account.
+A visitor gives the page about a minute, so it leads with what they need to decide: the hero (one sentence, two buttons, three figures, a short "Connectors built for" line naming well-known built systems from `HERO_SYSTEMS` and counting the rest, and beside them an illustrative morning list from the Brain Console), then the pilot straight after the morning list, what it solves (the plays), how it works in three short steps, payback and pricing. The reference sections follow: write-back rules, your data, departments, and a short integrations section with the four newest connectors and a "See all N systems" link to the integrations page. The nav keeps seven links or fewer. A test checks the order and the limits on the hero sentence and the "Connectors built for" line. The page says "built", never "connected" or "works today", because a built connector has been tested against the vendor's sandbox or sample files but not yet run on a live store account.
 
 The full directory has its own page because it was about half of the home page's length on a phone, which pushed the pilot and the contact form far down for a store owner reading between customers. Links on the integrations page back to the home page's sections and contact form are absolute (`/#pilot`, `/#contact`), and a test checks it has no anchor it doesn't contain. Only the home page carries the `karatos-connected` and `karatos-mapped` meta tags the freshness check reads.
 
@@ -95,9 +95,9 @@ Only plain `http://` to a `.railway.internal` host is taken (or `localhost` for 
 
 The "Value" section has one card per catalog domain that has data sources: the question that kind of system answers for the owner, why it matters, and which connectors are built (or being built now, or how many are on the roadmap). Domains with a built system come first. The copy lives in `DOMAIN_VALUE`; a new domain with data sources stops the build until it has an entry, so the page never shows a kind of system without saying what it is worth.
 
-## Holiday pilot
+## Pilot
 
-The "Holiday pilot" section announces the testing weekend before Black Friday. Its dates live in `HOLIDAY_PILOT` (`weekend` and `signupsOpen`), so moving the weekend is a one-line change. "Join the pilot" and the hero's primary button send people to the private form with "Holiday pilot" ticked. Pilot sign-ups are titled `Holiday pilot: <business>` when nothing else is ticked, and labelled `pilot` as well as `inquiry`.
+The "Pilot" section invites stores to try KaratOS on their own systems. It names no date, so it can't go stale the way the November 2026 testing weekend did; a test fails if a date or "Black Friday" comes back. "Join the pilot" and the hero's primary button send people to the private form with "Pilot" ticked. Pilot sign-ups are titled `Pilot: <business>` when nothing else is ticked, and labelled `pilot` as well as `inquiry`.
 
 ## Deploy
 

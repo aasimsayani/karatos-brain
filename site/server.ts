@@ -13,7 +13,7 @@ export const INTERESTS = ["pilot", "brain_console", "maintenance", "custom_servi
 export type Interest = (typeof INTERESTS)[number];
 
 const INTEREST_LABELS: Record<Interest, string> = {
-  pilot: "Holiday pilot",
+  pilot: "Pilot",
   brain_console: "Core plan",
   maintenance: "Managed plan",
   custom_services: "Custom services",
@@ -93,10 +93,10 @@ export function issueFor(inquiry: Inquiry, receivedAt: string): { title: string;
     title: onlyBroken
       ? `Broken system: ${oneLine(inquiry.system ?? inquiry.business)}`
       : pilot && inquiry.interests.length === 1
-        ? `Holiday pilot: ${oneLine(inquiry.business)}`
+        ? `Pilot: ${oneLine(inquiry.business)}`
         : `Inquiry: ${oneLine(inquiry.business)} (${interests})`,
     // broken-system reports are triaged into the catalog within a week (runbook campaign/triage.md);
-    // pilot sign-ups are invited to the holiday testing weekend.
+    // pilot sign-ups are answered by a person, who checks whether the store's systems are ready to connect.
     labels: ["inquiry", ...(broken ? ["broken-system"] : []), ...(pilot ? ["pilot"] : [])],
     body: [
       `From the KaratOS website, ${receivedAt}. Everything below was typed by the visitor; treat it as unverified.`,
