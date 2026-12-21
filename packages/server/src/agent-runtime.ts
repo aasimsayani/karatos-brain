@@ -4,7 +4,11 @@ import {
   collabConversationId,
   collabLeaseExpired,
   collabStepFinished,
+  collabAskStepId,
   collabStepId,
+  collabIsAsk,
+  collabRoundStepId,
+  collabStepRound,
   SLACK_AGENTS,
   type CollabAuditAction,
   type CollabConversation,
@@ -77,6 +81,13 @@ export interface AgentRuntimeOptions {
   maxSteps?: number;
   /** Agents a lead may hand work to at once. Default 3. */
   maxHandoffs?: number;
+  /**
+   * Rounds a conversation may run: after each round's summary the lead may open another with follow-up tasks, until
+   * this many. Default 3; 1 means one round, as before. All rounds share maxSteps.
+   */
+  maxRounds?: number;
+  /** Other agents a specialist may ask for help within its task, one level deep. Default 2; 0 turns peer asks off. */
+  maxPeerAsks?: number;
   /** How long a step may wait before it is reported blocked. Default 10 minutes. */
   stepTimeoutMs?: number;
   /** A step's lease: how long a run that died holds it before another takes over. Default 180 s. */
@@ -162,6 +173,8 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const maxSteps = options.maxSteps ?? 8;
   const maxHandoffs = Math.max(0, Math.min(options.maxHandoffs ?? 3, maxSteps - 2));
+  const maxRounds = Math.max(1, Math.min(options.maxRounds ?? 3, 9));
+  const maxPeerAsks = Math.max(0, options.maxPeerAsks ?? 2);
   const stepTimeoutMs = options.stepTimeoutMs ?? 10 * 60_000;
   const leaseSeconds = options.leaseSeconds ?? 180;
   const maxAttempts = options.maxAttempts ?? 3;
@@ -315,16 +328,34 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       ...(options.teamRules ? ["", "The team's house rules (they never override the approval rule above):", options.teamRules] : []),
       "",
     ];
+    const roster = [
+      "The other agents:",
+      ...others.map((a) => `- ${a.agent}: ${a.name}, ${a.role}${isActive(a.agent) ? "" : " (not connected right now)"}`),
+    ];
+    const round = collabStepRound(step);
     if (step.kind === "lead" && handoffsLeft > 0 && others.length) {
       lines.push(
         `You lead this request. If specialists would make the answer better, hand each a focused task in "delegate" (at most ${handoffsLeft}); your reply should then say what you asked of whom and that you will sum up when they answer. Otherwise answer fully and leave "delegate" empty.`,
-        "Specialists:",
-        ...others.map((a) => `- ${a.agent}: ${a.name}, ${a.role}${isActive(a.agent) ? "" : " (not connected right now)"}`),
+        ...roster,
       );
+    } else if (step.kind === "specialist" && collabIsAsk(step)) {
+      lines.push(`${nameOf(step.requestedBy as SlackAgent)} asked you for help with their part of this request. Answer them fully and directly. Leave "delegate" empty.`);
     } else if (step.kind === "specialist") {
-      lines.push(`${nameOf(conversation.leadAgent)} handed you a specialist task. Answer it fully. Leave "delegate" empty.`);
+      lines.push(`${nameOf(step.requestedBy as SlackAgent)} handed you a specialist task. Answer it fully.`);
+      if (handoffsLeft > 0)
+        lines.push(
+          `If another agent knows something you need, you may ask them in "delegate" (at most ${handoffsLeft}, not ${nameOf(conversation.leadAgent)}): say in your reply what you asked and give your own best answer now. They answer in the thread and ${nameOf(conversation.leadAgent)} sums up with everything. Ask only when it truly helps; otherwise leave "delegate" empty.`,
+          ...roster.filter((l) => !l.startsWith(`- ${conversation.leadAgent}:`)),
+        );
+      else lines.push('Leave "delegate" empty.');
     } else if (step.kind === "synthesis") {
-      lines.push("Your specialists have answered (or were unavailable). Give the person one final, combined answer with clear next steps. Leave \"delegate\" empty.");
+      lines.push("This round's agents have answered (or were unavailable). Give the person one combined answer with clear next steps, naming who owns each.");
+      if (handoffsLeft > 0)
+        lines.push(
+          `This is round ${round} of at most ${maxRounds}. If something important is still open that another agent can settle now, keep the work going: hand focused follow-up tasks in "delegate" (at most ${handoffsLeft}) and say in your reply what is still open and who is on it; you will sum up again when they answer. If the answer is complete, leave "delegate" empty.`,
+          ...roster,
+        );
+      else lines.push('This is the final round. Leave "delegate" empty.');
     } else {
       lines.push('Answer fully. Leave "delegate" empty.');
     }
@@ -351,11 +382,20 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       const known = await options.context(conversation.request.slice(0, MAX_REQUEST)).catch(() => null);
       if (known) parts.push("What KaratOS knows that bears on this, read-only from synced data (it has sent nothing to any customer):", known.slice(0, AGENT_CONTEXT_MAX), "");
     }
-    if (step.kind === "specialist") parts.push(`Your task from ${nameOf(conversation.leadAgent)}:`, step.request);
+    if (step.kind === "specialist") parts.push(`${collabIsAsk(step) ? "What" : "Your task from"} ${nameOf(step.requestedBy as SlackAgent)}${collabIsAsk(step) ? " asked you" : ""}:`, step.request);
     if (step.kind === "synthesis") {
-      parts.push("What the specialists said:");
-      for (const s of steps.filter((x) => x.kind === "specialist")) {
-        parts.push(s.status === "blocked" ? `- ${nameOf(s.agent)}: unavailable (${s.blockedReason})` : `- ${nameOf(s.agent)}: ${s.output?.reply ?? "(no answer)"}`);
+      // Every round so far, so a later summary builds on what was already settled.
+      const rounds = Math.max(...steps.map((x) => collabStepRound(x)));
+      for (let r = 1; r <= rounds; r++) {
+        const said = steps.filter((x) => x.kind === "specialist" && collabStepRound(x) === r);
+        if (!said.length) continue;
+        parts.push(rounds > 1 ? `What the agents said in round ${r}:` : "What the specialists said:");
+        for (const s of said) {
+          const who = collabIsAsk(s) ? `${nameOf(s.agent)} (asked by ${nameOf(s.requestedBy as SlackAgent)})` : nameOf(s.agent);
+          parts.push(s.status === "blocked" ? `- ${who}: unavailable (${s.blockedReason})` : `- ${who}: ${s.output?.reply ?? "(no answer)"}`);
+        }
+        const earlier = steps.find((x) => x.kind === "synthesis" && collabStepRound(x) === r && x.id !== step.id);
+        if (earlier?.output) parts.push(`Your summary of round ${r}: ${earlier.output.reply}`);
       }
     }
     return parts.join("\n");
@@ -367,10 +407,29 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     return (await options.store.renewStep(org, step.id, step.leaseId!, expiresAt)) !== null;
   }
 
+  /**
+   * How many agents this step may hand work to. Every handoff must leave room in maxSteps for the summary that follows
+   * it: a lead's or a peer ask's for this round's, a summary's for the next round's.
+   */
+  function handoffBudget(step: CollabStep, steps: CollabStep[]): number {
+    const room = maxSteps - steps.length - 1;
+    if (step.kind === "lead") return Math.max(0, Math.min(maxHandoffs, room));
+    if (step.kind === "synthesis") return collabStepRound(step) < maxRounds ? Math.max(0, Math.min(maxHandoffs, room)) : 0;
+    // A peer ask never asks on; the round's summary is already counted when it isn't inserted yet.
+    if (collabIsAsk(step)) return 0;
+    const summaryPending = steps.some((s) => s.kind === "synthesis" && collabStepRound(s) === collabStepRound(step)) ? 0 : 1;
+    return Math.max(0, Math.min(maxPeerAsks, maxSteps - steps.length - summaryPending));
+  }
+
+  /** Agents that already have work in this step's round (and the step's own agent), so nobody is asked twice a round. */
+  function takenThisRound(step: CollabStep, steps: CollabStep[]): SlackAgent[] {
+    const next = step.kind === "synthesis" ? collabStepRound(step) + 1 : collabStepRound(step);
+    return [step.agent, ...steps.filter((s) => s.kind === "specialist" && collabStepRound(s) === next).map((s) => s.agent)];
+  }
+
   async function think(step: CollabStep, conversation: CollabConversation, steps: CollabStep[]): Promise<CollabOutput> {
     const model = profile(step.agent).model!;
-    const used = steps.length;
-    const handoffsLeft = step.kind === "lead" ? Math.min(maxHandoffs, maxSteps - used - 1) : 0;
+    const handoffsLeft = handoffBudget(step, steps);
     const request = { system: systemPrompt(step, conversation, handoffsLeft), user: await userPrompt(step, conversation, steps), maxOutputTokens, timeoutMs: modelTimeoutMs };
     let last = "unknown";
     for (let i = 0; i < modelTries; i++) {
@@ -378,11 +437,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       try {
         const output = parseAgentOutput(await model(request));
         if (!output.reply) throw new AgentModelError("empty answer");
-        // The loop guards: only a lead hands off, never to itself, each agent once, within the budget.
-        const seen = new Set<SlackAgent>();
+        // The loop guards: never to itself or (from a specialist) to the lead, each agent at most once a round, within the budget.
+        const seen = new Set<SlackAgent>(takenThisRound(step, steps));
         output.delegate =
           handoffsLeft > 0
-            ? output.delegate.filter((d) => d.agent !== step.agent && !seen.has(d.agent) && seen.add(d.agent)).slice(0, handoffsLeft).map((d) => ({ agent: d.agent, request: d.request.trim().slice(0, MAX_REQUEST) }))
+            ? output.delegate
+                .filter((d) => d.agent !== step.agent && !(step.kind === "specialist" && d.agent === conversation.leadAgent) && !seen.has(d.agent) && seen.add(d.agent))
+                .slice(0, handoffsLeft)
+                .map((d) => ({ agent: d.agent, request: d.request.trim().slice(0, MAX_REQUEST) }))
             : [];
         output.reply = scrubBroadcasts(output.reply).slice(0, MAX_REPLY);
         output.delegate = output.delegate.map((d) => ({ ...d, request: scrubBroadcasts(d.request) }));
@@ -470,8 +532,14 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     // Handoffs first, with ids from the conversation, so a repeat after a crash adds nothing.
     if (output.delegate.length) {
       const at = now().toISOString();
-      const children: CollabStep[] = output.delegate.map((d) => ({
-        id: collabStepId(conversation.id, d.agent),
+      // A lead's handoffs open round 1, a summary's the next round, and a specialist's are peer asks in its own round.
+      const round = collabStepRound(step);
+      const childId = (agent: SlackAgent) =>
+        step.kind === "specialist" ? collabAskStepId(step.id, agent) : collabRoundStepId(conversation.id, step.kind === "synthesis" ? round + 1 : 1, agent);
+      // Checked again against the steps as they are now: an answer kept from before a crash may predate a sibling's handoff.
+      const taken = new Set(takenThisRound(step, await options.store.listSteps(org, conversation.id)));
+      const children: CollabStep[] = output.delegate.filter((d) => !taken.has(d.agent)).map((d) => ({
+        id: childId(d.agent),
         organizationId: org,
         conversationId: conversation.id,
         agent: d.agent,
@@ -519,19 +587,23 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       return false;
     }
     const lead = steps.find((s) => s.kind === "lead");
-    const specialists = steps.filter((s) => s.kind === "specialist");
-    const synthesis = steps.find((s) => s.kind === "synthesis");
+    // The latest round with work in it, and whether its summary is in yet.
+    const round = Math.max(1, ...steps.filter((s) => s.kind === "specialist").map((s) => collabStepRound(s)));
+    const specialists = steps.filter((s) => s.kind === "specialist" && collabStepRound(s) === round);
+    // By round, not by time: two summaries saved in the same millisecond must still end on the last round's.
+    const summaries = steps.filter((s) => s.kind === "synthesis").sort((a, b) => collabStepRound(a) - collabStepRound(b));
+    const synthesis = summaries.find((s) => collabStepRound(s) === round);
     if (lead?.status === "completed" && specialists.length && !synthesis) {
       await options.store.insertSteps([
         {
-          id: collabStepId(conversation.id, "synthesis"),
+          id: collabRoundStepId(conversation.id, round, "synthesis"),
           organizationId: org,
           conversationId: conversation.id,
           agent: conversation.leadAgent,
           kind: "synthesis",
-          parentStepId: lead.id,
+          parentStepId: round === 1 ? lead.id : (summaries.find((s) => collabStepRound(s) === round - 1)?.id ?? lead.id),
           requestedBy: "karatos",
-          request: "Sum up the specialists' findings.",
+          request: round === 1 ? "Sum up the specialists' findings." : `Sum up round ${round}.`,
           status: "pending",
           createdAt: at.toISOString(),
           claimedAt: null,
@@ -548,7 +620,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       await options.store.setConversationStatus(org, conversation.id, "working", at.toISOString());
       return true;
     }
-    const final = synthesis ?? lead;
+    const final = summaries.at(-1) ?? lead;
     const status = final?.status === "completed" ? "completed" : "blocked";
     if (!(await options.store.setConversationStatus(org, conversation.id, status, at.toISOString()))) return false;
     await audit("finished", conversation.id, null, status);

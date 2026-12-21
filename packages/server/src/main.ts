@@ -268,6 +268,8 @@ const agentRuntime =
           createApprovalService({ store: workStore, organizationId: config.ORGANIZATION_ID }),
         ),
         maxSteps: config.AGENT_RUNTIME_MAX_STEPS,
+        maxRounds: config.AGENT_RUNTIME_MAX_ROUNDS,
+        maxPeerAsks: config.AGENT_RUNTIME_MAX_PEER_ASKS,
         stepTimeoutMs: config.AGENT_RUNTIME_STEP_TIMEOUT_MINUTES * 60_000,
         leaseSeconds: config.AGENT_RUNTIME_LEASE_SECONDS,
         allowedUsers: runtimeAllowed,

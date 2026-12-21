@@ -18,10 +18,18 @@ import type { SlackAgent } from "./slack-agents.js";
  * twice. Ids are derived from the conversation (conv_<task>.lead,
  * conv_<task>.grok, conv_<task>.synthesis), so a repeated write is a no-op.
  *
- * Loops are bounded by construction: only the lead step may hand off, only
- * to other agents, at most a few, once; specialists and the synthesis never
- * hand off; a conversation has a step budget; and agents' own Slack posts
- * never wake anyone (the Slack listener drops every bot's message).
+ * The agents keep talking past the first answer, in rounds. Within a round
+ * a specialist may ask one or two other agents for help (a peer ask, one
+ * level deep: the agent asked never asks on). When the round's work is in,
+ * the lead sums up, and may open another round with follow-up tasks, up to
+ * a set number of rounds. Round 1's ids are as above; a later round's carry
+ * its number (conv_<task>.r2.grok, conv_<task>.r2.synthesis), and a peer ask
+ * hangs off its asker (conv_<task>.grok.ask.ops).
+ *
+ * Loops are bounded by construction: nobody hands work to themself or to the
+ * lead, an agent is asked at most once a round, peer asks go one level deep,
+ * rounds are capped, the whole conversation has a step budget, and agents'
+ * replies in a thread never wake anyone through Slack.
  */
 
 export const COLLAB_STEP_KINDS = ["lead", "specialist", "synthesis"] as const;
@@ -139,14 +147,31 @@ export interface CollabStore {
 
 export const collabConversationId = (rootTaskId: string) => `conv_${rootTaskId}`;
 export const collabStepId = (conversationId: string, part: string) => `${conversationId}.${part}`;
+/** A step's id in a round: round 1 keeps the plain ids, later rounds carry their number. */
+export const collabRoundStepId = (conversationId: string, round: number, part: string) => collabStepId(conversationId, round <= 1 ? part : `r${round}.${part}`);
+/** The id of a peer ask: the agent a specialist asked for help, hung off the asker's step. */
+export const collabAskStepId = (askerStepId: string, agent: SlackAgent) => `${askerStepId}.ask.${agent}`;
+
+/** Which round of its conversation a step belongs to (1 for the lead and the first round). */
+export function collabStepRound(step: Pick<CollabStep, "id" | "conversationId">): number {
+  const rest = step.id.startsWith(`${step.conversationId}.`) ? step.id.slice(step.conversationId.length + 1) : "";
+  const m = /^r(\d{1,2})\./.exec(rest);
+  return m ? Number(m[1]) : 1;
+}
+
+/** True for a peer ask: a step one specialist opened for another. */
+export const collabIsAsk = (step: Pick<CollabStep, "id">) => step.id.includes(".ask.");
+
+const KIND_ORDER: Record<CollabStepKind, number> = { lead: 0, specialist: 1, synthesis: 2 };
+/** Steps in the order they happen: by creation, then by round, then lead, specialists (asks after their asker), summary. */
+export const collabStepOrder = (a: CollabStep, b: CollabStep) =>
+  Date.parse(a.createdAt) - Date.parse(b.createdAt) || collabStepRound(a) - collabStepRound(b) || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 export function collabLeaseExpired(step: CollabStep, now: string): boolean {
   return step.status === "claimed" && step.leaseExpiresAt !== null && Date.parse(step.leaseExpiresAt) <= Date.parse(now);
 }
 
-const KIND_ORDER: Record<CollabStepKind, number> = { lead: 0, specialist: 1, synthesis: 2 };
-/** Steps in the order they happen: by creation, then lead, specialists, summary. */
-export const collabStepOrder = (a: CollabStep, b: CollabStep) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 
 export const collabStepFinished = (step: CollabStep) => step.status === "completed" || step.status === "blocked";
 

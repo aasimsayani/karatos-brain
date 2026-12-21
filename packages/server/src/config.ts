@@ -340,6 +340,10 @@ export const InstanceConfigSchema = z
     .transform((v) => v === "true"),
   /** Steps one request may take in all, lead and summary included. */
   AGENT_RUNTIME_MAX_STEPS: z.coerce.number().int().min(2).max(20).default(8),
+  /** Rounds one request may run: after each summary the lead may open another with follow-up tasks. 1: one round only. */
+  AGENT_RUNTIME_MAX_ROUNDS: z.coerce.number().int().min(1).max(5).default(3),
+  /** Other agents a specialist may ask for help within its task, one level deep. 0 turns peer asks off. */
+  AGENT_RUNTIME_MAX_PEER_ASKS: z.coerce.number().int().min(0).max(3).default(2),
   /** Minutes a handoff may wait before it is reported blocked. */
   AGENT_RUNTIME_STEP_TIMEOUT_MINUTES: z.coerce.number().int().min(1).max(240).default(10),
   /** Who may start a request on the agent runtime, comma-separated Slack user ids. Empty: the founders. */

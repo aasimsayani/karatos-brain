@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { collabLeaseExpired, collabStepView, InMemoryCollabStore, type CollabConversation, type CollabStep, type CollabStore } from "@karatos/core";
+import { collabAskStepId, collabIsAsk, collabLeaseExpired, collabRoundStepId, collabStepRound, collabStepView, InMemoryCollabStore, type CollabConversation, type CollabStep, type CollabStore } from "@karatos/core";
 import { PostgresCollabStore, type SqlClient } from "../src/index.js";
 import { freshDatabase } from "./helpers.js";
 
@@ -159,6 +159,22 @@ describe.each(stores)("agent collaboration store (%s)", (_name, make) => {
     expect(await store.claimStep(ORG, ["gpt"], lease("l2", later(200)))).toMatchObject({ id: "conv_stask_2.lead" });
   });
 
+  it("lists the steps of several rounds in turn, even when they were saved in the same instant", async () => {
+    const { store } = await make();
+    await store.startConversation(conversation(), step());
+    const c = "conv_stask_1";
+    const at = (id: string, kind: CollabStep["kind"], agent: CollabStep["agent"]) => step({ id, kind, agent, requestedBy: "gpt", request: "r", createdAt: later(1) });
+    // Saved out of order, all at one time.
+    await store.insertSteps([
+      at(collabRoundStepId(c, 2, "synthesis"), "synthesis", "gpt"),
+      at(collabRoundStepId(c, 1, "synthesis"), "synthesis", "gpt"),
+      at(collabRoundStepId(c, 2, "grok"), "specialist", "grok"),
+      at(collabAskStepId(`${c}.grok`, "ops"), "specialist", "ops"),
+      at(collabRoundStepId(c, 1, "grok"), "specialist", "grok"),
+    ]);
+    expect((await store.listSteps(ORG, c)).map((s) => s.id.slice(c.length + 1))).toEqual(["lead", "grok", "grok.ask.ops", "synthesis", "r2.grok", "r2.synthesis"]);
+  });
+
   it("keeps an audit log", async () => {
     const { store, client } = await make();
     await store.startConversation(conversation(), step());
@@ -191,5 +207,19 @@ describe("agent collaboration tables", () => {
     // A blocked step must say why; a step needs its conversation.
     await expect(client.query("insert into agent_steps (organization_id, id, conversation_id, agent, kind, requested_by, request, status, created_at, completed_at) values ($1, 'x', 'conv_stask_1', 'grok', 'specialist', 'gpt', 'r', 'blocked', now(), now())", [ORG])).rejects.toThrow();
     await expect(client.query("insert into agent_steps (organization_id, id, conversation_id, agent, kind, requested_by, request, status, created_at) values ($1, 'y', 'conv_missing', 'grok', 'specialist', 'gpt', 'r', 'pending', now())", [ORG])).rejects.toThrow();
+  });
+});
+
+describe("collaboration rounds", () => {
+  it("reads a step's round and whether it is a peer ask from its id", () => {
+    const c = "conv_stask_1";
+    const of = (id: string) => ({ id, conversationId: c });
+    expect([`${c}.lead`, `${c}.grok`, `${c}.synthesis`, `${c}.grok.ask.ops`].map((id) => collabStepRound(of(id)))).toEqual([1, 1, 1, 1]);
+    expect([`${c}.r2.grok`, `${c}.r2.synthesis`, collabAskStepId(`${c}.r3.grok`, "ops")].map((id) => collabStepRound(of(id)))).toEqual([2, 2, 3]);
+    expect(collabRoundStepId(c, 1, "grok")).toBe(`${c}.grok`);
+    expect(collabRoundStepId(c, 4, "synthesis")).toBe(`${c}.r4.synthesis`);
+    expect([collabIsAsk(of(`${c}.grok.ask.ops`)), collabIsAsk(of(`${c}.grok`))]).toEqual([true, false]);
+    // An id from another conversation, or one with no round mark, is round 1.
+    expect(collabStepRound({ id: "other.r5.grok", conversationId: c })).toBe(1);
   });
 });
