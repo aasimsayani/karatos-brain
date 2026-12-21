@@ -24,7 +24,7 @@
   "dependencies": {
     "@karatos/core": "0.1.0",
     "pdfjs-dist": "6.5.438",
-    "ssh2": "1.17.0",
+    "ssh2": "2.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
