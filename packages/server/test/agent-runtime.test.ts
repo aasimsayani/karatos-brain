@@ -621,6 +621,11 @@ describe("agent runtime: what agents may post", () => {
       "hey @channel and @here and @everyone and @​design and @group",
     );
     expect(scrubBroadcasts("<@U0PERSON1> keeps a person's mention")).toBe("<@U0PERSON1> keeps a person's mention");
+    // Linear on text built to make an unbounded pattern backtrack (an unbounded one takes hundreds of ms here).
+    const hostile = `${"<!here|".repeat(5_700)}<!here>`;
+    const began = performance.now();
+    expect(scrubBroadcasts(hostile).endsWith("@here")).toBe(true);
+    expect(performance.now() - began).toBeLessThan(100);
   });
 
   it("scrubs broadcasts from replies and handoffs, however the model was led to write them", async () => {

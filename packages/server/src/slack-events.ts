@@ -20,6 +20,7 @@ import {
   parseJsonWithoutNul,
 } from "./http.js";
 import { readRaw, verifySlackSignature } from "./slack-commands.js";
+import { scrubBroadcasts } from "./slack-web.js";
 
 /**
  * The Slack listener: wakes the business's agents when someone @mentions
@@ -567,7 +568,7 @@ export function slackAgentHandlers(
       if (!options.postChannels.includes(body.channel)) throw new HttpError(403, "that channel isn't one the agents may post in");
       if (!setting.botToken) throw new HttpError(503, `no bot token is set for ${agent}`);
       // No one model or tool may page a whole channel or team.
-      const text = body.text.replace(/<!(channel|here|everyone)(\|[^>]*)?>/g, "@$1").replace(/<!subteam\^[A-Z0-9]+(\|([^>]*))?>/g, (_m, _l, label: string | undefined) => (label ? `@\u200b${label.replace(/^@/, "")}` : "@group"));
+      const text = scrubBroadcasts(body.text);
       const posted = await postMessage(setting.botToken, { channel: body.channel, ...(body.threadTs ? { thread_ts: body.threadTs } : {}), text });
       if (!posted.ok || !posted.ts) {
         const error = (posted.error ?? "unknown").replace(/[^a-z0-9_]/gi, "").slice(0, 60);

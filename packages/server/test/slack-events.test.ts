@@ -383,7 +383,10 @@ describe("the agent API", () => {
     // Ops has no bot token here.
     expect((await s.api("ops", "POST", "messages", { channel: "C0OPS0001", text: "hi" })).status).toBe(503);
     expect((await s.api("karatos", "GET", "messages")).status).toBe(405);
-    expect(s.store.audit.filter((e) => e.action === "posted").map((e) => [e.agent, e.reason])).toEqual([["karatos", "message"], ["karatos", "message"]]);
+    // A text built to make a broadcast pattern backtrack still posts, scrubbed by the runtime's bounded scrubber.
+    expect((await s.api("karatos", "POST", "messages", { channel: "C0OPS0001", text: `${"<!here|".repeat(5_700)}<!here>` })).status).toBe(200);
+    expect(s.posts.at(-1)!.body.text.endsWith("@here")).toBe(true);
+    expect(s.store.audit.filter((e) => e.action === "posted").map((e) => [e.agent, e.reason])).toEqual([["karatos", "message"], ["karatos", "message"], ["karatos", "message"]]);
   });
 
   it("wakes an agent from another agent's top-level post only with wakeFromAgents on, and never from a reply in a thread", async () => {

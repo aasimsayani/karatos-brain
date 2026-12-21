@@ -18,7 +18,9 @@ import {
   type WorkService,
 } from "@karatos/core";
 import { AgentModelError, type AgentModel } from "./agent-models.js";
-import type { SlackWebApi } from "./slack-web.js";
+import { scrubBroadcasts, type SlackWebApi } from "./slack-web.js";
+
+export { scrubBroadcasts };
 
 /**
  * The agent runtime: turns a person's @mention in Slack into a working
@@ -145,13 +147,6 @@ export function parseAgentOutput(text: string): CollabOutput {
   return { reply: text.trim(), delegate: [], approval: null };
 }
 
-/**
- * Turns Slack's broadcast mentions (<!channel>, <!here>, <!everyone>, user-group mentions) into plain text, so
- * nothing an agent writes, or is tricked into writing, can notify a whole channel or team.
- */
-export function scrubBroadcasts(text: string): string {
-  return text.replace(/<!(channel|here|everyone)(?:\|[^>]{0,100})?>/gi, "@$1").replace(/<!subteam\^[A-Z0-9]{1,30}(?:\|([^>]{0,100}))?>/gi, (_m, label: string | undefined) => (label ? label.replace(/^@?/, "@\u200b") : "@group"));
-}
 
 const MAX_REPLY = 12_000;
 const MAX_REQUEST = 4_000;
