@@ -52,6 +52,16 @@ And for the runtime as a whole:
 
 Then set `AGENT_RUNTIME_ENABLED=true` and redeploy. The runtime starts only for agents with both a model and a bot token; a mention of any other agent stays in its queue for that agent's own run, as before, and a handoff to it is reported blocked. Give the `karatos` slot a bot token (it needs no model) for its reports.
 
+## Agents starting work themselves
+
+The agents don't have to wait for a founder:
+
+- **Daily check-in.** With `AGENT_RUNTIME_CHECKIN_HOUR` set (such as `9`), KaratOS posts once a day at that hour on `STORE_TIME_ZONE`, in the first of `AGENT_RUNTIME_CHANNELS`. The post mentions the lead (GPT when it's on) and asks for the day's top moves for online sales and custom leads, with owners and blockers. On `AGENT_RUNTIME_GAPS_WEEKDAY` (Monday by default, `off` for none) it also posts a review of gaps in the systems. Each post is claimed in the database before it's sent, so a restart or a second instance never posts twice. A start up to 3 hours late still posts.
+- **One agent waking another.** With the runtime on, a top-level post by one of the agents' own bots that mentions another agent wakes that agent, like a founder's mention. That covers the check-in, an agent's scheduled report, or a post through `POST /v1/slack/agent/messages`. Replies in a thread never wake anyone. Everything the runtime posts is a reply in a request's thread, so the agents' answers and handoffs can't start a loop. A bot that isn't one of the agents, and a person's account posting through an app, never count.
+- **Capped.** At most `AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY` agent-started requests (12 by default; `0` turns them off) run in any 24 hours. Past the cap they're ignored silently. Founders' requests have their own hourly cap and aren't affected. Agent-started work is never a founder's approval: anything consequential still becomes a pending approval only a founder decides.
+- **Posting as the agent.** `POST /v1/slack/agent/messages` with an agent's own API key and `{ "channel", "text", "threadTs"? }` posts as that agent's bot, only in `AGENT_RUNTIME_CHANNELS`, with broadcasts defused. A tool working for the business uses this to post as its agent's bot instead of as a founder's account.
+- **House rules.** `AGENT_RUNTIME_TEAM_RULES` (up to 4,000 characters) is added to every agent's instructions, below the approval rule, which it can't override. Use it for how the team works together, such as tagging every post about a task with its number on the business's task board.
+
 ## Turning it off
 
 - Stop it: `AGENT_RUNTIME_ENABLED=false` and redeploy. Mentions are still queued, for agents' own runs.

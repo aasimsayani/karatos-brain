@@ -53,7 +53,21 @@ async function post(f: typeof fetch, url: string, headers: Record<string, string
   } catch (error) {
     throw new AgentModelError((error as Error).name === "TimeoutError" ? "timed out" : "unreachable");
   }
-  if (!response.ok) throw new AgentModelError(`http ${response.status}`);
+  if (!response.ok) {
+    // The provider's own error code or type, such as invalid_request_error, so a refusal says why. Never its message,
+    // which can echo what was sent; only a short identifier-shaped word.
+    let why = "";
+    try {
+      const body = (await response.json()) as { error?: { code?: unknown; type?: unknown; param?: unknown } | string };
+      const e = typeof body.error === "object" && body.error !== null ? body.error : {};
+      why = [e.code, e.param, e.type]
+        .filter((v): v is string => typeof v === "string" && /^[a-z0-9_.-]{1,60}$/i.test(v))
+        .join(", ");
+    } catch {
+      why = "";
+    }
+    throw new AgentModelError(`http ${response.status}${why ? ` (${why})` : ""}`);
+  }
   try {
     return await response.json();
   } catch {
@@ -86,7 +100,8 @@ export function agentModel(settings: AgentModelSettings): AgentModel {
       { authorization: `Bearer ${settings.apiKey}` },
       {
         model: settings.model,
-        max_tokens: req.maxOutputTokens,
+        // OpenAI's current models take max_completion_tokens and refuse max_tokens; xAI's API takes max_tokens.
+        ...(settings.provider === "openai" ? { max_completion_tokens: req.maxOutputTokens } : { max_tokens: req.maxOutputTokens }),
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: req.system },

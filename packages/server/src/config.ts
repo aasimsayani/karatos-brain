@@ -348,6 +348,11 @@ export const InstanceConfigSchema = z
   AGENT_RUNTIME_CHANNELS: z.string().default("").transform(readWith(parseSlackChannels)),
   /** Requests the agent runtime starts in any hour, across all agents: a ceiling on model spend. */
   AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR: z.coerce.number().int().min(1).max(1000).default(30),
+  AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: z.coerce.number().int().min(0).max(200).default(12),
+  /** House rules added to every agent's instructions, e.g. how to tag work on the business's task board. */
+  AGENT_RUNTIME_TEAM_RULES: z.string().trim().min(1).max(4000).optional(),
+  AGENT_RUNTIME_CHECKIN_HOUR: z.coerce.number().int().min(0).max(23).optional(),
+  AGENT_RUNTIME_GAPS_WEEKDAY: z.enum(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "off"]).default("monday"),
   /** Seconds a step's lease lasts: after a crash, how long until another run takes the step over. */
   AGENT_RUNTIME_LEASE_SECONDS: z.coerce.number().int().min(20).max(3600).default(180),
   /** Slack's Web API, or a staging stand-in on localhost. */

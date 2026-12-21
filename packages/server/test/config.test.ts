@@ -603,6 +603,15 @@ describe("loadInstanceConfig: the agent runtime", () => {
     expect([on.AGENT_RUNTIME_ALLOWED_USER_IDS, on.AGENT_RUNTIME_CHANNELS, on.AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR]).toEqual([["U0FOUNDER1", "U0FOUNDER2"], ["C0COUNCIL1"], 5]);
     expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_ALLOWED_USER_IDS: "aasim" })).toThrow(/AGENT_RUNTIME_ALLOWED_USER_IDS/);
     expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR: "0" })).toThrow(/AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR/);
+    expect([off.AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY, off.AGENT_RUNTIME_CHECKIN_HOUR, off.AGENT_RUNTIME_GAPS_WEEKDAY]).toEqual([12, undefined, "monday"]);
+    const sched = loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: "0", AGENT_RUNTIME_CHECKIN_HOUR: "9", AGENT_RUNTIME_GAPS_WEEKDAY: "off" });
+    expect([sched.AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY, sched.AGENT_RUNTIME_CHECKIN_HOUR, sched.AGENT_RUNTIME_GAPS_WEEKDAY]).toEqual([0, 9, "off"]);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_CHECKIN_HOUR: "24" })).toThrow(/AGENT_RUNTIME_CHECKIN_HOUR/);
+    expect(off.AGENT_RUNTIME_TEAM_RULES).toBeUndefined();
+    expect(loadInstanceConfig({ ...base, AGENT_RUNTIME_TEAM_RULES: "  Tag tasks FJ-n.  " }).AGENT_RUNTIME_TEAM_RULES).toBe("Tag tasks FJ-n.");
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_TEAM_RULES: "x".repeat(4001) })).toThrow(/AGENT_RUNTIME_TEAM_RULES/);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_GAPS_WEEKDAY: "funday" })).toThrow(/AGENT_RUNTIME_GAPS_WEEKDAY/);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: "201" })).toThrow(/AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY/);
     expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_LEASE_SECONDS: "15" })).toThrow(/AGENT_RUNTIME_LEASE_SECONDS/);
     expect(off.SLACK_API_BASE_URL).toBe("https://slack.com/api");
   });

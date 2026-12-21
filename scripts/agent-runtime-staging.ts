@@ -16,6 +16,12 @@
  * every agent post to every agent's app, as Slack would, and Slack's retry
  * of the first mention, to show nothing answers twice or loops.
  *
+ * Last, the agents start work themselves: an instance whose daily check-in
+ * is due now has KaratOS post it, which wakes GPT, Grok and Claude Admin
+ * once each; a restart posts no second one; Claude Admin posts as its own
+ * bot through POST /v1/slack/agent/messages; and the daily cap on
+ * agent-started work holds.
+ *
  * The stand-ins are scripted: the models' answers are fixed text, so this
  * shows the plumbing (events, handoffs, persistence, restarts, loop guards),
  * not the models' judgment. Nothing here reaches Slack or a provider, and it
@@ -62,7 +68,7 @@ async function body(req: IncomingMessage): Promise<string> {
 const listen = (server: Server) => new Promise<number>((r) => server.listen(0, "127.0.0.1", () => r((server.address() as AddressInfo).port)));
 
 // ---- Slack's Web API, standing in. ----
-interface Posted { ts: string; thread_ts: string; user: string; name: string; text: string }
+interface Posted { ts: string; thread_ts?: string | undefined; channel?: string; user: string; name: string; text: string }
 const posted: Posted[] = [];
 const reactions: string[] = [];
 let tsN = 0;
@@ -73,10 +79,10 @@ const slack = createServer(async (req, res) => {
   const send = (v: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(v));
   if (!who) return send({ ok: false, error: "invalid_auth" });
   if (url.pathname.endsWith("/chat.postMessage")) {
-    const b = JSON.parse(await body(req)) as { channel: string; thread_ts: string; text: string };
+    const b = JSON.parse(await body(req)) as { channel: string; thread_ts?: string; text: string };
     const ts = `1765900000.${String(++tsN).padStart(6, "0")}`;
-    posted.push({ ts, thread_ts: b.thread_ts, user: who.bot, name: who.name, text: b.text });
-    say(`SLACK  ${who.name} posted in the thread`);
+    posted.push({ ts, thread_ts: b.thread_ts, channel: b.channel, user: who.bot, name: who.name, text: b.text });
+    say(`SLACK  ${who.name} posted ${b.thread_ts ? "in the thread" : "a new message in the channel"}`);
     return send({ ok: true, ts });
   }
   if (url.pathname.endsWith("/reactions.add")) {
@@ -95,6 +101,9 @@ const slack = createServer(async (req, res) => {
 // ---- The three model providers, standing in, scripted. ----
 const REQUEST = "Which bracelets should we restock first, and what would it cost?";
 const modelCalls: string[] = [];
+/** The token-limit field each OpenAI request carried: OpenAI's current models refuse max_tokens with a 400. */
+const openaiLimitFields = new Set<string>();
+const systemPrompts: string[] = [];
 let grokStarted = false;
 const answers: Record<string, Record<string, unknown>> = {
   "gpt:lead": {
@@ -114,13 +123,18 @@ const answers: Record<string, Record<string, unknown>> = {
   },
 };
 const models = createServer(async (req, res) => {
-  const raw = JSON.parse(await body(req)) as { system?: string; messages: { role: string; content: string }[] };
+  const raw = JSON.parse(await body(req)) as { system?: string; messages: { role: string; content: string }[]; max_tokens?: number; max_completion_tokens?: number };
   const key = (req.headers["x-api-key"] as string | undefined) ?? (req.headers.authorization ?? "").replace(/^Bearer /, "");
   const who = AGENTS.find((a) => a.modelKey === key);
   if (!who) return res.writeHead(401).end("{}");
   const system = raw.system ?? raw.messages.find((m) => m.role === "system")?.content ?? "";
   const kind = system.includes("You lead this request") ? "lead" : system.includes("handed you a specialist task") ? "specialist" : "synthesis";
   modelCalls.push(`${who.agent}:${kind}`);
+  systemPrompts.push(system);
+  if (who.provider === "openai") {
+    if (raw.max_tokens !== undefined) openaiLimitFields.add("max_tokens");
+    if (raw.max_completion_tokens !== undefined) openaiLimitFields.add("max_completion_tokens");
+  }
   say(`MODEL  ${who.name} thinking (${kind})`);
   if (who.agent === "grok" && !grokStarted) {
     grokStarted = true;
@@ -129,7 +143,7 @@ const models = createServer(async (req, res) => {
   const user = raw.messages.find((m) => m.role === "user")?.content ?? "";
   // The load phase's requests carry no purchase, so they don't each file an approval.
   const script = answers[`${who.agent}:${kind}`] ?? { reply: "(no script)", delegate: [] };
-  const text = JSON.stringify(user.includes("LOAD-") ? { ...script, approval: null } : script);
+  const text = JSON.stringify(user.includes("LOAD-") || user.includes("check-in") ? { ...script, approval: null } : script);
   const out = who.provider === "anthropic" ? { content: [{ type: "text", text }] } : { choices: [{ message: { content: text } }] };
   if (!res.destroyed) res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
 });
@@ -314,6 +328,77 @@ try {
   check(stuck === 0, "no step left pending or claimed");
   twin.kill("SIGTERM");
   instance.kill("SIGTERM");
+  await Promise.all([new Promise((r) => twin.once("exit", r)), new Promise((r) => instance.once("exit", r))]);
+
+  check([...openaiLimitFields].join() === "max_completion_tokens", "GPT's requests to OpenAI carry max_completion_tokens, never max_tokens (the 400 seen live)");
+
+  // ---- Phase 3: the agents start work themselves. A daily check-in by KaratOS wakes GPT, Grok and Claude Admin. ----
+  const hour = new Date().getUTCHours();
+  const checkInEnv = { ...env, AGENT_RUNTIME_TEAM_RULES: "Put the task number (KO-8) in any post about that task.", STORE_TIME_ZONE: "UTC", AGENT_RUNTIME_CHECKIN_HOUR: String(hour), AGENT_RUNTIME_GAPS_WEEKDAY: "off", AGENT_RUNTIME_CHANNELS: CHANNEL, AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: "3", MIGRATE_ON_START: "false" };
+  const bootWith = (e: Record<string, string>, label: string) =>
+    new Promise<ChildProcess>((resolve, reject) => {
+      const child = spawn(process.execPath, [MAIN], { env: e, stdio: ["ignore", "pipe", "pipe"] });
+      let seen = "";
+      child.stdout!.on("data", (d: Buffer) => {
+        seen += d.toString();
+        for (const line of d.toString().split("\n")) if (/check-ins|"error"|unhandled|internal/i.test(line)) say(`${label}  ${line.trim().slice(0, 300)}`);
+        if (seen.includes("listening on")) resolve(child);
+      });
+      child.stderr!.on("data", (d: Buffer) => {
+        seen += d.toString();
+        for (const line of d.toString().split("\n")) if (line.trim()) say(`${label}  stderr: ${line.trim().slice(0, 300)}`);
+      });
+      child.on("exit", (code) => reject(new Error(`instance exited (${code}):\n${seen.slice(-2000)}`)));
+    });
+  const karatos = AGENTS.find((a) => a.agent === "karatos")!;
+  const isCheckIn = (p: Posted) => p.name === "KaratOS" && !p.thread_ts && p.text.includes("Morning check-in");
+  const convBefore = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1", [ORG])).rows[0]!.n;
+  say(`CHECK-IN  starting an instance whose daily check-in is set to ${hour}:00 UTC (now)`);
+  let checker = await bootWith(checkInEnv, "RUN 3");
+  await until("KaratOS's check-in", () => posted.some(isCheckIn), 20_000);
+  const checkIn = posted.find(isCheckIn)!;
+  say(`SLACK  KaratOS: ${checkIn.text.slice(0, 160)}…`);
+  check(checkIn.channel === CHANNEL && ["U0GPTBOT01", "U0GROKBOT1", "U0OPSBOT01"].every((b) => checkIn.text.includes(`<@${b}>`)), "KaratOS posted the check-in in the council channel, naming GPT, Grok and Claude Admin, with no one asking");
+
+  // Slack delivers KaratOS's post to the apps in the channel; nobody touches anything else.
+  for (const a of AGENTS) await deliver(a, { type: "message", user: karatos.bot, bot_id: "B0KARATOS1", channel: CHANNEL, ts: checkIn.ts, text: checkIn.text });
+  const checkInConvs = async () => (await db.query<{ status: string; lead: string }>("select status, lead_agent as lead from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, checkIn.ts])).rows;
+  const woke = await until("the check-in's work to finish", async () => {
+    const rows = await checkInConvs();
+    return rows.length === 3 && rows.every((r) => r.status === "completed");
+  }, 60_000);
+  const rows = await checkInConvs();
+  check(woke && rows.map((r) => r.lead).sort().join() === "gpt,grok,ops", "the check-in woke GPT, Grok and Claude Admin, once each, and all three finished on their own");
+  const checkInThread = posted.filter((p) => p.thread_ts === checkIn.ts);
+  check(systemPrompts.slice(-3).every((p) => p.includes("(KO-8)")) && !systemPrompts[0]!.includes("house rules"), "with AGENT_RUNTIME_TEAM_RULES set, every agent got the house rules; without it, none");
+  check(checkInThread.some((p) => p.name === "GPT Agent") && checkInThread.some((p) => p.name === "Grok") && checkInThread.some((p) => p.name === "Claude Admin"), "GPT, Grok and Claude Admin all answered in the check-in's thread");
+
+  // Replies in the thread, replayed to every app, wake nobody; neither does a restart (the check-in is claimed once a day).
+  const postsAfter = posted.length;
+  for (const p of checkInThread) for (const a of AGENTS) await deliver(a, { type: "message", user: p.user, bot_id: `B${p.user}`, channel: CHANNEL, ts: p.ts, thread_ts: p.thread_ts, text: p.text });
+  checker.kill("SIGTERM");
+  await new Promise((r) => checker.once("exit", r));
+  checker = await bootWith(checkInEnv, "RUN 4");
+  await sleep(3_000);
+  check(posted.length === postsAfter && posted.filter(isCheckIn).length === 1, "replaying the thread to every app and restarting the instance posted nothing more: one check-in a day");
+
+  // Claude Admin posts as its own bot, with its own key: no more posting as a founder's account.
+  const ops = AGENTS.find((a) => a.agent === "ops")!;
+  const own = await fetch(`http://127.0.0.1:${PORT}/v1/slack/agent/messages`, { method: "POST", headers: { authorization: `Bearer ${ops.apiKey}`, "content-type": "application/json" }, body: JSON.stringify({ channel: CHANNEL, text: `<@${AGENTS[0]!.bot}> Stock count is in: 4 mm tennis is at 0. <!channel>` }) });
+  const ownBody = (await own.json()) as { agent?: string; ts?: string };
+  const ownPost = posted.find((p) => p.ts === ownBody.ts);
+  if (!ownPost) say(`ROUTE  ${own.status} ${JSON.stringify(ownBody)}`);
+  check(own.status === 200 && ownBody.agent === "ops" && ownPost?.name === "Claude Admin" && !ownPost.text.includes("<!channel>"), "Claude Admin posted under its own bot through its own key, and a channel-wide ping was defused");
+  const elsewhere = await fetch(`http://127.0.0.1:${PORT}/v1/slack/agent/messages`, { method: "POST", headers: { authorization: `Bearer ${ops.apiKey}`, "content-type": "application/json" }, body: JSON.stringify({ channel: "C0ELSEWHERE", text: "hi" }) });
+  check(elsewhere.status === 403, "it can't post in a channel the instance doesn't allow");
+  // That top-level post mentions GPT, so it wakes GPT; the daily cap (3, already used by the check-in) holds it back silently.
+  await deliver(karatos, { type: "message", user: ops.bot, bot_id: "B0OPSBOT01", channel: CHANNEL, ts: ownPost!.ts, text: ownPost!.text });
+  await sleep(3_000);
+  const capped = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, ownPost!.ts])).rows[0]!.n;
+  check(capped === 0 && !posted.some((p) => p.thread_ts === ownPost!.ts), "past the daily cap on agent-started work, an agent's mention starts nothing and posts nothing");
+  const convAfter = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1", [ORG])).rows[0]!.n;
+  say(`CHECK-IN  conversations started by the agents themselves: ${convAfter - convBefore}`);
+  checker.kill("SIGTERM");
 } finally {
   await db.end();
   slack.close();

@@ -148,6 +148,10 @@ describe.each(stores)("agent collaboration store (%s)", (_name, make) => {
     expect(await store.countConversationsSince(ORG, AT)).toBe(2);
     expect(await store.countConversationsSince(ORG, later(60))).toBe(1);
     expect(await store.countConversationsSince(OTHER, AT)).toBe(0);
+    const requester = (await store.getConversation(ORG, "conv_stask_1"))!.requestedBy;
+    expect(await store.countConversationsSince(ORG, AT, [requester])).toBe(2);
+    expect(await store.countConversationsSince(ORG, AT, ["U0SOMEONE9"])).toBe(0);
+    expect(await store.countConversationsSince(ORG, AT, [])).toBe(0);
     const claimed = (await store.claimStep(ORG, ["gpt"], lease("l1")))!;
     expect((await store.renewStep(ORG, claimed.id, "l1", later(300)))!.leaseExpiresAt).toBe(later(300));
     expect(await store.renewStep(ORG, claimed.id, "nope", later(400))).toBeNull();
