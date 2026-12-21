@@ -608,6 +608,11 @@ describe("loadInstanceConfig: the agent runtime", () => {
     expect([sched.AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY, sched.AGENT_RUNTIME_CHECKIN_HOUR, sched.AGENT_RUNTIME_GAPS_WEEKDAY]).toEqual([0, 9, "off"]);
     expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_CHECKIN_HOUR: "24" })).toThrow(/AGENT_RUNTIME_CHECKIN_HOUR/);
     expect(off.AGENT_RUNTIME_TEAM_RULES).toBeUndefined();
+    expect([off.AGENT_RUNTIME_MAX_ROUNDS, off.AGENT_RUNTIME_MAX_PEER_ASKS]).toEqual([3, 2]);
+    const talk = loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_ROUNDS: "1", AGENT_RUNTIME_MAX_PEER_ASKS: "0" });
+    expect([talk.AGENT_RUNTIME_MAX_ROUNDS, talk.AGENT_RUNTIME_MAX_PEER_ASKS]).toEqual([1, 0]);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_ROUNDS: "0" })).toThrow(/AGENT_RUNTIME_MAX_ROUNDS/);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_PEER_ASKS: "4" })).toThrow(/AGENT_RUNTIME_MAX_PEER_ASKS/);
     expect(loadInstanceConfig({ ...base, AGENT_RUNTIME_TEAM_RULES: "  Tag tasks FJ-n.  " }).AGENT_RUNTIME_TEAM_RULES).toBe("Tag tasks FJ-n.");
     expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_TEAM_RULES: "x".repeat(4001) })).toThrow(/AGENT_RUNTIME_TEAM_RULES/);
     expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_GAPS_WEEKDAY: "funday" })).toThrow(/AGENT_RUNTIME_GAPS_WEEKDAY/);

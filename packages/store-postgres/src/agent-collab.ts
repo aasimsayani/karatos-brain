@@ -9,6 +9,7 @@ import type {
   SlackAgent,
 } from "@karatos/core";
 import type { SqlClient } from "./client.js";
+import { collabStepOrder } from "@karatos/core";
 
 type Time = Date | string;
 
@@ -173,7 +174,8 @@ export class PostgresCollabStore implements CollabStore {
 
   async listSteps(org: string, conversationId: string): Promise<CollabStep[]> {
     const { rows } = await this.db.query<StepRow>(`select * from agent_steps where organization_id = $1 and conversation_id = $2 order by created_at, ${KIND_ORDER}, id`, [org, conversationId]);
-    return rows.map(toStep);
+    // The same order as everywhere else, rounds included, so steps saved in the same instant still read in turn.
+    return rows.map(toStep).sort(collabStepOrder);
   }
 
   async insertSteps(steps: readonly CollabStep[]): Promise<void> {

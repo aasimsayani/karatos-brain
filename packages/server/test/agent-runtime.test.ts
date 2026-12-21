@@ -83,7 +83,7 @@ function fakeSlack() {
 }
 
 type Kind = "lead" | "specialist" | "synthesis";
-const kindOf = (req: AgentModelRequest): Kind => (req.system.includes("You lead this request") ? "lead" : req.system.includes("handed you a specialist task") ? "specialist" : req.system.includes("specialists have answered") ? "synthesis" : "lead");
+const kindOf = (req: AgentModelRequest): Kind => (req.system.includes("You lead this request") ? "lead" : req.system.includes("handed you a specialist task") || req.system.includes("asked you for help") ? "specialist" : req.system.includes("agents have answered") ? "synthesis" : "lead");
 
 /** Scripted models: each agent answers by the kind of step it is asked for, and every call is recorded. */
 function models(script: Partial<Record<SlackAgent, (req: AgentModelRequest, kind: Kind) => string | Promise<string>>>) {
@@ -113,7 +113,7 @@ const GPT_LEADS = (_req: AgentModelRequest, kind: Kind) =>
         approval: null,
       })
     : JSON.stringify({ reply: "Summary: restock the 4 mm tennis bracelet first (demand 12, stock 0, 9 days lead), then the 3 mm.", delegate: [], approval: null });
-const GROK = () => JSON.stringify({ reply: "Demand, last 30 days: 4 mm tennis 12 orders, 3 mm 7, bangle 3.", delegate: [{ agent: "ops", request: "specialists can't hand off" }], approval: null });
+const GROK = () => JSON.stringify({ reply: "Demand, last 30 days: 4 mm tennis 12 orders, 3 mm 7, bangle 3.", delegate: [{ agent: "ops", request: "ops already has work this round, so this ask is dropped" }], approval: null });
 const OPS = () => JSON.stringify({ reply: "On hand: 4 mm 0, 3 mm 2, bangle 5. Vendor lead time 9 business days.", delegate: [], approval: null });
 
 let servers: Server[] = [];
@@ -581,6 +581,90 @@ describe("agent runtime: who and what may start a request", () => {
     await quiet.deliver("karatos", post(5));
     await quiet.runtime.idle();
     expect([...quiet.slackTasks.tasks.values()].length).toBe(0);
+  });
+
+  it("keeps the conversation going: a specialist asks a peer for help, and the lead opens a second round before the final answer", async () => {
+    const say = (reply: string, delegate: { agent: string; request: string }[] = []) => JSON.stringify({ reply, delegate, approval: null });
+    const t = await start({
+      script: {
+        gpt: (req, kind) => {
+          if (kind === "lead") return say("On it. Grok, draft the Kol proposal.", [{ agent: "grok", request: "Draft the Kol wholesale proposal." }]);
+          // Round 1's summary opens round 2; round 2's is final.
+          if (req.system.includes("This is round 1 of at most 3")) return say("Draft is in. Grok, tighten pricing with Claude's numbers.", [{ agent: "grok", request: "Revise the proposal's pricing using Claude Admin's costs." }]);
+          return say("Final: proposal ready for founder review, pricing at 2.2x cost.");
+        },
+        grok: (req) =>
+          req.user.includes("Revise the proposal")
+            ? say("Revised: wholesale at 2.2x cost, MOQ 6.")
+            : say("Draft done. Asked Claude for our costs.", [{ agent: "ops", request: "What are our costs on the 4 mm tennis bracelet?" }, { agent: "gpt", request: "asking the lead is dropped" }]),
+        ops: (req) => say(req.system.includes("asked you for help") ? "Cost: $800 a unit at 14k." : "should not run"),
+      },
+    });
+    await t.mentionGpt("Grok has the Kol proposal, help it finish");
+    await t.runtime.idle();
+    const [conv] = await t.store.listConversations(ORG, {}, 5);
+    const steps = await t.store.listSteps(ORG, conv!.id);
+    const id = conv!.id;
+    expect(steps.map((s) => s.id)).toEqual([`${id}.lead`, `${id}.grok`, `${id}.grok.ask.ops`, `${id}.synthesis`, `${id}.r2.grok`, `${id}.r2.synthesis`]);
+    expect(steps.every((s) => s.status === "completed")).toBe(true);
+    expect(conv!.status).toBe("completed");
+    expect(steps.find((s) => s.id === `${id}.grok.ask.ops`)!.requestedBy).toBe("grok");
+
+    // Claude was asked by Grok, not the lead, and knew it; the lead's second summary saw both rounds.
+    const opsCall = t.calls.find((c) => c.agent === "ops")!;
+    expect(opsCall.req.system).toContain("Grok asked you for help");
+    expect(opsCall.req.user).toContain("What Grok asked you:\nWhat are our costs");
+    const finalCall = t.calls.filter((c) => c.agent === "gpt").at(-1)!;
+    expect(finalCall.req.system).toContain("This is round 2 of at most 3");
+    expect(finalCall.req.user).toContain("What the agents said in round 1:");
+    expect(finalCall.req.user).toContain("- Claude Admin (asked by Grok): Cost: $800");
+    expect(finalCall.req.user).toContain("Your summary of round 1: Draft is in.");
+    expect(finalCall.req.user).toContain("What the agents said in round 2:\n- Grok: Revised");
+
+    // Everyone spoke in the thread, in order, and KaratOS reported once at the end.
+    expect((await t.store.listSteps(ORG, id)).length).toBe(6);
+    const thread = t.slack.messages.filter((m) => m.thread_ts === "1765899999.000100");
+    expect(thread.map((m) => m.user)).toEqual([BOT.gpt, BOT.grok, BOT.ops, BOT.gpt, BOT.grok, BOT.gpt, BOT.karatos]);
+    expect(thread[1]!.text).toContain(`→ <@${BOT.ops}>: What are our costs`);
+    expect(thread[1]!.text).not.toContain("asking the lead");
+    expect(t.calls.map((c) => c.agent)).toEqual(["gpt", "grok", "ops", "gpt", "grok", "gpt"]);
+  });
+
+  it("bounds the back-and-forth: no rounds past the cap, no asks from an ask, and the step budget holds", async () => {
+    const say = (reply: string, delegate: { agent: string; request: string }[] = []) => JSON.stringify({ reply, delegate, approval: null });
+    const greedy = {
+      gpt: (_req: AgentModelRequest, kind: Kind) => say(kind === "lead" ? "Grok?" : "More, please.", [{ agent: "grok", request: "go" }, { agent: "ops", request: "go" }]),
+      grok: () => say("Grok here.", [{ agent: "ops", request: "help" }]),
+      ops: () => say("Claude here.", [{ agent: "grok", request: "help back" }]),
+    };
+    // One round: the summary may not open another.
+    const one = await start({ script: greedy, runtime: { maxRounds: 1 } });
+    await one.mentionGpt();
+    await one.runtime.idle();
+    const [c1] = await one.store.listConversations(ORG, {}, 5);
+    expect((await one.store.listSteps(ORG, c1!.id)).map((s) => `${s.kind}:${s.agent}`)).toEqual(["lead:gpt", "specialist:grok", "specialist:ops", "synthesis:gpt"]);
+    expect(one.calls.filter((c) => c.kind === "synthesis")[0]!.req.system).toContain("This is the final round");
+    expect(c1!.status).toBe("completed");
+
+    // With no lead handoff room left, an ask's own asks are dropped, and nobody is asked twice a round.
+    const asks = await start({ script: { ...greedy, gpt: (_req: AgentModelRequest, kind: Kind) => say("Grok?", kind === "lead" ? [{ agent: "grok", request: "go" }] : []) } });
+    await asks.mentionGpt();
+    await asks.runtime.idle();
+    const [c2] = await asks.store.listConversations(ORG, {}, 5);
+    expect((await asks.store.listSteps(ORG, c2!.id)).map((s) => s.id.slice(c2!.id.length + 1))).toEqual(["lead", "grok", "grok.ask.ops", "synthesis"]);
+    expect(asks.calls.find((c) => c.agent === "ops")!.req.system).toContain('Leave "delegate" empty');
+
+    // The budget: at most maxSteps steps in all, every round's summary included, however eager the agents are.
+    for (const maxSteps of [3, 5, 8]) {
+      const t = await start({ script: greedy, runtime: { maxSteps } });
+      await t.mentionGpt();
+      await t.runtime.idle();
+      const [c] = await t.store.listConversations(ORG, {}, 5);
+      const steps = await t.store.listSteps(ORG, c!.id);
+      expect(steps.length).toBeLessThanOrEqual(maxSteps);
+      expect(steps.at(-1)!.kind).toBe("synthesis");
+      expect(c!.status).toBe("completed");
+    }
   });
 
   it("gives every agent the instance's house rules, under the approval rule, and none when unset", async () => {

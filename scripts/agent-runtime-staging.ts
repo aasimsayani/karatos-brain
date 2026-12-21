@@ -128,7 +128,7 @@ const models = createServer(async (req, res) => {
   const who = AGENTS.find((a) => a.modelKey === key);
   if (!who) return res.writeHead(401).end("{}");
   const system = raw.system ?? raw.messages.find((m) => m.role === "system")?.content ?? "";
-  const kind = system.includes("You lead this request") ? "lead" : system.includes("handed you a specialist task") ? "specialist" : "synthesis";
+  const kind = system.includes("You lead this request") ? "lead" : system.includes("handed you a specialist task") || system.includes("asked you for help") ? "specialist" : "synthesis";
   modelCalls.push(`${who.agent}:${kind}`);
   systemPrompts.push(system);
   if (who.provider === "openai") {
@@ -141,6 +141,26 @@ const models = createServer(async (req, res) => {
     await sleep(4_000); // Slow enough for the instance to be killed while Grok works.
   }
   const user = raw.messages.find((m) => m.role === "user")?.content ?? "";
+  if (user.includes("ROUNDS-")) {
+    // Phase 4's scripted back-and-forth: a peer ask in round 1, then a second round the lead opens.
+    const say = (reply: string, delegate: { agent: string; request: string }[] = []) => ({ reply, delegate, approval: null });
+    const round2 = user.includes("Revise the Kol pricing");
+    const script =
+      who.agent === "gpt"
+        ? kind === "lead"
+          ? say("Grok, draft the Kol proposal.", [{ agent: "grok", request: "Draft the Kol wholesale proposal." }])
+          : system.includes("This is round 1 of")
+            ? say("Draft is in. Grok, revise pricing with Claude's costs.", [{ agent: "grok", request: "Revise the Kol pricing using Claude Admin's costs." }])
+            : say("Final: Kol proposal ready for founder review at 2.2x cost.")
+        : who.agent === "grok"
+          ? round2
+            ? say("Revised: wholesale at 2.2x cost, MOQ 6.")
+            : say("Draft done. Claude, what are our costs?", [{ agent: "ops", request: "Costs on the 4 mm tennis bracelet?" }])
+          : say(system.includes("asked you for help") ? "Cost: $800 a unit at 14k." : "(unexpected)");
+    const text = JSON.stringify(script);
+    const out = who.provider === "anthropic" ? { content: [{ type: "text", text }] } : { choices: [{ message: { content: text } }] };
+    return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
+  }
   // The load phase's requests carry no purchase, so they don't each file an approval.
   const script = answers[`${who.agent}:${kind}`] ?? { reply: "(no script)", delegate: [] };
   const text = JSON.stringify(user.includes("LOAD-") || user.includes("check-in") ? { ...script, approval: null } : script);
@@ -396,6 +416,22 @@ try {
   await sleep(3_000);
   const capped = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, ownPost!.ts])).rows[0]!.n;
   check(capped === 0 && !posted.some((p) => p.thread_ts === ownPost!.ts), "past the daily cap on agent-started work, an agent's mention starts nothing and posts nothing");
+  // ---- Phase 4: the agents keep talking. A peer ask in round 1, a second round the lead opens, then the final answer. ----
+  const ROUNDS_TS = "1765899997.000100";
+  say("ROUNDS  founder: @GPT Agent ROUNDS- Grok has the Kol proposal, help it finish");
+  await deliver(AGENTS[0]!, { type: "app_mention", user: FOUNDER, channel: CHANNEL, ts: ROUNDS_TS, text: `<@${AGENTS[0]!.bot}> ROUNDS- Grok has the Kol proposal, help it finish` }, "Ev0ROUNDS1");
+  const roundsConv = async () => (await db.query<{ id: string; status: string }>("select id, status from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, ROUNDS_TS])).rows[0];
+  const talked = await until("the multi-round conversation to finish", async () => (await roundsConv())?.status === "completed", 60_000);
+  const rc = (await roundsConv())!;
+  const roundSteps = (await db.query<{ id: string; status: string }>("select id, status from agent_steps where organization_id = $1 and conversation_id = $2", [ORG, rc.id])).rows.map((r) => r.id.slice(rc.id.length + 1)).sort();
+  check(talked && roundSteps.join() === ["grok", "grok.ask.ops", "lead", "r2.grok", "r2.synthesis", "synthesis"].join(), `the agents kept talking: Grok asked Claude for help, and GPT opened a second round before its final answer (${roundSteps.join(", ")})`);
+  const roundThread = posted.filter((p) => p.thread_ts === ROUNDS_TS).map((p) => p.name);
+  check(roundThread.join(" > ") === "GPT Agent > Grok > Claude Admin > GPT Agent > Grok > GPT Agent > KaratOS", `each spoke in turn as itself in the thread: ${roundThread.join(" > ")}`);
+  const roundPosts = posted.length;
+  for (const p of posted.filter((x) => x.thread_ts === ROUNDS_TS)) for (const a of AGENTS) await deliver(a, { type: "message", user: p.user, bot_id: `B${p.user}`, channel: CHANNEL, ts: p.ts, thread_ts: p.thread_ts, text: p.text });
+  await sleep(2_000);
+  check(posted.length === roundPosts, "replaying the whole back-and-forth to every app woke nobody");
+
   const convAfter = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1", [ORG])).rows[0]!.n;
   say(`CHECK-IN  conversations started by the agents themselves: ${convAfter - convBefore}`);
   checker.kill("SIGTERM");
