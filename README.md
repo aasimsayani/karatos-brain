@@ -265,6 +265,8 @@ The table is generated from the [integration catalog](docs/integrations.md), so 
 | Pinterest | Imports every Pin the store has made, with its title, the page it links to and its 90-day and lifetime metrics | Marketing, Sales |
 | TikTok | Imports every public video the store posted in the last two years, with its title, link, length and views, likes, comments and shares | Marketing |
 | TikTok Ads | Imports two years of daily TikTok ad spend, impressions, reach, clicks and purchases for every campaign, then keeps them current | Marketing |
+| Pinterest Ads | Imports the 90 days Pinterest keeps of daily ad spend, impressions, clicks, checkouts and their value per campaign | Marketing |
+| Microsoft Advertising (Bing Ads) | Imports two years of daily Bing ad spend, impressions, clicks, conversions and revenue for every campaign | Marketing |
 | Yext | Imports two years of reviews from Google, Yelp, Facebook and the other sites Yext watches, with the rating, an excerpt and where to answer it | Marketing, Clienteling |
 | Amazon (Selling Partner API) | Imports two years of Amazon orders with their status, totals and lines, counted as sales next to the store and website | Sales, Inventory, Finance |
 | Squarespace Commerce | Reads the whole catalog with each variant's price, sale price and stock, on every sync | Sales, Inventory, Clienteling, Marketing |
@@ -323,7 +325,7 @@ This section updates itself from [docs/milestones.json](docs/milestones.json) an
 
 **Roadmap:** 29 of 82 items done. An integration counts as done once it has run against a real or sandbox account, not when its tests pass.
 
-**Integrations:** 107 of the 258 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
+**Integrations:** 109 of the 260 systems in the catalog are built and tested against mocks made from each vendor's docs. 0 have been checked live so far.
 
 | Milestone | What it gives a jeweler | Progress | Target |
 | --- | --- | --- | --- |

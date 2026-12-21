@@ -1,0 +1,27 @@
+### Microsoft Advertising (Bing Ads)
+
+Reads one Microsoft Advertising account's campaign performance by day through the Reporting service (Bing Ads API v13, REST), so marketing return can set Bing spend against the orders it brings. Microsoft offers one API scope, `msads.manage`, and it can change campaigns, so the client keeps the connection read-only: its only requests are the report submit (`GenerateReport/Submit`) and poll (`GenerateReport/Poll`) for the account in the settings, built from one fixed report, the download of the report file, and the token refresh. It never calls the Campaign Management, Bulk or Customer Management services. The setup asks for a user with the **Viewer** role, which Microsoft documents as read-only, so Microsoft itself would turn down a change if one were ever sent.
+
+| Setting | What it is |
+| --- | --- |
+| `MICROSOFT_ADS_CLIENT_ID`, `MICROSOFT_ADS_CLIENT_SECRET` | A Microsoft Entra web app the store owns |
+| `MICROSOFT_ADS_REFRESH_TOKEN` | From a Viewer user's consent with `https://ads.microsoft.com/msads.manage` and `offline_access` |
+| `MICROSOFT_ADS_DEVELOPER_TOKEN` | The developer token from Microsoft Advertising's developer settings |
+| `MICROSOFT_ADS_CUSTOMER_ID` | The manager account (`cid`) the user works from |
+| `MICROSOFT_ADS_ACCOUNT_ID` | The ad account's identifier (`aid`), not its account number |
+| `MICROSOFT_ADS_ENVIRONMENT` | `production` (the default) or `sandbox` |
+| `MICROSOFT_ADS_REPORT_TIME_ZONE` | Optional: the report's time zone as Microsoft names it, such as `EasternTimeUSCanada`; Microsoft's default is `PacificTimeUSCanadaTijuana` |
+
+**What it reads.** One `CampaignPerformanceReportRequest`, `Daily`, for a 31-day window at a time, as CSV with column names and without Microsoft's header and footer lines: `TimePeriod`, `AccountId`, `CampaignId`, `CampaignName`, `CampaignStatus`, `CurrencyCode`, `Impressions`, `Clicks`, `Spend`, `ConversionsQualified` (Microsoft's replacement for the deprecated `Conversions`) and `Revenue`. The client submits the report, polls it (waiting 1 second, then longer, up to about 10 minutes in all), and downloads the zip file the poll points to. The file is read with the repo's own zip reader (`packages/connectors/src/files/zip.ts`), which turns down anything it can't read safely, so there is no new dependency. A report with no rows has no download link and is read as empty. The download link is signed by Microsoft and on a domain Microsoft says may change, so nothing of the store's goes with it: no header but `accept`, and only over https.
+
+The historical import reads two years, up to today (the date in UTC, which in the evening in the Americas is a day ahead of the report's time zone; the report then simply has no rows for it yet). Each later sync reads again from 30 days before the last day the previous pass read, since Microsoft keeps attributing conversions to past clicks, and some invalid-traffic adjustments take a week or more. `ReturnOnlyCompleteData` stays off, as Microsoft won't take it for a range that holds today; the days read again pick up the final figures.
+
+**Privacy.** Reports are totals by campaign and day, so nothing names a person. Campaign names are cut short, and one holding an @ is dropped.
+
+**Rate limits and errors.** HTTP 429 or code 117 (`CallRateExceeded`) waits the 60 seconds Microsoft asks for, and a 5xx waits doubling from a second, three times, before the error goes to the sync runner, which resumes from its checkpoint next time. A 401 renews the access token once. Code 105 means the access token or developer token is wrong for the environment, and 106 that the user can't reach the customer and account. A report Microsoft marks `Error`, or one still pending after the polls, is asked for again on the next sync. Microsoft's own messages are never shown, only its codes.
+
+**Writes.** Pausing a campaign and changing its budget are declared, so they can be gated and audited, and both are turned off. Each needs a named person's approval and is capped at five a day.
+
+**Events.** `ads.campaign_reported`, the same event the other ad connectors give, one per campaign and day, with spend and revenue in cents of the account's currency and `ConversionsQualified` as `conversions`. Each is keyed by its day, its campaign and a digest of its numbers, so a revised row is stored as a new version and an unchanged one is a duplicate. A row without a campaign ID or a day that reads, or for another account, is dead-lettered. In [marketing return](../marketing-return.md) its spend is the **Microsoft Ads** channel, beside the orders the store traced to it (`msclkid` click IDs, and visits tagged `utm_source=bing` with a paid medium such as `cpc`).
+
+**Testing.** The tests run against a mock built from Microsoft's Reporting reference (`packages/testkit/src/mocks/microsoft_ads.ts`), which checks the client credentials and scope, the developer token, customer and account headers, the report type, columns, scope, custom range and complete-data rule, the poll and the zip file. For the nightly run, make a Microsoft Advertising sandbox customer and account, consent to a test Entra app as its sandbox user, and add `SANDBOX_MICROSOFT_ADS_CLIENT_ID`, `SANDBOX_MICROSOFT_ADS_CLIENT_SECRET`, `SANDBOX_MICROSOFT_ADS_REFRESH_TOKEN`, `SANDBOX_MICROSOFT_ADS_CUSTOMER_ID` and `SANDBOX_MICROSOFT_ADS_ACCOUNT_ID` as GitHub Actions secrets; the check uses Microsoft's universal sandbox developer token. The sandbox makes test data only for the day an entity was added or changed.

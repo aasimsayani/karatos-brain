@@ -64,6 +64,8 @@ export const DEMO_NOT_YET: Readonly<Record<string, string>> = {
   ringcentral: NEXT,
   tiktok: NEXT,
   tiktok_ads: NEXT,
+  pinterest_ads: NEXT,
+  microsoft_ads: NEXT,
   pinterest: NEXT,
   ebay: NEXT,
   meta_ads: NEXT,

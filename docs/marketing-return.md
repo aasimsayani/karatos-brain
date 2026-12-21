@@ -2,7 +2,7 @@
 
 Marketing return shows which marketing brings in sales, so a store can put its money where it works. For each channel and each ad campaign it gives the last 7 and the last 28 whole days against the period before each: ad spend, the orders and revenue the store can trace to the channel, return on ad spend (ROAS), cost per order, and for the platforms' own apps the leads that came through them, their cost and the lead desk's win rate.
 
-It is worked out from what the connectors already read. There is **no new vendor scope**, and KaratOS **changes nothing**: no campaign, budget, bid or audience, and nothing is sent to anyone. The ad connectors' write actions (Google Ads, Meta Ads and TikTok Ads) stay declared behind the [write gate](architecture/write-back.md) and turned down, as every outbound action is unless the instance turns it on and a named person approves it. Pausing or changing spend is done in the ad platform.
+It is worked out from what the connectors already read. There is **no new vendor scope**, and KaratOS **changes nothing**: no campaign, budget, bid or audience, and nothing is sent to anyone. The ad connectors' write actions (Google Ads, Meta Ads, TikTok Ads, [Pinterest Ads](integrations/pinterest_ads.md) and [Microsoft Advertising](integrations/microsoft_ads.md)) stay declared behind the [write gate](architecture/write-back.md) and turned down, as every outbound action is unless the instance turns it on and a named person approves it. Pausing or changing spend is done in the ad platform.
 
 ## Three kinds of figure, side by side
 
@@ -11,7 +11,7 @@ An order bought after a Google search, a Meta ad and a Klaviyo email can be clai
 | Figure | What it is | Where it comes from |
 | --- | --- | --- |
 | **Store-observed** (`store`) | The store's own online orders, each credited to **one** channel from where its visit came from. Each order is counted once | `sale.completed` with its `attribution`, from the [Shopify](integrations/shopify.md) and [WooCommerce](integrations/woocommerce.md) connectors |
-| **Platform-reported** (`platforms`, `platformClaims`) | What each platform says it brought in: its own conversions and their value, on its own attribution window. A claim that overlaps the other platforms' claims | `ads.campaign_reported` from Google Ads, Meta Ads and TikTok Ads; `marketing.campaign_metrics_reported` from Klaviyo and Mailchimp |
+| **Platform-reported** (`platforms`, `platformClaims`) | What each platform says it brought in: its own conversions and their value, on its own attribution window. A claim that overlaps the other platforms' claims | `ads.campaign_reported` from Google Ads, Meta Ads, TikTok Ads, Pinterest Ads and Microsoft Advertising; `marketing.campaign_metrics_reported` from Klaviyo and Mailchimp |
 | **Web analytics** (`analytics`) | Google Analytics 4's purchases and revenue by session source and medium | `analytics.traffic_reported` from [Google Analytics](integrations/google_analytics.md) |
 
 Platform claims are listed one platform at a time and **never added up** as if they were separate sales. When they come to more than the store took online in the period, the report says so in words (`callouts.claimsOverlap`). The headline ROAS and cost per order are the store-observed ones; each platform's own ROAS sits beside them, labelled as the platform's.
@@ -31,7 +31,7 @@ The storefront connectors keep, on each online order's `order.updated` and `sale
 - **Shopify** reads the order's `customerJourneySummary` (the last visit before the order, or the first when it is the only one) in the same orders query, under `read_orders`, which the connector already holds. A webhook's order uses its `landing_site` and `referring_site`. Point-of-sale orders carry none.
 - **WooCommerce** reads its own order attribution (WooCommerce 8.5 and later, on by default) from the order's `_wc_order_attribution_*` meta; `(none)` counts as no tag. Other meta is never kept.
 
-Each order is credited to one channel, in this order: an ad click ID (`gclid`, `gbraid`, `wbraid` are Google Ads, `ttclid` TikTok Ads, `epik` Pinterest, the others other paid ads); an email or text medium or source; the UTM source with a paid medium (`cpc`, `paid`, `display` and the like) as that platform's ads, or without one as search, social or another website; `fbclid` alone as social, since Meta adds it to unpaid clicks too; the referring site; and a visit with none of these as direct. An order with nothing at all is **unattributed**. `attributionCoverage` is the share of online orders over the 56 days read that carry where they came from; orders synced before the connectors kept attribution have none.
+Each order is credited to one channel, in this order: an ad click ID (`gclid`, `gbraid`, `wbraid` are Google Ads, `ttclid` TikTok Ads, `epik` Pinterest Ads, `msclkid` Microsoft Ads, the others other paid ads); an email or text medium or source; the UTM source with a paid medium (`cpc`, `paid`, `display` and the like) as that platform's ads, or without one as search, social or another website; `fbclid` alone as social, since Meta adds it to unpaid clicks too; the referring site; and a visit with none of these as direct. An order with nothing at all is **unattributed**. `attributionCoverage` is the share of online orders over the 56 days read that carry where they came from; orders synced before the connectors kept attribution have none.
 
 A campaign's store-observed orders are those whose `utmCampaign` is the campaign's name (case, spaces, dashes and underscores ignored) or its ID.
 
@@ -86,7 +86,8 @@ Authorization: Bearer <instance key>
 ## Limits
 
 - Store-observed figures are last-touch on the storefront's own record of the visit. An order bought on a second device, after a phone call or in the store has no visit to trace, so ads that start a sale finished elsewhere look worse than they are; the platforms' claims are shown beside them for that reason.
-- Pinterest, Microsoft Ads and other ad platforms without a spend connector show their orders with no spend, so no ROAS.
+- Ad platforms without a spend connector (X, LinkedIn and the like) show their orders under other paid ads with no spend, so no ROAS.
+- Pinterest keeps campaign analytics for 90 days, so Pinterest Ads spend starts 90 days before the connection, and its days are UTC. Microsoft Advertising's days are in the report time zone the connection names (Pacific time unless set), and the store's orders are in the store's time zone, so a day's spend and orders can sit a few hours apart.
 - Email and text revenue is the email tool's own claim for campaigns sent in the period, beside the orders the store traced to email and text.
 - Orders before the connectors kept attribution have none, so the first weeks after an upgrade show more unattributed orders.
 - The report reads 56 days, longer than the default raw-data window (`RAW_RETENTION_DAYS`, 30). When retention clears an ad row, an order, an analytics row or an email campaign's figures, it keeps the fields the report reads (amounts, counts, days, campaign and account ids and names, channels, and an order's attribution), so the earlier weeks don't fall away; see [durable history](architecture/data-retention.md#durable-history). Events cleared before durable history kept nothing and count as unreadable.

@@ -192,6 +192,24 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
     if (d <= 45) push("meta_ads", "ads.campaign_reported", rowAt, { accountId: "meta_ads:account:2", day, campaignId: "meta_ads:campaign:7", campaignName: "Gift guide", impressions: 3000, clicks: 25, costCents: 2_500, conversions: 0, conversionValueCents: 0, currency: "USD" }, received);
     push("ga4", "analytics.traffic_reported", rowAt, { propertyId: "ga4:property:1", ...ga, sessions: 100 + d, purchases: d % 4, revenueCents: (d % 4) * 25_000, thresholded: d % 17 === 0 }, received);
   }
+  // Pinterest Ads and Microsoft Ads rows as their connectors write them (status, objective and time zone included, which
+  // durable history doesn't keep), a few revised later, and the online orders their click IDs trace to them.
+  for (let d = 50; d >= 1; d--) {
+    const day = addDays(TODAY, -d);
+    const rowAt = `${day}T00:00:00.000Z`;
+    const received = `${addDays(day, 1)}T06:00:00.000Z`;
+    const pin = { accountId: "pinterest_ads:account:549755885175", day, campaignId: "pinterest_ads:campaign:626736533506", campaignName: "Bridal boards", status: "ACTIVE", objective: "WEB_CONVERSION", impressions: 3000 + d, clicks: 35, costCents: 3_000 + (d % 5) * 100, conversions: d % 3 ? 0 : 0.5, conversionValueCents: d % 3 ? 0 : 47_500, currency: "USD", timeZone: "UTC" };
+    push("pinterest_ads", "ads.campaign_reported", rowAt, pin, received);
+    if (d % 10 === 0) push("pinterest_ads", "ads.campaign_reported", rowAt, { ...pin, conversions: 1, conversionValueCents: 95_000 }, `${addDays(day, 4)}T06:00:00.000Z`);
+    if (d <= 40) {
+      const ms = { accountId: "microsoft_ads:account:987654321", day, campaignId: "microsoft_ads:campaign:804000001", campaignName: "Bridal search", status: "Active", impressions: 900, clicks: 22, costCents: 2_250, conversions: d % 4 ? 0 : 1, conversionValueCents: d % 4 ? 0 : 64_000, currency: "USD", timeZone: "EasternTimeUSCanada" };
+      push("microsoft_ads", "ads.campaign_reported", rowAt, ms, received);
+      if (d % 9 === 0) push("microsoft_ads", "ads.campaign_reported", rowAt, { ...ms, costCents: 2_400 }, `${addDays(day, 2)}T06:00:00.000Z`);
+    }
+    const at = `${day}T16:00:00.000Z`;
+    if (d % 4 === 0) sale(at, "shopify", "online", null, [{ sku: "RING-1", quantity: 1, unitPriceCents: 35_000, discountCents: 0 }], { clickId: "epik", landingPath: "/collections/bridal" });
+    if (d % 6 === 0) sale(at, "shopify", "online", null, [{ sku: "BAND-2", quantity: 1, unitPriceCents: 42_000, discountCents: 0 }], { utmSource: "bing", utmMedium: "cpc", utmCampaign: "bridal search", clickId: "msclkid" });
+  }
   for (const [d, id, name] of [[45, "c1", "November drop"], [20, "c2", "December drop"]] as const) {
     push("klaviyo", "campaign.sent", ago(d), { campaignId: `klaviyo:campaign:${id}`, name, channel: "email", costCents: 0, subject: "For you" });
     push("klaviyo", "marketing.campaign_metrics_reported", ago(d - 1), { campaignId: `klaviyo:campaign:${id}`, messageId: `klaviyo:message:${id}`, channel: "email", year: 2026, from: ago(d), conversions: 3, revenueCents: 60_000, recipients: 900 });

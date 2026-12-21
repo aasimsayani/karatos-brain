@@ -57,6 +57,7 @@ import mailchimp from "./mailchimp.js";
 import meta from "./meta.js";
 import meta_ads from "./meta_ads.js";
 import metals_api from "./metals_api.js";
+import microsoft_ads from "./microsoft_ads.js";
 import microsoft_onedrive from "./microsoft_onedrive.js";
 import microsoft_outlook from "./microsoft_outlook.js";
 import microsoft_teams from "./microsoft_teams.js";
@@ -67,6 +68,7 @@ import nivoda from "./nivoda.js";
 import notion from "./notion.js";
 import openphone from "./openphone.js";
 import pinterest from "./pinterest.js";
+import pinterest_ads from "./pinterest_ads.js";
 import piro from "./piro.js";
 import plaid from "./plaid.js";
 import quickbooks from "./quickbooks.js";
@@ -109,4 +111,4 @@ import zendesk from "./zendesk.js";
 import zoom from "./zoom.js";
 
 /** How each built connector is made from an instance's settings, by catalog id. */
-export const FACTORIES: Readonly<Record<string, ConnectorFactory>> = { acuity, acumatica_jewelshop, affirm, afterpay, airtable, amazon, asana, attentive, aurora_payments, authorize_net, avalara, bank_statements, bci_e_jewelry, bigcommerce, bill_com, birdeye, business_central, calendly, chase, cin7, clover, custom_forms, deputy, docusign, dropbox, ebay, edi_x12, etsy, extend, fedex, fincen_8300, formlabs, gem_logic, gia, gmail, google_ads, google_analytics, google_business_profile, google_workspace, gorgias, gusto, hrd, hubspot, idex, imap_email, inventory_pos, jm_shipping_solution, judgeme, katana, klarna, klaviyo, lightspeed, lightspeed_r, mailchimp, meta, meta_ads, metals_api, microsoft_onedrive, microsoft_outlook, microsoft_teams, monday, netsuite, nfusion, nivoda, notion, openphone, pinterest, piro, plaid, quickbooks, ramp, rapnet, refiner_statements, repairshopr, rfid_counts, ringcentral, search_the_watch_market, sftp_exports, shipstation, shopify, slack, smile_io, sola_payments, square, squarespace, stripe, stuller, supplier_invoices, taxjar, tiktok, tiktok_ads, trello, trustpilot, twilio, ups, verkada, watchbase_datafeed, watchsearch, watchtraderhub, whatnot, wix, woocommerce, xero, yext, yotpo, zendesk, zoom };
+export const FACTORIES: Readonly<Record<string, ConnectorFactory>> = { acuity, acumatica_jewelshop, affirm, afterpay, airtable, amazon, asana, attentive, aurora_payments, authorize_net, avalara, bank_statements, bci_e_jewelry, bigcommerce, bill_com, birdeye, business_central, calendly, chase, cin7, clover, custom_forms, deputy, docusign, dropbox, ebay, edi_x12, etsy, extend, fedex, fincen_8300, formlabs, gem_logic, gia, gmail, google_ads, google_analytics, google_business_profile, google_workspace, gorgias, gusto, hrd, hubspot, idex, imap_email, inventory_pos, jm_shipping_solution, judgeme, katana, klarna, klaviyo, lightspeed, lightspeed_r, mailchimp, meta, meta_ads, metals_api, microsoft_ads, microsoft_onedrive, microsoft_outlook, microsoft_teams, monday, netsuite, nfusion, nivoda, notion, openphone, pinterest, pinterest_ads, piro, plaid, quickbooks, ramp, rapnet, refiner_statements, repairshopr, rfid_counts, ringcentral, search_the_watch_market, sftp_exports, shipstation, shopify, slack, smile_io, sola_payments, square, squarespace, stripe, stuller, supplier_invoices, taxjar, tiktok, tiktok_ads, trello, trustpilot, twilio, ups, verkada, watchbase_datafeed, watchsearch, watchtraderhub, whatnot, wix, woocommerce, xero, yext, yotpo, zendesk, zoom };

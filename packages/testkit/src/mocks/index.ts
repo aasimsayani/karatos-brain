@@ -50,6 +50,7 @@ import lightspeed_r from "./lightspeed_r.js";
 import mailchimp from "./mailchimp.js";
 import meta from "./meta.js";
 import meta_ads from "./meta_ads.js";
+import microsoft_ads from "./microsoft_ads.js";
 import microsoft_onedrive from "./microsoft_onedrive.js";
 import microsoft_outlook from "./microsoft_outlook.js";
 import microsoft_teams from "./microsoft_teams.js";
@@ -60,6 +61,7 @@ import nivoda from "./nivoda.js";
 import notion from "./notion.js";
 import openphone from "./openphone.js";
 import pinterest from "./pinterest.js";
+import pinterest_ads from "./pinterest_ads.js";
 import plaid from "./plaid.js";
 import quickbooks from "./quickbooks.js";
 import ramp from "./ramp.js";
@@ -142,6 +144,7 @@ export * from "./lightspeed_r.js";
 export * from "./mailchimp.js";
 export * from "./meta.js";
 export * from "./meta_ads.js";
+export * from "./microsoft_ads.js";
 export * from "./microsoft_onedrive.js";
 export * from "./microsoft_outlook.js";
 export * from "./microsoft_teams.js";
@@ -152,6 +155,7 @@ export * from "./nivoda.js";
 export * from "./notion.js";
 export * from "./openphone.js";
 export * from "./pinterest.js";
+export * from "./pinterest_ads.js";
 export * from "./plaid.js";
 export * from "./quickbooks.js";
 export * from "./ramp.js";
@@ -185,7 +189,7 @@ export * from "./zendesk.js";
 export * from "./zoom.js";
 
 /** Every mock module, one per catalog integration. */
-export const DOC_MOCK_MODULES: readonly DocMockModule[] = [acuity, acumatica_jewelshop, affirm, afterpay, airtable, amazon, asana, attentive, aurora_payments, authorize_net, avalara, bci_e_jewelry, bigcommerce, bill_com, birdeye, business_central, calendly, cin7, clover, custom_forms, deputy, docusign, dropbox, ebay, etsy, extend, fedex, formlabs, gem_logic, gia, gmail, google_ads, google_analytics, google_business_profile, google_workspace, gorgias, gusto, hrd, hubspot, idex, jm_shipping_solution, judgeme, katana, klarna, klaviyo, lightspeed, lightspeed_r, mailchimp, meta, meta_ads, microsoft_onedrive, microsoft_outlook, microsoft_teams, monday, netsuite, nfusion, nivoda, notion, openphone, pinterest, plaid, quickbooks, ramp, rapnet, repairshopr, ringcentral, search_the_watch_market, shipstation, slack, smile_io, sola_payments, square, squarespace, stuller, taxjar, tiktok, tiktok_ads, trello, trustpilot, ups, verkada, watchbase_datafeed, watchtraderhub, whatnot, wix, woocommerce, xero, yext, yotpo, zendesk, zoom];
+export const DOC_MOCK_MODULES: readonly DocMockModule[] = [acuity, acumatica_jewelshop, affirm, afterpay, airtable, amazon, asana, attentive, aurora_payments, authorize_net, avalara, bci_e_jewelry, bigcommerce, bill_com, birdeye, business_central, calendly, cin7, clover, custom_forms, deputy, docusign, dropbox, ebay, etsy, extend, fedex, formlabs, gem_logic, gia, gmail, google_ads, google_analytics, google_business_profile, google_workspace, gorgias, gusto, hrd, hubspot, idex, jm_shipping_solution, judgeme, katana, klarna, klaviyo, lightspeed, lightspeed_r, mailchimp, meta, meta_ads, microsoft_ads, microsoft_onedrive, microsoft_outlook, microsoft_teams, monday, netsuite, nfusion, nivoda, notion, openphone, pinterest, pinterest_ads, plaid, quickbooks, ramp, rapnet, repairshopr, ringcentral, search_the_watch_market, shipstation, slack, smile_io, sola_payments, square, squarespace, stuller, taxjar, tiktok, tiktok_ads, trello, trustpilot, ups, verkada, watchbase_datafeed, watchtraderhub, whatnot, wix, woocommerce, xero, yext, yotpo, zendesk, zoom];
 
 /** Every doc-derived mock, with empty data, for checks and the vendor docs watch. */
 export function allDocMocks(): DocMock[] {
