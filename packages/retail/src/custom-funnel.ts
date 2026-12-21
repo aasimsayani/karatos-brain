@@ -2,7 +2,7 @@ import { CUSTOM_DEAL_STEPS, type CustomDeal, type CustomDealQuote, type CustomDe
 import { addDays, dayBounds, localDay, type Citation } from "./brief.js";
 import { dollars, latestBySubject, value } from "./department.js";
 import { customerLinks } from "./departments/customer-match.js";
-import { CUSTOM_QUOTE_FOLLOWUP_DAYS, CUSTOM_QUOTE_STALE_DAYS, QUOTE_CLOSE_RATE, readQuotes, type QuoteView } from "./departments/custom-orders.js";
+import { CUSTOM_QUOTE_FOLLOWUP_DAYS, CUSTOM_QUOTE_STALE_DAYS, QUOTE_CLOSE_RATE, foldMirroredQuotes, readQuotes, type QuoteView } from "./departments/custom-orders.js";
 import { LEAD_LOOKBACK_DAYS, stableDigest } from "./lead-desk.js";
 import { nearestRank } from "./lead-scorecard.js";
 
@@ -162,7 +162,7 @@ export function detectCustomDeals(input: CustomDealInput): CustomDeal[] {
   const signals = input.signals.filter((s) => Date.parse(s.observedAt) <= nowMs);
   const links = customerLinks(signals);
   const who = (ref: string | null) => (ref === null ? null : links.find(ref));
-  const quotes = [...readQuotes(signals, input.now, today, (day) => dayBounds(day, tz).to).values()].sort((a, b) => a.sentAt.localeCompare(b.sentAt) || a.quoteId.localeCompare(b.quoteId));
+  const quotes = [...foldMirroredQuotes(readQuotes(signals, input.now, today, (day) => dayBounds(day, tz).to).values(), links).values()].sort((a, b) => a.sentAt.localeCompare(b.sentAt) || a.quoteId.localeCompare(b.quoteId));
   const leads = input.leads.filter((l) => Date.parse(l.firstSeenAt) <= nowMs);
   const leadById = new Map(leads.map((l) => [l.id, l]));
 
@@ -204,6 +204,8 @@ export function detectCustomDeals(input: CustomDealInput): CustomDeal[] {
     d.customer ??= customer;
     d.quotes.push(q);
     quoteDraft.set(q.quoteId, d);
+    // An order naming the hand-posted twin of a system quote goes with the system quote's deal.
+    for (const m of q.mirrors) quoteDraft.set(m, d);
   }
 
   // Orders: to the quote or lead they name, else the customer's deal that came in before them.
@@ -258,6 +260,8 @@ function dealOf(d: Draft, organizationId: string, now: string, stages: readonly 
     state: q.state,
     answeredAt: q.answeredAt,
     revisions: q.revisions,
+    ...(q.dealRef !== null ? { dealRef: q.dealRef } : {}),
+    ...(q.mirrors.length ? { mirrors: [...q.mirrors] } : {}),
   }));
   const latestQuote = [...d.quotes].sort((a, b) => b.lastSentAt.localeCompare(a.lastSentAt) || a.quoteId.localeCompare(b.quoteId))[0] ?? null;
   const acceptedQuote = d.quotes.filter((q) => q.state === "accepted").sort((a, b) => (a.answeredAt ?? "").localeCompare(b.answeredAt ?? ""))[0] ?? null;

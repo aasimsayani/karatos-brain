@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BrainPipeline, InMemoryStore, runSync } from "@karatos/core";
-import { RETAIL_DEPARTMENTS, combineDepartments } from "@karatos/retail";
+import { RETAIL_DEPARTMENTS, combineDepartments, detectCustomDeals } from "@karatos/retail";
 import {
   QUICKBOOKS_TEST_REALM,
   TEST_ORG,
@@ -11,6 +11,7 @@ import {
   qbAccount,
   qbBill,
   qbCustomer,
+  qbEstimate,
   qbInvoice,
   qbJournalEntry,
   qbPayment,
@@ -37,6 +38,11 @@ import {
   quickBooksEvents,
   quickBooksStatement,
   quickBooksWebhookChanges,
+  quickBooksCustomOrderEvent,
+  quickBooksCustomPaymentEvents,
+  quickBooksEstimateState,
+  quickBooksLinkedTxns,
+  quickBooksPaidInvoices,
   verifyQuickBooksWebhook,
   type QuickBooksConnectorOptions,
   type QuickBooksCursor,
@@ -52,7 +58,7 @@ const RECEIVED = "2026-01-20T00:00:00.000Z";
 const API = `https://sandbox-quickbooks.api.intuit.com/v3/company/${QUICKBOOKS_TEST_REALM}`;
 
 function company(overrides: Partial<QuickBooksMockData> = {}): QuickBooksMockData {
-  for (const b of [qbAccount, qbCustomer, qbVendor, qbInvoice, qbBill, qbPayment, qbJournalEntry]) b.reset();
+  for (const b of [qbAccount, qbCustomer, qbVendor, qbEstimate, qbInvoice, qbBill, qbPayment, qbJournalEntry]) b.reset();
   const invoices = qbInvoice.many(3);
   // One record QuickBooks returned without its update time: it is dead-lettered, not given a made-up one.
   invoices[2]!.MetaData = { CreateTime: invoices[2]!.MetaData.CreateTime } as typeof invoices[2]["MetaData"];
@@ -304,7 +310,7 @@ describe("QuickBooks sync", () => {
   it("imports, replays, resumes and retries the mocked company", async () => {
     // 3 accounts, 3 customers (one inactive), 2 vendors, 3 invoices (one dead-lettered), 2 bills, a payment and a journal entry.
     const result = await checkConnectorSync({ makeConnector: () => connector(quickBooksDocMock(company())), expected: { ingested: 14, deadLettered: 1 } });
-    expect(result.full.batches).toBe(7);
+    expect(result.full.batches).toBe(8);
     expect(parseQuickBooksCursor(result.full.cursor)).toMatchObject({ pass: "historical", step: "done", position: 1 });
   });
 
@@ -312,15 +318,18 @@ describe("QuickBooks sync", () => {
     const mock = quickBooksDocMock(company({ entities: { ...company().entities, Invoice: qbInvoice.many(1001) } }));
     const { memory, pipeline } = testPipeline();
     const report = await runSync({ connector: connector(mock), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
-    expect(report.batches).toBe(8);
+    expect(report.batches).toBe(9);
     expect(statements(mock)).toEqual([
       "SELECT * FROM Account WHERE Active IN (true, false) ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000",
       "SELECT * FROM Customer WHERE Active IN (true, false) ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000",
       "SELECT * FROM Vendor WHERE Active IN (true, false) ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000",
+      "SELECT * FROM Estimate WHERE TxnDate >= '2020-01-20' ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000",
       "SELECT * FROM Invoice WHERE TxnDate >= '2020-01-20' ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000",
       "SELECT * FROM Invoice WHERE TxnDate >= '2020-01-20' ORDERBY Id STARTPOSITION 1001 MAXRESULTS 1000",
       "SELECT * FROM Bill WHERE TxnDate >= '2020-01-20' ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000",
       "SELECT * FROM Payment WHERE TxnDate >= '2020-01-20' ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000",
+      // The invoices the page of payments pays, looked up by id to see which were made from an estimate.
+      "SELECT * FROM Invoice WHERE Id IN ('101') STARTPOSITION 1 MAXRESULTS 1000",
       "SELECT * FROM JournalEntry WHERE TxnDate >= '2020-01-20' ORDERBY Id STARTPOSITION 1 MAXRESULTS 1000",
     ]);
     expect(mock.fetch.calls.filter((c) => c.method !== "GET").map((c) => c.url)).toEqual([QUICKBOOKS_TOKEN_URL]);
@@ -360,9 +369,10 @@ describe("QuickBooks sync", () => {
     await memory.saveCheckpoint(TEST_ORG, "quickbooks", "incremental", JSON.stringify(previous));
     const report = await runSync({ connector: connector(mock), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
     // Change data capture also lists the changed vendor; only deletions are taken from it, so nothing is read twice.
-    expect(report).toMatchObject({ ingested: 2, duplicates: 0, batches: 8 });
+    expect(report).toMatchObject({ ingested: 2, duplicates: 0, batches: 9 });
     expect(statements(mock)[2]).toBe("SELECT * FROM Vendor WHERE Active IN (true, false) AND MetaData.LastUpdatedTime >= '2026-01-19T00:00:00+00:00' ORDERBY MetaData.LastUpdatedTime STARTPOSITION 1 MAXRESULTS 1000");
-    expect(statements(mock)[3]).toBe("SELECT * FROM Invoice WHERE MetaData.LastUpdatedTime >= '2026-01-19T00:00:00+00:00' ORDERBY MetaData.LastUpdatedTime STARTPOSITION 1 MAXRESULTS 1000");
+    expect(statements(mock)[3]).toBe("SELECT * FROM Estimate WHERE MetaData.LastUpdatedTime >= '2026-01-19T00:00:00+00:00' ORDERBY MetaData.LastUpdatedTime STARTPOSITION 1 MAXRESULTS 1000");
+    expect(statements(mock)[4]).toBe("SELECT * FROM Invoice WHERE MetaData.LastUpdatedTime >= '2026-01-19T00:00:00+00:00' ORDERBY MetaData.LastUpdatedTime STARTPOSITION 1 MAXRESULTS 1000");
     const cdc = new URL(mock.fetch.calls.at(-1)!.url);
     expect([cdc.pathname.endsWith("/cdc"), cdc.searchParams.get("entities"), cdc.searchParams.get("changedSince")]).toEqual([true, QUICKBOOKS_ENTITIES.join(","), "2026-01-19T00:00:00+00:00"]);
     expect(memory.events.map((e) => e.type).sort()).toEqual(["accounting.record_deleted", "accounting.vendor_updated"]);
@@ -465,5 +475,207 @@ describe("QuickBooks webhooks", () => {
     ]);
     expect(quickBooksWebhookChanges({ eventNotifications: [] }, QUICKBOOKS_TEST_REALM)).toEqual([]);
     expect(quickBooksWebhookChanges([null, { specversion: "0.3", type: "qbo.invoice.updated.v1", intuitentityid: "1", intuitaccountid: QUICKBOOKS_TEST_REALM }], QUICKBOOKS_TEST_REALM)).toEqual([]);
+  });
+});
+
+describe("QuickBooks estimates as quotes", () => {
+  const estimate = (over: Record<string, unknown> = {}) => {
+    qbEstimate.reset();
+    return { ...qbEstimate.one(), ...over } as QuickBooksMockData["entities"]["Estimate"] extends (infer R)[] | undefined ? R : never;
+  };
+  const kinds = (events: { type: string; idempotencyKey: string }[]) => events.map((e) => [e.type, e.idempotencyKey]);
+  /** A checkpoint whose next pass reads changes from `from` again, as a pass from scratch over that window would. */
+  const rewind = (from: string) => JSON.stringify({ pass: "incremental", step: "done", position: 1, since: from, nextFrom: from } satisfies QuickBooksCursor);
+
+  it("reads a sent estimate as a quote: its customer, amount, when it was emailed and its last day, and nothing personal", () => {
+    const events = quickBooksEvents("Estimate", [estimate()], RECEIVED);
+    expect(kinds(events)).toEqual([
+      ["custom_quote.sent", "quickbooks:estimate:601:sent"],
+      ["custom_quote.status_changed", "quickbooks:estimate:601:terms:400000:2026-01-31"],
+    ]);
+    expect(events[0]).toMatchObject({
+      occurredAt: "2026-01-01T01:10:00.000Z",
+      payload: { quoteId: "quickbooks:estimate:601", customerId: "quickbooks:customer:1", amountCents: 400_000, sentAt: "2026-01-01T01:10:00.000Z", expiresOn: "2026-01-31", description: "QuickBooks estimate EST-TEST-1" },
+    });
+    const text = JSON.stringify(events);
+    for (const personal of ["@", "Test Customer", "Synthetic memo", "Test custom ring"]) expect(text).not.toContain(personal);
+  });
+
+  it("reads TxnStatus, the invoice made from it and whether it went out", () => {
+    const state = (over: Record<string, unknown>) => quickBooksEstimateState(estimate(over));
+    expect(
+      [
+        {},
+        { TxnStatus: "Accepted" },
+        { TxnStatus: "Rejected" },
+        { TxnStatus: "Closed", LinkedTxn: [{ TxnId: "150", TxnType: "Invoice" }] },
+        { TxnStatus: "Closed" },
+        { TxnStatus: "Pending", LinkedTxn: [{ TxnId: "150", TxnType: "Invoice" }] },
+        { EmailStatus: "NeedToSend", PrintStatus: "NotSet" },
+        { EmailStatus: "NotSet", PrintStatus: "NeedToPrint" },
+        { EmailStatus: "NeedToSend", PrintStatus: "PrintComplete" },
+        { EmailStatus: "NotSet", PrintStatus: "NotSet" },
+        { TxnStatus: "Accepted", EmailStatus: "NeedToSend" },
+        { EmailStatus: "EmailSent", PrintStatus: "NeedToPrint" },
+      ].map(state),
+    ).toEqual(["open", "accepted", "declined", "accepted", "declined", "accepted", "draft", "draft", "open", "open", "accepted", "open"]);
+    // A draft is never counted; an estimate handed over in person is dated when it was made.
+    expect(quickBooksEvents("Estimate", [estimate({ EmailStatus: "NeedToSend" })], RECEIVED)).toEqual([]);
+    expect(quickBooksEvents("Estimate", [estimate({ EmailStatus: "NotSet", DeliveryInfo: undefined })], RECEIVED)[0]!.payload.sentAt).toBe("2026-01-01T01:00:00.000Z");
+    // A delivery time on an estimate not marked emailed (printed and handed over) isn't when it was sent.
+    expect(quickBooksEvents("Estimate", [estimate({ EmailStatus: "NotSet", PrintStatus: "PrintComplete" })], RECEIVED)[0]!.payload.sentAt).toBe("2026-01-01T01:00:00.000Z");
+    expect(kinds(quickBooksEvents("Estimate", [estimate({ TxnStatus: "Rejected" })], RECEIVED)).at(-1)).toEqual(["custom_quote.status_changed", "quickbooks:estimate:601:declined:400000"]);
+    expect(quickBooksLinkedTxns({ LinkedTxn: [{ TxnId: "1", TxnType: "Invoice" }, { TxnId: "1", TxnType: "Invoice" }, { TxnId: "../2", TxnType: "Invoice" }, { TxnId: 3, TxnType: "Invoice" }, null] }, "Invoice")).toEqual(["1"]);
+    expect(quickBooksLinkedTxns({ LinkedTxn: [{ TxnId: "7", TxnType: "Estimate" }, { TxnId: "8", TxnType: "Invoice" }, { TxnId: "9", TxnType: "Payment" }] }, "Invoice")).toEqual(["8"]);
+  });
+
+  it("keeps a deleted estimate as declined, and drops one with no usable id", () => {
+    expect(quickBooksEvents("Estimate", [{ Id: "601", status: "Deleted", MetaData: { LastUpdatedTime: "2026-01-19T12:00:00Z" } }, { Id: "../1" }, null], RECEIVED)).toEqual([
+      {
+        id: "quickbooks_estimate:601:removed",
+        type: "custom_quote.status_changed",
+        occurredAt: "2026-01-19T12:00:00.000Z",
+        receivedAt: RECEIVED,
+        idempotencyKey: "quickbooks:estimate:601:removed",
+        payload: { quoteId: "quickbooks:estimate:601", status: "declined" },
+      },
+    ]);
+  });
+
+  it("makes an invoice made from an estimate a custom order naming it, and leaves every other invoice to the books", () => {
+    qbInvoice.reset();
+    const [plain, fromEstimate] = qbInvoice.many(2);
+    fromEstimate!.LinkedTxn = [{ TxnId: "601", TxnType: "Estimate" }];
+    const events = quickBooksEvents("Invoice", [plain, fromEstimate], RECEIVED);
+    expect(kinds(events)).toEqual([
+      ["accounting.invoice_updated", "quickbooks:invoice:101:0"],
+      ["accounting.invoice_updated", "quickbooks:invoice:102:0"],
+      ["custom_order.created", "quickbooks:invoice:102:custom_order"],
+    ]);
+    expect(events[2]).toMatchObject({
+      occurredAt: "2026-01-01T02:00:00.000Z",
+      payload: { orderId: "quickbooks:invoice:102", customerId: "quickbooks:customer:1", description: "QuickBooks invoice INV-TEST-2", quotedCents: 125_050, dueBy: "2026-02-02", quoteId: "quickbooks:estimate:601" },
+    });
+    expect(quickBooksCustomOrderEvent({ ...fromEstimate!, DueDate: undefined }, RECEIVED)!.payload.dueBy).toBe("2026-01-03");
+    // Only an invoice is a custom order, whatever else names an estimate.
+    expect(kinds(quickBooksEvents("Bill", [{ ...qbBill.one(), LinkedTxn: [{ TxnId: "601", TxnType: "Estimate" }] }], RECEIVED)).map((k) => k[0])).toEqual(["accounting.bill_updated"]);
+    expect(kinds(quickBooksEvents("Payment", [{ ...qbPayment.one(), DueDate: "2026-02-01", LinkedTxn: [{ TxnId: "601", TxnType: "Estimate" }] }], RECEIVED)).map((k) => k[0])).toEqual(["accounting.payment_updated"]);
+    for (const bad of [{ CustomerRef: undefined }, { TotalAmt: 0 }, { DueDate: undefined, TxnDate: undefined }, { status: "Deleted" }, { Id: "x/y" }]) expect(quickBooksCustomOrderEvent({ ...fromEstimate!, ...bad }, RECEIVED)).toBeNull();
+  });
+
+  it("counts a payment toward a custom order only on invoices made from an estimate, once per payment and invoice", () => {
+    qbPayment.reset();
+    const payment = { ...qbPayment.one(), Line: [
+      { Amount: 600, LinkedTxn: [{ TxnId: "150", TxnType: "Invoice" }] },
+      { Amount: 400, LinkedTxn: [{ TxnId: "150", TxnType: "Invoice" }] },
+      { Amount: 250, LinkedTxn: [{ TxnId: "101", TxnType: "Invoice" }] },
+      { Amount: 90, LinkedTxn: [{ TxnId: "70", TxnType: "CreditMemo" }] },
+      { Amount: -5, LinkedTxn: [{ TxnId: "150", TxnType: "Invoice" }] },
+    ] };
+    expect(quickBooksPaidInvoices(payment)).toEqual(["150", "101"]);
+    expect(quickBooksCustomPaymentEvents(payment, new Set(["150"]), RECEIVED)).toEqual([
+      {
+        id: "quickbooks_payment:301:invoice:150",
+        type: "custom_order.payment_received",
+        occurredAt: "2026-01-01T01:00:00.000Z",
+        receivedAt: RECEIVED,
+        idempotencyKey: "quickbooks:payment:301:invoice:150",
+        payload: { orderId: "quickbooks:invoice:150", amountCents: 100_000 },
+      },
+    ]);
+    expect(quickBooksCustomPaymentEvents({ ...payment, status: "Deleted" }, new Set(["150"]), RECEIVED)).toEqual([]);
+    expect(quickBooksCustomPaymentEvents(payment, new Set(), RECEIVED)).toEqual([]);
+  });
+
+  it("looks up the invoices a page of payments pays 100 ids at a time, with ids it checked", async () => {
+    qbPayment.reset();
+    const payments = Array.from({ length: 150 }, (_, i) => ({ ...qbPayment.one(), Line: [{ Amount: 10, LinkedTxn: [{ TxnId: String(1000 + i), TxnType: "Invoice" }] }] }));
+    const queries: string[] = [];
+    const client = {
+      query: async (statement: string) => {
+        queries.push(statement);
+        return { QueryResponse: statement.includes("FROM Payment") ? { Payment: payments } : statement.includes("Id IN") ? { Invoice: [{ Id: "1000", LinkedTxn: [{ TxnId: "9", TxnType: "Estimate" }] }, { Id: "1001" }] } : {} };
+      },
+      cdc: async () => ({ CDCResponse: [] }),
+    };
+    const stopped: QuickBooksCursor = { pass: "incremental", step: "Payment", position: 1, since: "2026-01-19T00:00:00.000Z", nextFrom: "2026-01-19T23:00:00.000Z" };
+    const batches = [];
+    for await (const b of quickBooksConnector({ ...options(quickBooksDocMock(company())), client }).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(stopped) })) batches.push(b);
+    const lookups = queries.filter((q) => q.includes("Id IN"));
+    expect(lookups.map((q) => (q.match(/'/g)?.length ?? 0) / 2)).toEqual([100, 50]);
+    expect(lookups[0]).toMatch(/^SELECT \* FROM Invoice WHERE Id IN \('1000', '1001', .* STARTPOSITION 1 MAXRESULTS 1000$/);
+    expect(batches[0]!.events.filter((e) => (e as { type: string }).type === "custom_order.payment_received").map((e) => (e as { payload: unknown }).payload)).toEqual([{ orderId: "quickbooks:invoice:1000", amountCents: 1_000 }]);
+  });
+
+  it("re-reading an unchanged estimate stores nothing new, and a status change stores exactly one status event", async () => {
+    const data = company({ entities: { ...company().entities, Estimate: [estimate({ MetaData: { CreateTime: "2026-01-19T09:00:00Z", LastUpdatedTime: "2026-01-19T09:00:00Z" }, DeliveryInfo: { DeliveryType: "Email", DeliveryTime: "2026-01-19T09:05:00Z" } })] } });
+    const { memory, pipeline } = testPipeline();
+    const first = await runSync({ connector: connector(quickBooksDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    const quoteEvents = () => memory.events.filter((e) => e.type.startsWith("custom_quote.")).map((e) => e.idempotencyKey);
+    expect(quoteEvents()).toEqual(["quickbooks:estimate:601:sent", "quickbooks:estimate:601:terms:400000:2026-01-31"]);
+    // The same estimate read again, by a pass from scratch over the same window: every event is a duplicate.
+    await memory.saveCheckpoint(TEST_ORG, "quickbooks", "incremental", rewind("2026-01-18T00:00:00.000Z"));
+    const again = await runSync({ connector: connector(quickBooksDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect([again.ingested, again.duplicates]).toEqual([0, first.ingested]);
+    // Accepted, with a new SyncToken and update time: one new status event, nothing else about the quote.
+    data.entities.Estimate![0] = { ...data.entities.Estimate![0]!, TxnStatus: "Accepted", SyncToken: "1", MetaData: { CreateTime: "2026-01-19T09:00:00Z", LastUpdatedTime: "2026-01-19T15:00:00Z" } };
+    await memory.saveCheckpoint(TEST_ORG, "quickbooks", "incremental", rewind("2026-01-18T00:00:00.000Z"));
+    const accepted = await runSync({ connector: connector(quickBooksDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect(accepted.ingested).toBe(1);
+    expect(quoteEvents().at(-1)).toBe("quickbooks:estimate:601:accepted:400000");
+  });
+
+  it("follows an estimate, the invoice made from it and the deposit paid on it into a funnel deal that reaches deposited", async () => {
+    // Three syncs over four days, read through the retail departments into the custom deal funnel, each figure worked by hand.
+    let at = "2026-01-05T16:00:00.000Z";
+    const data = company({ entities: { Customer: [], Estimate: [], Invoice: [], Payment: [] }, deleted: [], now: () => new Date(at) });
+    const memory = new InMemoryStore();
+    const pipeline = new BrainPipeline({ memory, ...combineDepartments(RETAIL_DEPARTMENTS), documentation: { current: () => ({ documentIds: [], stale: false }) } });
+    const sync = async (now: string) => {
+      at = now;
+      return runSync({ connector: connector(quickBooksDocMock(data), { now: () => new Date(now) }), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    };
+    const deal = () => {
+      const deals = detectCustomDeals({ organizationId: TEST_ORG, timeZone: "America/New_York", now: at, signals: memory.signals, leads: [] });
+      expect(deals).toHaveLength(1);
+      return deals[0]!;
+    };
+
+    // Day 1: a $4,000 estimate emailed at 14:10.
+    const sent = estimate({ Id: "601", TotalAmt: 4000, ExpirationDate: "2026-02-04", MetaData: { CreateTime: "2026-01-05T14:00:00Z", LastUpdatedTime: "2026-01-05T14:10:00Z" }, DeliveryInfo: { DeliveryType: "Email", DeliveryTime: "2026-01-05T14:10:00Z" } });
+    data.entities.Estimate = [sent];
+    await sync("2026-01-05T16:00:00.000Z");
+    expect(deal()).toMatchObject({ stage: "quoted", startedAs: "quote", customerRef: "quickbooks:customer:1", quotedAt: "2026-01-05T14:10:00.000Z", quoteCents: 400_000, orderId: null });
+
+    // Day 4: turned into invoice 150, which closes the estimate.
+    data.entities.Estimate = [{ ...sent, TxnStatus: "Closed", SyncToken: "1", LinkedTxn: [{ TxnId: "150", TxnType: "Invoice" }], MetaData: { CreateTime: "2026-01-05T14:00:00Z", LastUpdatedTime: "2026-01-08T10:00:00Z" } }];
+    qbInvoice.reset();
+    const invoice = { ...qbInvoice.one(), Id: "150", DocNumber: "INV-TEST-150", TxnDate: "2026-01-08", DueDate: "2026-02-08", TotalAmt: 4000, Balance: 4000, LinkedTxn: [{ TxnId: "601", TxnType: "Estimate" }], MetaData: { CreateTime: "2026-01-08T10:00:00Z", LastUpdatedTime: "2026-01-08T10:00:00Z" } };
+    data.entities.Invoice = [invoice];
+    await sync("2026-01-08T11:00:00.000Z");
+    expect(deal()).toMatchObject({ stage: "accepted", acceptedAt: "2026-01-08T10:00:00.000Z", orderId: "quickbooks:invoice:150", orderCents: 400_000, depositAt: null });
+    expect(deal().quotes).toEqual([expect.objectContaining({ quoteId: "quickbooks:estimate:601", state: "accepted", revisions: 0 })]);
+
+    // Day 5: a $1,000 deposit paid on the invoice.
+    qbPayment.reset();
+    data.entities.Payment = [{ ...qbPayment.one(), Id: "350", TxnDate: "2026-01-09", TotalAmt: 1000, Line: [{ Amount: 1000, LinkedTxn: [{ TxnId: "150", TxnType: "Invoice" }] }], MetaData: { CreateTime: "2026-01-09T16:00:00Z", LastUpdatedTime: "2026-01-09T16:00:00Z" } }];
+    data.entities.Invoice = [{ ...invoice, Balance: 3000, SyncToken: "1", MetaData: { CreateTime: "2026-01-08T10:00:00Z", LastUpdatedTime: "2026-01-09T16:00:00Z" } }];
+    const third = await sync("2026-01-09T17:00:00.000Z");
+    expect(deal()).toMatchObject({ stage: "deposited", depositAt: "2026-01-09T16:00:00.000Z", depositCents: 100_000, paidCents: 100_000, wonCents: 400_000 });
+    expect(deal().stageReason).toBe("the deposit of $1,000.00 on custom order quickbooks:invoice:150 came in on 2026-01-09");
+
+    // The same day read again changes nothing: no second quote, order or deposit.
+    await memory.saveCheckpoint(TEST_ORG, "quickbooks", "incremental", rewind("2026-01-04T00:00:00.000Z"));
+    const replay = await sync("2026-01-09T17:00:00.000Z");
+    expect(replay.ingested).toBe(0);
+    expect(replay.duplicates).toBeGreaterThanOrEqual(third.ingested);
+    expect(memory.events.filter((e) => e.type.startsWith("custom_")).map((e) => e.idempotencyKey)).toEqual([
+      "quickbooks:estimate:601:sent",
+      "quickbooks:estimate:601:terms:400000:2026-02-04",
+      "quickbooks:estimate:601:accepted:400000",
+      "quickbooks:invoice:150:custom_order",
+      "quickbooks:payment:350:invoice:150",
+    ]);
+    expect(deal()).toMatchObject({ stage: "deposited", paidCents: 100_000 });
   });
 });

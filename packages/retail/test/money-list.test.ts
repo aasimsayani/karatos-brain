@@ -752,3 +752,17 @@ describe("the money list: custom deals", () => {
     expect(own.items.flatMap((i) => i.opportunities).find((o) => o.source === "deposit_due")).toMatchObject({ rate: 0.5, rateFrom: "store", valueCents: 250_000 });
   });
 });
+
+describe("the money list: a CRM deal with a synced quote", () => {
+  it("lists a HubSpot deal once, as the funnel's follow-up on its quote, and still lists deals with no followed-up quote", () => {
+    const rates = customFunnelRates([], NOW);
+    const sources = (refs: string[]) =>
+      buildMoneyList(input({ customFunnel: { followUps: [], rates, quotedLeadIds: [], quotedDealRefs: refs } }))
+        .items.flatMap((i) => i.opportunities)
+        .filter((o) => o.source === "deal_closing")
+        .map((o) => o.record.id);
+    expect(sources([])).toEqual(["hubspot:deal:9"]);
+    expect(sources(["hubspot:deal:9"])).toEqual([]);
+    expect(sources(["hubspot:deal:404"])).toEqual(["hubspot:deal:9"]);
+  });
+});

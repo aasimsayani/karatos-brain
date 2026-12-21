@@ -22,10 +22,14 @@ export const XERO_API_URL = "https://api.xero.com/api.xro/2.0";
 
 /** Xero's largest page. */
 export const XERO_PAGE_SIZE = 1000;
+/** Quotes come 100 to a page, with no page size to ask for. */
+export const XERO_QUOTES_PAGE_SIZE = 100;
 
 /**
  * The scopes to connect with: read-only granular scopes, as apps created
  * from 2 March 2026 must use, plus offline_access for a refresh token.
+ * Quotes come under the invoices scope with credit notes and purchase
+ * orders, so reading them needs nothing more.
  */
 export const XERO_READ_SCOPES = [
   "offline_access",
@@ -38,7 +42,7 @@ export const XERO_READ_SCOPES = [
 ] as const;
 
 /** The endpoints the client may read, and nothing else. */
-export const XERO_ENDPOINTS = ["Accounts", "Contacts", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"] as const;
+export const XERO_ENDPOINTS = ["Accounts", "Contacts", "Quotes", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"] as const;
 export type XeroEndpoint = (typeof XERO_ENDPOINTS)[number];
 
 /** Same shape as QuickBooks': the newest refresh token, kept encrypted by the instance. */
@@ -87,6 +91,8 @@ export interface XeroGetOptions {
   order?: string;
   /** Only records changed after this ISO time. */
   modifiedSince?: string;
+  /** Quotes dated on or after this day, YYYY-MM-DD: the Quotes endpoint's own date filter. */
+  dateFrom?: string;
   includeArchived?: boolean;
 }
 
@@ -192,7 +198,12 @@ export function xeroClient(options: XeroClientOptions): XeroClient {
       if (opts.page !== undefined) {
         if (!Number.isInteger(opts.page) || opts.page < 1) throw new XeroConfigError("page must be a whole number from 1");
         query.set("page", String(opts.page));
-        query.set("pageSize", String(XERO_PAGE_SIZE));
+        // Quotes page 100 at a time and take no page size.
+        if (endpoint !== "Quotes") query.set("pageSize", String(XERO_PAGE_SIZE));
+      }
+      if (opts.dateFrom !== undefined) {
+        if (endpoint !== "Quotes" || !/^\d{4}-\d{2}-\d{2}$/.test(opts.dateFrom)) throw new XeroConfigError("only quotes filter by DateFrom, a YYYY-MM-DD day");
+        query.set("DateFrom", opts.dateFrom);
       }
       if (opts.where !== undefined) {
         if (!WHERE.test(opts.where)) throw new XeroConfigError("the Xero connector only filters by date");

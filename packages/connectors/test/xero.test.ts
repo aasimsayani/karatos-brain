@@ -22,6 +22,7 @@ import {
   xeroManualJournal,
   xeroMsDate,
   xeroPayment,
+  xeroQuote,
   type XeroMock,
   type XeroMockData,
 } from "@karatos/connector-testkit";
@@ -130,7 +131,7 @@ describe("Xero client", () => {
     await expect(client.get("Invoices", { modifiedSince: "2026-01-19T00:00:00+05:00" })).rejects.toThrow(XeroConfigError);
     // Nothing above reached Xero.
     expect(mock.fetch.calls).toEqual([]);
-    expect(XERO_ENDPOINTS).toEqual(["Accounts", "Contacts", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"]);
+    expect(XERO_ENDPOINTS).toEqual(["Accounts", "Contacts", "Quotes", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"]);
   });
 
   it("gets with a bearer token and the tenant header, refreshing with Basic auth at Xero's identity service", async () => {
@@ -476,7 +477,7 @@ describe("Xero sync", () => {
     // 3 accounts; 4 contact events (an archived customer included, one contact neither); 2 invoices and one dead-lettered,
     // a deleted invoice and 2 bills; a credit note, payment, bank transaction and manual journal.
     const result = await checkConnectorSync({ makeConnector: () => connector(xeroDocMock(organisation())), expected: { ingested: 16, deadLettered: 1 } });
-    expect(result.full.batches).toBe(7);
+    expect(result.full.batches).toBe(8);
     expect(parseXeroCursor(result.full.cursor)).toMatchObject({ pass: "historical", step: "done", page: 1 });
   });
 
@@ -486,11 +487,13 @@ describe("Xero sync", () => {
     const mock = xeroDocMock(data);
     const { memory, pipeline } = testPipeline();
     const report = await runSync({ connector: connector(mock), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
-    expect(report.batches).toBe(8);
+    expect(report.batches).toBe(9);
     const paged = (endpoint: string, page = 1) => `${endpoint}?page=${page}&pageSize=1000&where=Date>=DateTime(2020,1,20)&order=UpdatedDateUTC ASC`;
     expect(reads(mock).map((r) => r.replace(/\+/g, " "))).toEqual([
       "Accounts",
       "Contacts?page=1&pageSize=1000&order=UpdatedDateUTC ASC&includeArchived=true",
+      // Quotes page 100 at a time with no page size, and filter by their own DateFrom.
+      "Quotes?page=1&DateFrom=2020-01-20&order=UpdatedDateUTC ASC",
       paged("Invoices"),
       paged("Invoices", 2),
       paged("CreditNotes"),
@@ -548,10 +551,11 @@ describe("Xero sync", () => {
     const { memory, pipeline } = testPipeline();
     await memory.saveCheckpoint(TEST_ORG, "xero", "incremental", JSON.stringify(previous));
     const report = await runSync({ connector: connector(mock), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
-    expect(report).toMatchObject({ ingested: 2, duplicates: 0, batches: 7 });
+    expect(report).toMatchObject({ ingested: 2, duplicates: 0, batches: 8 });
     expect(reads(mock).map((r) => r.replace(/\+/g, " "))).toEqual([
       "Accounts",
       "Contacts?page=1&pageSize=1000&order=UpdatedDateUTC ASC&includeArchived=true",
+      "Quotes?page=1&order=UpdatedDateUTC ASC",
       ...["Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"].map((e) => `${e}?page=1&pageSize=1000&order=UpdatedDateUTC ASC`),
     ]);
     expect(memory.events.map((e) => e.type).sort()).toEqual(["accounting.record_deleted", "accounting.vendor_updated"]);
@@ -588,7 +592,7 @@ describe("Xero sync", () => {
     let limited = true;
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = new Request(input as string, init);
-      if (request.method === "GET" && ++calls >= 3 && limited) return new Response("{}", { status: 429, headers: { "x-rate-limit-problem": "day" } });
+      if (request.method === "GET" && ++calls >= 4 && limited) return new Response("{}", { status: 429, headers: { "x-rate-limit-problem": "day" } });
       return mock.fetch(request);
     };
     const stopped = await runSync({ connector: connector(mock, { fetch }), mode: "historical", pipeline, memory, organizationId: TEST_ORG, sleep: async () => {} }).catch((e: unknown) => e);
@@ -596,7 +600,7 @@ describe("Xero sync", () => {
     expect(parseXeroCursor(await memory.getCheckpoint(TEST_ORG, "xero", "historical"))).toMatchObject({ step: "Invoices", page: 1 });
     limited = false;
     const resumed = await runSync({ connector: connector(mock, { fetch, tokens: memoryTokenStore(mock.refreshToken) }), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
-    expect([resumed.batches, reads(mock)[2]]).toEqual([5, expect.stringContaining("Invoices?page=1&")]);
+    expect([resumed.batches, reads(mock)[3]]).toEqual([5, expect.stringContaining("Invoices?page=1&")]);
   });
 
   it("rejects a checkpoint it didn't write", () => {
@@ -685,5 +689,82 @@ describe("Xero webhooks", () => {
     const again = await runSync({ connector: connector(mock, { tokens: memoryTokenStore(mock.refreshToken) }), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
     expect(first.ingested).toBeGreaterThan(0);
     expect(again.ingested).toBe(0);
+  });
+});
+
+describe("Xero quotes", () => {
+  const quote = (over: Record<string, unknown> = {}) => {
+    xeroQuote.reset();
+    return { ...xeroQuote.one(), ...over } as ReturnType<typeof xeroQuote.one>;
+  };
+  const id = xeroGuid("9", 1);
+
+  it("reads a sent quote: its contact, total, date and expiry, and nothing personal", () => {
+    const events = xeroEvents("Quotes", quote(), RECEIVED);
+    expect(events.map((e) => e.idempotencyKey)).toEqual([`xero:quote:${id}:sent`, `xero:quote:${id}:terms:250000:2026-02-01`]);
+    expect(events[0]!.payload).toEqual({
+      quoteId: `xero:quote:${id}`,
+      customerId: `xero:contact:${xeroGuid("c", 1)}`,
+      amountCents: 250_000,
+      // Xero keeps the day a quote is dated, not a time it was sent: noon UTC that day, unless it changed before that.
+      sentAt: "2026-01-01T01:30:00.000Z",
+      expiresOn: "2026-02-01",
+      description: "Xero quote QU-TEST-1",
+    });
+    const text = JSON.stringify(events);
+    for (const personal of ["Test Customer", "Synthetic", "Test custom pendant"]) expect(text).not.toContain(personal);
+    // A quote dated a day before its last change is dated noon that day.
+    expect(xeroEvents("Quotes", quote({ Date: xeroMsDate("2025-12-30T00:00:00Z") }), RECEIVED)[0]!.payload.sentAt).toBe("2025-12-30T12:00:00.000Z");
+    expect(xeroEvents("Quotes", quote({ Date: undefined }), RECEIVED)[0]!.payload.sentAt).toBe("2026-01-01T01:30:00.000Z");
+    // The same quote written in capitals is the same quote.
+    expect(xeroEvents("Quotes", quote({ QuoteID: "00000000-0000-4000-8000-00000000ABCD" }), RECEIVED)[0]!.payload.quoteId).toBe("xero:quote:00000000-0000-4000-8000-00000000abcd");
+  });
+
+  it("counts SENT as open, ACCEPTED and INVOICED as accepted, DECLINED and DELETED as declined, and no DRAFT", () => {
+    const last = (Status: string) => xeroEvents("Quotes", quote({ Status }), RECEIVED).map((e) => e.idempotencyKey.replace(`xero:quote:${id}:`, ""));
+    expect(["DRAFT", "SENT", "ACCEPTED", "INVOICED", "DECLINED", "DELETED", "SOMETHING_NEW"].map(last)).toEqual([
+      [],
+      ["sent", "terms:250000:2026-02-01"],
+      ["sent", "terms:250000:2026-02-01", "accepted:250000"],
+      ["sent", "terms:250000:2026-02-01", "accepted:250000"],
+      ["sent", "terms:250000:2026-02-01", "declined:250000"],
+      ["removed"],
+      [],
+    ]);
+    expect(xeroEvents("Quotes", { QuoteID: "not-a-guid", Status: "SENT" }, RECEIVED)).toEqual([]);
+    expect(xeroPageEvents("Quotes", [quote({ Contact: {} })], RECEIVED)).toEqual([]);
+  });
+
+  it("reads quotes 100 to a page by their own date filter, and allows DateFrom nowhere else", async () => {
+    const data = organisation();
+    xeroQuote.reset();
+    data.records.Quotes = xeroQuote.many(101);
+    const mock = xeroDocMock(data);
+    const { memory, pipeline } = testPipeline();
+    await runSync({ connector: connector(mock), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
+    expect(reads(mock).filter((r) => r.startsWith("Quotes")).map((r) => r.replace(/\+/g, " "))).toEqual(["Quotes?page=1&DateFrom=2020-01-20&order=UpdatedDateUTC ASC", "Quotes?page=2&DateFrom=2020-01-20&order=UpdatedDateUTC ASC"]);
+    expect(memory.events.filter((e) => e.type === "custom_quote.sent")).toHaveLength(101);
+    const client = xeroClient(options(mock));
+    await expect(client.get("Invoices", { dateFrom: "2026-01-01" })).rejects.toThrow("only quotes filter by DateFrom");
+    await expect(client.get("Quotes", { dateFrom: "Jan 1" })).rejects.toThrow(XeroConfigError);
+  });
+
+  it("stores nothing new for an unchanged quote read again, and one event when it is accepted", async () => {
+    const data = organisation({ records: { Quotes: [quote({ Date: xeroMsDate("2026-01-19T00:00:00Z"), UpdatedDateUTC: xeroMsDate("2026-01-19T09:00:01Z") })] } });
+    const { memory, pipeline } = testPipeline();
+    const run = () => runSync({ connector: connector(xeroDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    const rewind = () => memory.saveCheckpoint(TEST_ORG, "xero", "incremental", JSON.stringify({ pass: "incremental", step: "done", page: 1, since: "2026-01-18T00:00:00.000Z", nextFrom: "2026-01-18T00:00:00.000Z" }));
+    expect((await run()).ingested).toBe(2);
+    await rewind();
+    expect((await run()).ingested).toBe(0);
+    data.records.Quotes = [{ ...data.records.Quotes![0]!, Status: "ACCEPTED", UpdatedDateUTC: xeroMsDate("2026-01-19T15:00:01Z") }];
+    await rewind();
+    expect((await run()).ingested).toBe(1);
+    expect(memory.events.at(-1)).toMatchObject({ type: "custom_quote.status_changed", occurredAt: "2026-01-19T15:00:01.000Z", payload: { quoteId: `xero:quote:${id}`, status: "accepted" } });
+  });
+
+  it("needs no scope beyond the read-only ones it already asks for", () => {
+    expect(XERO_READ_SCOPES).toEqual(XERO_MOCK_READ_SCOPES);
+    expect(xeroWriteScopes([...XERO_READ_SCOPES])).toEqual([]);
   });
 });

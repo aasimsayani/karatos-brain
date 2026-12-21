@@ -41,6 +41,10 @@ export interface CustomDealQuote {
   /** When the customer accepted or declined it, or it ran out. Null while open. */
   answeredAt: string | null;
   revisions: number;
+  /** The CRM deal the quote is on (hubspot:deal:9), when its system says. */
+  dealRef?: string;
+  /** Hand-posted quotes found to be this system quote posted again, when there were any. */
+  mirrors?: string[];
 }
 
 export interface CustomDeal {

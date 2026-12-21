@@ -1843,10 +1843,23 @@ Reads HubSpot's CRM API for one account, pinned to the 2026-09 date version (Hub
 
 | Setting | What it is |
 | --- | --- |
-| `HUBSPOT_ACCESS_TOKEN` | The access token of a private app holding exactly `crm.objects.contacts.read`, `crm.objects.companies.read`, `crm.objects.deals.read` and `crm.objects.tickets.read`. HubSpot puts calls, emails, meetings, notes and tasks under the contacts scope. The older `tickets` scope can change tickets, so a token holding it is refused |
+| `HUBSPOT_ACCESS_TOKEN` | The access token of a private app holding exactly `crm.objects.contacts.read`, `crm.objects.companies.read`, `crm.objects.deals.read` and `crm.objects.tickets.read`. HubSpot puts calls, emails, meetings, notes and tasks under the contacts scope. Add `crm.objects.quotes.read` as well to read quotes (below). The older `tickets` scope can change tickets, so a token holding it is turned down |
 | `HUBSPOT_WEBHOOK_SECRET` | Optional. The private app's client secret, which signs webhook deliveries |
 
 **What it reads.** Companies, contacts, deals, tickets, then calls, emails, meetings, notes and tasks. For each, CRM search reads what changed (`lastmodifieddate` for contacts, `hs_lastmodifieddate` for the rest), oldest first, 200 per page, and the list endpoint then reads archived records 100 per page as deletions, since search never returns them. Deals, tickets and engagements are linked to their contacts, companies or deals with batch association reads of 100 ids. The historical import reads changes from the last five years. Incremental syncs read from where the previous pass started, less ten minutes, because search is fed from an index that can lag a change; with no checkpoint the first pass looks back 48 hours. Each pass reads changes up to the moment it started, so paging stays stable while records change.
+
+**Quotes.** With the optional `crm.objects.quotes.read` scope added to the private app, quotes are read like the other objects (search by `hs_lastmodifieddate`, archived ones as deletions) with their contacts and deals, and become quotes for the [custom deal funnel](../custom-funnel.md), `custom_quote.sent` and `custom_quote.status_changed`. A token without the scope syncs everything else and skips quotes, so adding them never breaks a working connection. Only `hs_status`, `hs_quote_number`, `hs_quote_amount`, `hs_currency`, `hs_expiration_date`, `hs_first_sent_date`, `hs_last_published_date`, `hs_createdate` and `hs_lastmodifieddate` are asked for: never a quote's title, terms, comments or buyer details. Each is `hubspot:quote:<id>` for its first contact, `hubspot:contact:<id>` (the reference the contact's profile carries), on its deal (`dealRef: hubspot:deal:<id>`), at `hs_quote_amount` in whole cents, sent at `hs_first_sent_date` (else when it was last published) and holding to `hs_expiration_date`.
+
+| In HubSpot | In the funnel |
+| --- | --- |
+| Never published or sent (`DRAFT`, `PENDING_APPROVAL`, or an approver's `REJECTED`) | A draft: not counted |
+| Published or sent, whatever its status, including one set back to `DRAFT` to be edited | Sent and open |
+| `ACCEPTED` (the buyer accepted or signed) | Accepted |
+| Archived (deleted) | Declined, if it was sent |
+| A new `hs_quote_amount` or `hs_expiration_date` | A revision |
+| Past its expiration date with no answer | Expired, read by the funnel on the store's calendar |
+
+HubSpot has no state for a buyer turning a quote down: `REJECTED` is an approver's answer inside the store, so it isn't read as a decline. The lead desk doesn't map HubSpot deals to its leads, so a quote joins a deal through its contact; its `dealRef` keeps the HubSpot deal, and a deal the funnel follows up through its quote isn't listed again on the [money list](../money-list.md) as `deal_closing`. Events are keyed by what they record rather than by when the quote changed, so re-reading an unchanged quote stores nothing and a status change stores exactly one event.
 
 **Search's 10,000 cap.** One search query can page through at most 10,000 results. The connector never gets near that: after each full page it starts a new query from the page's newest modified time, and the checkpoint lists the ids already read at exactly that time so they aren't read twice. Only a page whose records all share one time is paged with HubSpot's offset. If more than 10,000 records ever changed in the same millisecond the sync stops with an error rather than skip any.
 
@@ -2754,9 +2767,23 @@ Reads the QuickBooks Online Accounting API, pinned to minor version 75 (Intuit r
 
 **Tokens.** Access tokens last an hour and are refreshed five minutes early, one refresh at a time. Intuit rotates the refresh token about once a day and only the newest is sure to work, so each new one is saved before it's used. The instance keeps it in its database, sealed with AES-256-GCM under a key derived from the client secret and bound to the organization, so a database copy alone can't use it. If the stored token can't be read (the client secret was rotated, or the row was changed), or `QUICKBOOKS_REFRESH_TOKEN` is replaced after a reconnect, the setting is used again. Refresh tokens now expire five years after the company connects, and Intuit asks for reconnection before then. An `invalid_grant` error means the company needs reconnecting.
 
-**What it reads.** The historical import queries the chart of accounts, customers and vendors (inactive ones too, which QuickBooks hides unless asked), then invoices, bills, payments and journal entries dated in the last six years, 1000 per page, ordered by Id. Incremental syncs query each entity for changes since the previous pass started, less five minutes so nothing saved mid-pass is missed, then ask change data capture for deletions, which queries don't return. With no checkpoint the first pass looks back 48 hours. Change data capture reaches back 30 days, so an instance that hasn't synced in 30 days misses older deletions, though it still reads every change.
+**What it reads.** The historical import queries the chart of accounts, customers and vendors (inactive ones too, which QuickBooks hides unless asked), then estimates, invoices, bills, payments and journal entries dated in the last six years, 1000 per page, ordered by Id. Incremental syncs query each entity for changes since the previous pass started, less five minutes so nothing saved mid-pass is missed, then ask change data capture for deletions, which queries don't return. With no checkpoint the first pass looks back 48 hours. Change data capture reaches back 30 days, so an instance that hasn't synced in 30 days misses older deletions, though it still reads every change.
 
 **Events.** The books keep their shape under neutral types: `accounting.account_updated`, `accounting.vendor_updated`, `accounting.invoice_updated`, `accounting.bill_updated`, `accounting.payment_updated` (with the invoices each payment was applied to), `accounting.journal_entry_updated` (debit and credit lines with their accounts) and `accounting.record_deleted`. Customers become clienteling `customer.profile_updated` events with marketing consent off. Amounts become whole cents with the currency alongside. Each event is keyed by entity, Id and SyncToken, which QuickBooks raises on every change, so each version is stored once and a replay is a duplicate. No email addresses, phone numbers, addresses, tax IDs, memos or private notes are kept.
+
+**Quotes.** Estimates are the store's quotes, read with the same accounting access and the same query and change data capture passes, and given to the [custom deal funnel](../custom-funnel.md) as `custom_quote.sent` and `custom_quote.status_changed` events, so the store no longer posts them by hand. Each is `quickbooks:estimate:<Id>`, for `quickbooks:customer:<Id>` (the same reference the customer's profile carries), at `TotalAmt` in whole cents, sent when it was emailed (`DeliveryInfo.DeliveryTime`) or otherwise when it was made, and holding to its `ExpirationDate`.
+
+| In QuickBooks | In the funnel |
+| --- | --- |
+| `Pending`, emailed, printed, or neither waiting to be | Sent and open |
+| `Pending` still waiting to be emailed or printed (`EmailStatus` `NeedToSend` or `PrintStatus` `NeedToPrint`, and neither `EmailSent` nor `PrintComplete`) | A draft: not counted |
+| `Accepted`, or any estimate an invoice was made from (its `LinkedTxn` names the invoice) | Accepted |
+| `Rejected`, or `Closed` with no invoice made from it | Declined |
+| Deleted (change data capture) | Declined, if it was sent |
+| A new `TotalAmt` or `ExpirationDate` | A revision |
+| Past its `ExpirationDate` with no answer | Expired, read by the funnel on the store's calendar |
+
+An invoice made from an estimate (its `LinkedTxn` names the estimate) is also that deal's custom order, `custom_order.created` with `orderId` `quickbooks:invoice:<Id>` and the estimate's `quoteId`, for the invoice's total and due by its due date. For each page of payments the connector looks up the invoices they pay by id, 100 at a time (`SELECT * FROM Invoice WHERE Id IN (...)`), and each payment line on an invoice made from an estimate becomes `custom_order.payment_received`, dated when the payment was recorded, so the estimate, its invoice and its deposit follow one deal to deposited. Events are keyed by what they record (the estimate as first sent, its terms, each answer at each amount, the invoice's order, each payment on each invoice), so re-reading an unchanged estimate stores nothing and a status change stores exactly one event. A payment changed or deleted after it was read isn't taken back from the order.
 
 **Webhooks.** QuickBooks sends CloudEvents (Intuit moved every app to them by 31 July 2026), and a notification names what changed without the record itself. `verifyQuickBooksWebhook` checks `intuit-signature`, the base64 HMAC-SHA256 of the raw body keyed with the verifier token, and `quickBooksWebhookChanges` lists the changes for this company. A notification is a prompt to sync, not data, so a replayed one finds nothing new. The instance takes these pings at `PUBLIC_BASE_URL/v1/webhooks/quickbooks` through `quickBooksPing`: a verified one is answered 200 at once and asks for an early incremental sync, coalesced with others within `WEBHOOK_PING_DEBOUNCE_SECONDS` and capped at `WEBHOOK_PING_MAX_SYNCS_PER_HOUR` (see [webhooks](../webhooks.md#pings)); a notification for another company runs nothing; the scheduled sync still reads every change.
 
@@ -3785,7 +3812,7 @@ Reads a store's WooCommerce REST API v3 (`https://<store>/wp-json/wc/v3/`) with 
 
 ### Xero
 
-Reads the Xero Accounting API (`api.xro/2.0`) for one organisation. Read-only is enforced twice. The connection is granted read scopes only, and the client checks the scopes of every access token Xero issues and rejects to sync with one that could change data, so a connection set up with broader scopes stops with a message saying to reconnect. The client also sends GET requests to seven endpoints only, and its only POST is the token refresh to Xero's identity service. The writes it may do later (create invoices, bills and manual journals) are declared and stay behind the write gate.
+Reads the Xero Accounting API (`api.xro/2.0`) for one organisation. Read-only is enforced twice. The connection is granted read scopes only, and the client checks the scopes of every access token Xero issues and rejects to sync with one that could change data, so a connection set up with broader scopes stops with a message saying to reconnect. The client also sends GET requests to eight endpoints only, and its only POST is the token refresh to Xero's identity service. The writes it may do later (create invoices, bills and manual journals) are declared and stay behind the write gate.
 
 | Setting | What it is |
 | --- | --- |
@@ -3798,7 +3825,21 @@ Reads the Xero Accounting API (`api.xro/2.0`) for one organisation. Read-only is
 
 **Tokens.** Access tokens last 30 minutes and are refreshed two minutes early, one refresh at a time. Xero retires the refresh token every time it's used and drops one that goes 60 days unused, so each new one is saved before anything else happens. The instance keeps it in its database, sealed the same way as QuickBooks' (AES-256-GCM under a key derived from the client secret and bound to the organization). If the stored token can't be read, or `XERO_REFRESH_TOKEN` is replaced after a reconnect, the setting is used again. An `invalid_grant` error means the organisation needs reconnecting.
 
-**What it reads.** The historical import reads the chart of accounts and contacts (archived ones too), then invoices and bills, credit notes, payments, bank transactions and manual journals dated in the last six years, 1000 per page, oldest change first. Incremental syncs ask each endpoint for what changed since the previous pass started (`If-Modified-Since`), less five minutes so nothing saved mid-pass is missed; with no checkpoint the first pass looks back 48 hours. Xero keeps deleted and voided transactions with that status, so the same reads bring deletions. Xero doesn't stamp a few edits (a contact becoming a supplier, some due-date changes), so those arrive with the record's next stamped change.
+**What it reads.** The historical import reads the chart of accounts and contacts (archived ones too), then quotes, invoices and bills, credit notes, payments, bank transactions and manual journals dated in the last six years, 1000 per page, oldest change first. Incremental syncs ask each endpoint for what changed since the previous pass started (`If-Modified-Since`), less five minutes so nothing saved mid-pass is missed; with no checkpoint the first pass looks back 48 hours. Xero keeps deleted and voided transactions with that status, so the same reads bring deletions. Xero doesn't stamp a few edits (a contact becoming a supplier, some due-date changes), so those arrive with the record's next stamped change.
+
+**Quotes.** Sales quotes (`GET /Quotes`) are read with the same connection: Xero puts quotes under the invoices scope, so `accounting.invoices.read` covers them and nothing is added. They come 100 to a page with no page size to ask for; the historical import filters them by their own `DateFrom` (Quotes take no `where`), and incremental syncs use `If-Modified-Since` like everything else. Each becomes a quote for the [custom deal funnel](../custom-funnel.md), `custom_quote.sent` and `custom_quote.status_changed`, as `xero:quote:<QuoteID>` for `xero:contact:<ContactID>` at its `Total` in whole cents, holding to its `ExpiryDate`.
+
+| In Xero | In the funnel |
+| --- | --- |
+| `DRAFT` | A draft: not counted |
+| `SENT` | Sent and open |
+| `ACCEPTED`, or `INVOICED` (turned into an invoice) | Accepted |
+| `DECLINED` | Declined |
+| `DELETED` | Declined, if it was sent |
+| A new `Total` or `ExpiryDate` | A revision |
+| Past its `ExpiryDate` with no answer | Expired, read by the funnel on the store's calendar |
+
+Xero keeps the day a quote is dated but not when it was sent, so a quote counts as sent at noon UTC on its `Date`, or at its last change if that came first. Events are keyed by what they record, so re-reading an unchanged quote stores nothing and a status change stores exactly one event. Xero's API doesn't name the quote an invoice was made from, so the deposit comes from the custom order the store records, linked by customer.
 
 **Rate limits.** Xero allows 60 calls a minute, 5 at once and a daily allowance per organisation. A minute limit is waited out (Xero's `Retry-After`, at most a minute, three tries); a daily limit stops the sync with a message, and the next run resumes from its checkpoint.
 

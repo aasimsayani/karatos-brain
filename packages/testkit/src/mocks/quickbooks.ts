@@ -13,7 +13,7 @@ const OAUTH = "https://oauth.platform.intuit.com";
 
 /** A realm ID shaped like Intuit's, too short to be mistaken for a card number. */
 export const QUICKBOOKS_TEST_REALM = "9341450000";
-export const QUICKBOOKS_MOCK_ENTITIES = ["Account", "Customer", "Vendor", "Invoice", "Bill", "Payment", "JournalEntry"] as const;
+export const QUICKBOOKS_MOCK_ENTITIES = ["Account", "Customer", "Vendor", "Estimate", "Invoice", "Bill", "Payment", "JournalEntry"] as const;
 type Entity = (typeof QUICKBOOKS_MOCK_ENTITIES)[number];
 const NAME_LISTS = new Set<Entity>(["Account", "Customer", "Vendor"]);
 
@@ -95,6 +95,34 @@ export const qbInvoice = fixtureBuilder<QuickBooksMockRecord>((n) => ({
   ],
 }));
 
+/**
+ * An estimate as the query endpoint returns it: TxnStatus is Pending,
+ * Accepted, Closed or Rejected (Intuit's QboEstimateStatusEnum), with
+ * ExpirationDate, the email and print status, DeliveryInfo once emailed, and
+ * a top-level LinkedTxn naming the invoice made from it.
+ */
+export const qbEstimate = fixtureBuilder<QuickBooksMockRecord>((n) => ({
+  Id: String(600 + n),
+  SyncToken: "0",
+  MetaData: meta(n),
+  DocNumber: `EST-TEST-${n}`,
+  TxnDate: synthetic.isoTime(n * 60).slice(0, 10),
+  ExpirationDate: synthetic.isoTime(n * 60 + 30 * 1440).slice(0, 10),
+  TxnStatus: "Pending",
+  EmailStatus: "EmailSent",
+  PrintStatus: "NotSet",
+  DeliveryInfo: { DeliveryType: "Email", DeliveryTime: synthetic.isoTime(n * 60 + 10) },
+  BillEmail: { Address: synthetic.email(1) },
+  CustomerRef: { value: "1", name: synthetic.name(1) },
+  CustomerMemo: { value: "Synthetic memo" },
+  TotalAmt: 4000,
+  CurrencyRef: { value: "USD" },
+  Line: [
+    { Id: "1", LineNum: 1, Amount: 4000, DetailType: "SalesItemLineDetail", Description: "Test custom ring", SalesItemLineDetail: { ItemRef: { value: "8", name: "Test custom ring" }, Qty: 1, UnitPrice: 4000 } },
+    { Amount: 4000, DetailType: "SubTotalLineDetail", SubTotalLineDetail: {} },
+  ],
+}));
+
 export const qbBill = fixtureBuilder<QuickBooksMockRecord>((n) => ({
   Id: String(200 + n),
   SyncToken: "0",
@@ -152,6 +180,9 @@ function where(clause: string | undefined): ((r: QuickBooksMockRecord, entity: E
     else if ((m = /^TxnDate >= '(\d{4}-\d{2}-\d{2})'$/.exec(part))) {
       const day = m[1]!;
       tests.push((r) => (r.TxnDate ?? "") >= day);
+    } else if ((m = /^Id IN \(((?:'[A-Za-z0-9-]{1,40}'(?:, ?)?)+)\)$/i.exec(part))) {
+      const ids = new Set(m[1]!.split(",").map((v) => v.trim().slice(1, -1)));
+      tests.push((r) => ids.has(r.Id));
     } else if ((m = /^MetaData\.LastUpdatedTime >= '(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})'$/.exec(part))) {
       const from = Date.parse(m[1]!);
       tests.push((r) => Date.parse(r.MetaData.LastUpdatedTime) >= from);
@@ -217,6 +248,8 @@ export function quickBooksDocMock(data: QuickBooksMockData): QuickBooksMock {
       "MetaData.LastUpdatedTime filters take a time with an explicit +00:00 offset",
       "Active IN (true, false) works on Account, Customer and Vendor queries and returns inactive entries too",
       "Change data capture reports deleted entities with status Deleted and only their Id and MetaData",
+      "Id IN ('…', '…') selects transactions by id, as the data queries page's IN operator describes",
+      "An estimate's top-level LinkedTxn names the invoice made from it, and that invoice's names the estimate",
       "A minorversion under 75 is refused; the docs say only that versions 1 to 74 were retired",
     ],
     routes: [

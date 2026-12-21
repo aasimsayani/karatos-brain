@@ -5,6 +5,7 @@ import {
   HUBSPOT_ID,
   HUBSPOT_OBJECTS,
   HUBSPOT_PROPERTIES,
+  HUBSPOT_QUOTES_SCOPE,
   HUBSPOT_SEARCH_PAGE_SIZE,
   hubSpotClient,
   hubSpotModifiedProperty,
@@ -16,8 +17,9 @@ import {
 import { hubSpotDeletionEvents, hubSpotModified, hubSpotPageEvents, hubSpotTime, type HubSpotLinks, type HubSpotRecord } from "./normalize.js";
 
 /**
- * Reads companies, contacts, deals, tickets and engagements (calls, emails,
- * meetings, notes and tasks). Each object is read in two steps: its changes,
+ * Reads companies, contacts, deals, quotes, tickets and engagements (calls,
+ * emails, meetings, notes and tasks). Quotes are read only when the token
+ * holds crm.objects.quotes.read; without it they are skipped. Each object is read in two steps: its changes,
  * through CRM search by last-modified time, oldest first, then its archived
  * records, which search never returns, as deletions. The historical import
  * reads changes back five years; incremental syncs read from where the
@@ -197,6 +199,12 @@ export function hubSpotConnector(options: HubSpotConnectorOptions): Connector {
     while (cursor.step !== "done") {
       const object = cursor.step;
       const receivedAt = now().toISOString();
+      if (object === "quotes" && !(await client.tokenInfo()).scopes.includes(HUBSPOT_QUOTES_SCOPE)) {
+        // No quotes scope: everything else still syncs.
+        cursor = nextObject(cursor, object);
+        yield { events: [], cursor: JSON.stringify(cursor) };
+        continue;
+      }
       if (cursor.phase === "changes") {
         const body = await client.search(object, hubSpotSearchBody(object, cursor));
         const records = recordsOf(body);

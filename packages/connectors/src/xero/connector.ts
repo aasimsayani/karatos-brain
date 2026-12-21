@@ -1,9 +1,9 @@
 import type { Connector, SourceBatch, SyncContext, WriteAction } from "@karatos/core";
-import { XERO_PAGE_SIZE, xeroClient, type XeroClient, type XeroClientOptions, type XeroEndpoint } from "./client.js";
+import { XERO_PAGE_SIZE, XERO_QUOTES_PAGE_SIZE, xeroClient, type XeroClient, type XeroClientOptions, type XeroEndpoint } from "./client.js";
 import { xeroPageEvents, type XeroBrainEvent } from "./normalize.js";
 
 /**
- * Reads the chart of accounts, contacts, invoices and bills, credit notes,
+ * Reads the chart of accounts, contacts, quotes, invoices and bills, credit notes,
  * payments, bank transactions and manual journals. The historical import
  * reads each endpoint back to its start date, a page of 1000 at a time.
  * Incremental syncs ask for what changed since the last pass started
@@ -24,7 +24,7 @@ export const XERO_WRITES: WriteAction[] = [
 ];
 
 /** Endpoints in the order the import reads them; Accounts and Contacts first so later records point at known ones. */
-export const XERO_SYNC_ORDER: readonly XeroEndpoint[] = ["Accounts", "Contacts", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"];
+export const XERO_SYNC_ORDER: readonly XeroEndpoint[] = ["Accounts", "Contacts", "Quotes", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"];
 /** Endpoints that answer everything in one response. */
 const UNPAGED: readonly XeroEndpoint[] = ["Accounts"];
 /** Endpoints with no transaction date, read whole by the historical import. */
@@ -115,14 +115,20 @@ export function xeroConnector(options: XeroConnectorOptions): Connector {
       const paged = !UNPAGED.includes(endpoint);
       const body = await client.get(endpoint, {
         ...(paged ? { page: cursor.page, order: "UpdatedDateUTC ASC" } : {}),
-        ...(cursor.pass === "incremental" ? { modifiedSince: cursor.since } : UNDATED.includes(endpoint) ? {} : { where: xeroDateFilter(cursor.since) }),
+        ...(cursor.pass === "incremental"
+          ? { modifiedSince: cursor.since }
+          : UNDATED.includes(endpoint)
+            ? {}
+            : endpoint === "Quotes"
+              ? { dateFrom: cursor.since.slice(0, 10) }
+              : { where: xeroDateFilter(cursor.since) }),
         // Archived accounts and contacts still carry history.
         ...(endpoint === "Contacts" ? { includeArchived: true } : {}),
       });
       const records = recordsOf(body, endpoint);
       const events: XeroBrainEvent[] = xeroPageEvents(endpoint, records, now().toISOString());
       // A full page may have more behind it; a short or empty one is the last.
-      const more = paged && records.length >= XERO_PAGE_SIZE;
+      const more = paged && records.length >= (endpoint === "Quotes" ? XERO_QUOTES_PAGE_SIZE : XERO_PAGE_SIZE);
       cursor = more ? { ...cursor, page: cursor.page + 1 } : { ...cursor, step: STEPS[STEPS.indexOf(endpoint) + 1]!, page: 1 };
       yield { events, cursor: JSON.stringify(cursor) };
     }

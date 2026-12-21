@@ -4,10 +4,23 @@ Reads HubSpot's CRM API for one account, pinned to the 2026-09 date version (Hub
 
 | Setting | What it is |
 | --- | --- |
-| `HUBSPOT_ACCESS_TOKEN` | The access token of a private app holding exactly `crm.objects.contacts.read`, `crm.objects.companies.read`, `crm.objects.deals.read` and `crm.objects.tickets.read`. HubSpot puts calls, emails, meetings, notes and tasks under the contacts scope. The older `tickets` scope can change tickets, so a token holding it is refused |
+| `HUBSPOT_ACCESS_TOKEN` | The access token of a private app holding exactly `crm.objects.contacts.read`, `crm.objects.companies.read`, `crm.objects.deals.read` and `crm.objects.tickets.read`. HubSpot puts calls, emails, meetings, notes and tasks under the contacts scope. Add `crm.objects.quotes.read` as well to read quotes (below). The older `tickets` scope can change tickets, so a token holding it is turned down |
 | `HUBSPOT_WEBHOOK_SECRET` | Optional. The private app's client secret, which signs webhook deliveries |
 
 **What it reads.** Companies, contacts, deals, tickets, then calls, emails, meetings, notes and tasks. For each, CRM search reads what changed (`lastmodifieddate` for contacts, `hs_lastmodifieddate` for the rest), oldest first, 200 per page, and the list endpoint then reads archived records 100 per page as deletions, since search never returns them. Deals, tickets and engagements are linked to their contacts, companies or deals with batch association reads of 100 ids. The historical import reads changes from the last five years. Incremental syncs read from where the previous pass started, less ten minutes, because search is fed from an index that can lag a change; with no checkpoint the first pass looks back 48 hours. Each pass reads changes up to the moment it started, so paging stays stable while records change.
+
+**Quotes.** With the optional `crm.objects.quotes.read` scope added to the private app, quotes are read like the other objects (search by `hs_lastmodifieddate`, archived ones as deletions) with their contacts and deals, and become quotes for the [custom deal funnel](../custom-funnel.md), `custom_quote.sent` and `custom_quote.status_changed`. A token without the scope syncs everything else and skips quotes, so adding them never breaks a working connection. Only `hs_status`, `hs_quote_number`, `hs_quote_amount`, `hs_currency`, `hs_expiration_date`, `hs_first_sent_date`, `hs_last_published_date`, `hs_createdate` and `hs_lastmodifieddate` are asked for: never a quote's title, terms, comments or buyer details. Each is `hubspot:quote:<id>` for its first contact, `hubspot:contact:<id>` (the reference the contact's profile carries), on its deal (`dealRef: hubspot:deal:<id>`), at `hs_quote_amount` in whole cents, sent at `hs_first_sent_date` (else when it was last published) and holding to `hs_expiration_date`.
+
+| In HubSpot | In the funnel |
+| --- | --- |
+| Never published or sent (`DRAFT`, `PENDING_APPROVAL`, or an approver's `REJECTED`) | A draft: not counted |
+| Published or sent, whatever its status, including one set back to `DRAFT` to be edited | Sent and open |
+| `ACCEPTED` (the buyer accepted or signed) | Accepted |
+| Archived (deleted) | Declined, if it was sent |
+| A new `hs_quote_amount` or `hs_expiration_date` | A revision |
+| Past its expiration date with no answer | Expired, read by the funnel on the store's calendar |
+
+HubSpot has no state for a buyer turning a quote down: `REJECTED` is an approver's answer inside the store, so it isn't read as a decline. The lead desk doesn't map HubSpot deals to its leads, so a quote joins a deal through its contact; its `dealRef` keeps the HubSpot deal, and a deal the funnel follows up through its quote isn't listed again on the [money list](../money-list.md) as `deal_closing`. Events are keyed by what they record rather than by when the quote changed, so re-reading an unchanged quote stores nothing and a status change stores exactly one event.
 
 **Search's 10,000 cap.** One search query can page through at most 10,000 results. The connector never gets near that: after each full page it starts a new query from the page's newest modified time, and the checkpoint lists the ids already read at exactly that time so they aren't read twice. Only a page whose records all share one time is paged with HubSpot's offset. If more than 10,000 records ever changed in the same millisecond the sync stops with an error rather than skip any.
 
