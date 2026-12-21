@@ -295,3 +295,37 @@ describe("the funnel across the instance", () => {
     for (const word of ["fetch(", "WriteGate", "writeGate", "http.request", "sendMessage"]) expect(source.includes(word), word).toBe(false);
   });
 });
+
+describe("quotes synced from a CRM beside the store's own", () => {
+  it("lists a HubSpot deal and its synced quote once, and a hand-posted twin of the quote not at all", async () => {
+    const t = await start();
+    // Kai's HubSpot deal closes in two days; its quote was published eight days ago, and the store also posted it by hand.
+    await t.send("hubspot", "crm.deal_updated", { dealId: "hubspot:deal:9", name: "Custom bracelet", stage: "contractsent", amountCents: 420_000, currency: "USD", closeDate: "2026-12-20", contactIds: ["hubspot:contact:kai"] }, ago(3));
+    await t.send("hubspot", "custom_quote.sent", { quoteId: "hubspot:quote:77", customerId: "hubspot:contact:kai", dealRef: "hubspot:deal:9", amountCents: 420_000, sentAt: ago(8), description: "HubSpot quote Q-77" }, ago(8));
+    await t.send("hubspot", "custom_quote.status_changed", { quoteId: "hubspot:quote:77", status: "revised", amountCents: 420_000 }, ago(8));
+    await t.send("manual", "custom_quote.sent", { quoteId: "Q-KAI", customerId: "hubspot:contact:kai", amountCents: 400_000, sentAt: ago(9) }, ago(9));
+    const deals = await t.funnel.deals();
+    expect(deals.map((d) => d.quotes.map((q) => [q.quoteId, q.amountCents, q.revisions, q.dealRef, q.mirrors]))).toEqual([[["hubspot:quote:77", 420_000, 0, "hubspot:deal:9", ["Q-KAI"]]]]);
+    const handed = await t.funnel.forMoneyList();
+    expect(handed.quotedDealRefs).toEqual(["hubspot:deal:9"]);
+    const list = (await t.call("GET", "/v1/money-list")).body.moneyList;
+    const all = list.items.flatMap((i: { opportunities: unknown[] }) => i.opportunities) as { source: string; valueCents: number; record: { id: string } }[];
+    // $4,200 at the 35% close rate, once.
+    expect(all.filter((o) => ["quote_follow_up", "deal_closing"].includes(o.source)).map((o) => [o.source, o.record.id, o.valueCents])).toEqual([["quote_follow_up", "hubspot:quote:77", 147_000]]);
+    // The rule raises the quote once too.
+    const recs = (await t.pipeline.reason(ORG)).filter((r) => r.id.includes("quote_cold_"));
+    expect(recs.map((r) => r.id)).toEqual(["rec_custom_orders_quote_cold_hubspot:quote:77_2026-12-18"]);
+  });
+
+  it("still lists a HubSpot deal whose quote has nothing left to follow up", async () => {
+    const t = await start();
+    // Lee's quote was declined, so the funnel has no follow-up for it; the deal stays open in HubSpot and is still listed.
+    await t.send("hubspot", "crm.deal_updated", { dealId: "hubspot:deal:10", name: "Custom pendant", stage: "contractsent", amountCents: 250_000, currency: "USD", closeDate: "2026-12-20", contactIds: ["hubspot:contact:lee"] }, ago(3));
+    await t.send("hubspot", "custom_quote.sent", { quoteId: "hubspot:quote:78", customerId: "hubspot:contact:lee", dealRef: "hubspot:deal:10", amountCents: 250_000, sentAt: ago(8) }, ago(8));
+    await t.send("hubspot", "custom_quote.status_changed", { quoteId: "hubspot:quote:78", status: "declined" }, ago(4));
+    expect((await t.funnel.forMoneyList()).quotedDealRefs).toEqual([]);
+    const list = (await t.call("GET", "/v1/money-list")).body.moneyList;
+    const all = list.items.flatMap((i: { opportunities: unknown[] }) => i.opportunities) as { source: string; record: { id: string } }[];
+    expect(all.filter((o) => o.source === "deal_closing").map((o) => o.record.id)).toEqual(["hubspot:deal:10"]);
+  });
+});

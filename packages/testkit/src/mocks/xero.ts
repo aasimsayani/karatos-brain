@@ -12,9 +12,9 @@ const IDENTITY = "https://identity.xero.com";
 
 /** A tenant ID shaped like Xero's. */
 export const XERO_TEST_TENANT = "00000000-0000-4000-8000-00000000a0a0";
-export const XERO_MOCK_ENDPOINTS = ["Accounts", "Contacts", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"] as const;
+export const XERO_MOCK_ENDPOINTS = ["Accounts", "Contacts", "Quotes", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"] as const;
 type Endpoint = (typeof XERO_MOCK_ENDPOINTS)[number];
-const PAGED = new Set<Endpoint>(["Contacts", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"]);
+const PAGED = new Set<Endpoint>(["Contacts", "Quotes", "Invoices", "CreditNotes", "Payments", "BankTransactions", "ManualJournals"]);
 
 /** The read-only scopes a connection gets unless a test asks for others. */
 export const XERO_MOCK_READ_SCOPES = [
@@ -93,6 +93,33 @@ export const xeroContact = fixtureBuilder<XeroMockRecord>((n) => ({
   TaxNumber: "00-0000000",
   IsCustomer: true,
   IsSupplier: false,
+  UpdatedDateUTC: updated(n),
+}));
+
+/**
+ * A sales quote as GET /Quotes returns it (Xero's OpenAPI spec): Status is
+ * DRAFT, SENT, DECLINED, ACCEPTED, INVOICED or DELETED, with Date,
+ * ExpiryDate, Total and UpdatedDateUTC.
+ */
+export const xeroQuote = fixtureBuilder<XeroMockRecord>((n) => ({
+  QuoteID: guid("9", n),
+  QuoteNumber: `QU-TEST-${n}`,
+  Reference: "Synthetic reference",
+  Terms: "Synthetic terms",
+  Contact: { ContactID: guid("c", 1), Name: synthetic.name(1) },
+  Date: dated(n),
+  DateString: `${synthetic.isoTime(n * 1440).slice(0, 10)}T00:00:00`,
+  ExpiryDate: due(n),
+  ExpiryDateString: `${synthetic.isoTime(n * 1440 + 30 * 1440).slice(0, 10)}T00:00:00`,
+  Status: "SENT",
+  LineAmountTypes: "EXCLUSIVE",
+  LineItems: [{ LineItemID: guid("91", n), Description: "Test custom pendant", Quantity: 1, UnitAmount: 2500, LineAmount: 2500, AccountCode: "200" }],
+  SubTotal: 2500,
+  TotalTax: 0,
+  Total: 2500,
+  CurrencyCode: "USD",
+  Title: "Synthetic title",
+  Summary: "Synthetic summary",
   UpdatedDateUTC: updated(n),
 }));
 
@@ -249,6 +276,7 @@ export function xeroDocMock(data: XeroMockData): XeroMock {
       "If-Modified-Since returns records whose UpdatedDateUTC is at or after the given second",
       "Deleted and voided transactions keep coming back with Status DELETED or VOIDED, with UpdatedDateUTC moved to the change",
       "Payments, BankTransactions and ManualJournals page with page and pageSize like Invoices",
+      "Quotes page 100 at a time and take no pageSize; DateFrom keeps quotes dated on or after a day",
       "A 429 for the daily limit carries X-Rate-Limit-Problem: day",
     ],
     routes: [
@@ -281,11 +309,17 @@ export function xeroDocMock(data: XeroMockData): XeroMock {
             if (Number.isNaN(from)) return validation("If-Modified-Since is not a valid date");
             rows = rows.filter((r) => msOf(r.UpdatedDateUTC) >= from);
           }
+          const dateFrom = q.get("DateFrom");
+          if (dateFrom !== null) {
+            if (endpoint !== "Quotes" || !/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) return validation(`DateFrom is not valid here`);
+            const from = Date.parse(`${dateFrom}T00:00:00Z`);
+            rows = rows.filter((r) => msOf(r.Date) >= from);
+          }
           if (q.get("order") !== null) rows.sort((a, b) => msOf(a.UpdatedDateUTC) - msOf(b.UpdatedDateUTC));
           const page = q.get("page");
           let pagination: Record<string, number> | undefined;
           if (page !== null && PAGED.has(endpoint)) {
-            const size = Math.min(Math.max(Number(q.get("pageSize") ?? "100"), 1), 1000);
+            const size = endpoint === "Quotes" ? 100 : Math.min(Math.max(Number(q.get("pageSize") ?? "100"), 1), 1000);
             const n = Math.max(Number(page), 1);
             pagination = { page: n, pageSize: size, pageCount: Math.ceil(rows.length / size), itemCount: rows.length };
             rows = rows.slice((n - 1) * size, n * size);

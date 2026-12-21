@@ -1,3 +1,4 @@
+import { systemQuoteEvents, systemQuoteRemoved, type SystemQuoteState } from "@karatos/core";
 import type { XeroEndpoint } from "./client.js";
 
 /**
@@ -13,6 +14,11 @@ import type { XeroEndpoint } from "./client.js";
  * whole cents here, with the currency alongside. Xero has no version number,
  * so a key of record, id and UpdatedDateUTC stores every version once, and a
  * replay is a duplicate.
+ *
+ * Quotes become the custom orders department's quote events
+ * (custom_quote.sent and custom_quote.status_changed; see @karatos/core's
+ * systemQuoteEvents), keyed by what they record, so re-reading an unchanged
+ * quote adds nothing.
  */
 
 interface ContactRef {
@@ -40,6 +46,7 @@ export interface XeroBrainEvent {
 const RECORDS: Record<XeroEndpoint, { id: string; name: string }> = {
   Accounts: { id: "AccountID", name: "account" },
   Contacts: { id: "ContactID", name: "contact" },
+  Quotes: { id: "QuoteID", name: "quote" },
   Invoices: { id: "InvoiceID", name: "invoice" },
   CreditNotes: { id: "CreditNoteID", name: "credit_note" },
   Payments: { id: "PaymentID", name: "payment" },
@@ -91,11 +98,50 @@ function contactRef(record: XeroRecord) {
   return id ? xeroRef("contact", id) : undefined;
 }
 
+/** How each quote status counts: a draft hasn't gone out; one invoiced was accepted. DELETED is handled as removed. */
+const QUOTE_STATES: Record<string, SystemQuoteState> = { DRAFT: "draft", SENT: "open", ACCEPTED: "accepted", INVOICED: "accepted", DECLINED: "declined" };
+
+/** Noon UTC on a day, or the time given when that is earlier: Xero keeps the day a quote is dated, not when it went out. */
+function sentOn(dayIso: string | undefined, updated: string | undefined): string | undefined {
+  if (!dayIso) return updated;
+  const noon = `${dayIso}T12:00:00.000Z`;
+  return updated !== undefined && Date.parse(updated) < Date.parse(noon) ? updated : noon;
+}
+
+/**
+ * The quote events for one Xero quote. SENT is open; ACCEPTED and INVOICED are accepted; DECLINED is declined; a
+ * DELETED quote is kept as declined; a DRAFT gives nothing. Xero keeps no time a quote was sent, so it is dated noon
+ * UTC on its date (or its last change, if that came first).
+ */
+export function xeroQuoteEvents(r: XeroRecord, receivedAt: string): XeroBrainEvent[] {
+  const id = guid(r?.QuoteID)?.toLowerCase();
+  if (!id) return [];
+  const quote = { source: "xero", kind: "quote", id };
+  const updated = xeroTime(r.UpdatedDateUTC);
+  const toEvent = (e: { key: string; type: string; occurredAt: string | undefined; payload: Record<string, unknown> }) => event(e.key, e.type, e.occurredAt, receivedAt, e.payload);
+  if (r.Status === "DELETED") return [toEvent(systemQuoteRemoved(quote, updated))];
+  const state = typeof r.Status === "string" ? QUOTE_STATES[r.Status] : undefined;
+  if (!state) return [];
+  return systemQuoteEvents({
+    ...quote,
+    state,
+    customerId: contactRef(r),
+    amountCents: xeroCents(r.Total),
+    sentAt: sentOn(day(r.Date), updated),
+    changedAt: updated,
+    expiresOn: day(r.ExpiryDate),
+    description: `Xero quote ${text(r.QuoteNumber, 40) ?? id}`,
+  }).map(toEvent);
+}
+
 /** Event types and payloads for one record. A contact can be a customer and a supplier, so it may give two. */
 function payloadsFor(endpoint: XeroEndpoint, r: XeroRecord, id: string): { type: string; suffix?: string; payload: Record<string, unknown> }[] {
   const currency = text(r.CurrencyCode, 3);
   const ref = xeroRef(RECORDS[endpoint].name, id);
   switch (endpoint) {
+    case "Quotes":
+      // Read by xeroQuoteEvents, never here.
+      return [];
     case "Accounts":
       return [
         {
@@ -240,6 +286,7 @@ function payloadsFor(endpoint: XeroEndpoint, r: XeroRecord, id: string): { type:
  */
 export function xeroEvents(endpoint: XeroEndpoint, record: XeroRecord, receivedAt: string): XeroBrainEvent[] {
   if (!record || typeof record !== "object") return [];
+  if (endpoint === "Quotes") return xeroQuoteEvents(record, receivedAt);
   const { id: idField, name } = RECORDS[endpoint];
   const id = guid(record[idField])?.toLowerCase();
   if (!id) return [];

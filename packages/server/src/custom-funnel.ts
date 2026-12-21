@@ -153,15 +153,20 @@ export function createCustomFunnel(options: CustomFunnelOptions) {
       return briefCustomFunnel(await report());
     },
     /**
-     * What the money list needs: the follow-ups, the rates they were valued with, and the leads that have a quote, so a
-     * quoted lead gone quiet is listed once, as its quote.
+     * What the money list needs: the follow-ups, the rates they were valued with, the leads that have a quote, so a
+     * quoted lead gone quiet is listed once, as its quote, and the CRM deals the followed-up deals' quotes are on, so a
+     * HubSpot deal and its quote are listed once.
      */
-    async forMoneyList(): Promise<{ followUps: CustomFollowUp[]; rates: Record<CustomRateName, CustomRate>; quotedLeadIds: string[] }> {
+    async forMoneyList(): Promise<{ followUps: CustomFollowUp[]; rates: Record<CustomRateName, CustomRate>; quotedLeadIds: string[]; quotedDealRefs: string[] }> {
       const { deals, leads, at } = await refresh();
+      const followUps = customFollowUps(deals, leads, { now: at, timeZone: tz, settings });
+      const followed = new Set(followUps.map((f) => f.dealId));
       return {
-        followUps: customFollowUps(deals, leads, { now: at, timeZone: tz, settings }),
+        followUps,
         rates: customFunnelRates(deals, at),
         quotedLeadIds: deals.flatMap((d) => (d.leadId !== null && d.quotes.length > 0 ? [d.leadId] : [])),
+        // CRM deals a synced quote is on, when the funnel follows that deal up: the money list lists each once, as the funnel's.
+        quotedDealRefs: [...new Set(deals.filter((d) => followed.has(d.id)).flatMap((d) => d.quotes.flatMap((q) => (q.dealRef ? [q.dealRef] : []))))],
       };
     },
   };

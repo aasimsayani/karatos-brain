@@ -1,8 +1,8 @@
-import type { Reasoner, Signal } from "@karatos/core";
+import { isSystemQuoteId, type Reasoner, type Signal } from "@karatos/core";
 import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
 import { calendarDaysSince, daysBetween, dollars, entityFrom, estimate, extractor, latestBySubject, measured, pct, recommend, signalFrom, value } from "../department.js";
-import { customerLinks } from "./customer-match.js";
+import { customerLinks, type CustomerLinks } from "./customer-match.js";
 
 export const CUSTOM_STAGES = ["design", "cad", "approval", "casting", "setting", "finishing", "ready", "delivered", "cancelled"] as const;
 type Stage = (typeof CUSTOM_STAGES)[number];
@@ -37,6 +37,8 @@ const QuoteSent = z
     /** The last day it holds. */
     expiresOn: z.iso.date().optional(),
     description: z.string().min(1).max(200).optional(),
+    /** A CRM deal the quote is on, as its system's reference (hubspot:deal:9), so the money list doesn't list the deal and its quote twice. */
+    dealRef: z.string().min(1).max(200).optional(),
   })
   .refine((p) => p.leadId !== undefined || p.customerId !== undefined, { message: "a quote must name its lead (leadId) or its customer (customerId)" });
 const QuoteStatusChanged = z.object({
@@ -57,6 +59,8 @@ export type CustomQuoteSignal = {
   sentAt: string;
   expiresOn: string | null;
   description: string | null;
+  /** Absent on quotes kept before deal references were. */
+  dealRef?: string | null;
 };
 /** What a `custom.quote_status` signal keeps. */
 export type CustomQuoteStatusSignal = { quoteId: string; status: CustomQuoteStatus; amountCents: number | null; expiresOn: string | null };
@@ -77,6 +81,10 @@ export interface QuoteView {
   state: "open" | "accepted" | "declined" | "expired";
   answeredAt: string | null;
   revisions: number;
+  /** The CRM deal the quote is on, when its system says. */
+  dealRef: string | null;
+  /** Hand-posted quotes found to be this system quote posted again, folded into it by foldMirroredQuotes. */
+  mirrors: string[];
   signals: Signal[];
 }
 
@@ -87,6 +95,9 @@ const DAY_MS = 86_400_000;
  * in the order it happened: the quote sent again, or a `revised` status, is a revision that opens it again and may bring
  * a new amount and last day; accepted, declined and expired answer it. An open quote past its last day (`today` is
  * after `expiresOn`) has expired, at the end of that day as `dayEnd` gives it. Signals dated after `now` aren't read yet.
+ *
+ * A quote a connector read from its system (isSystemQuoteId) restates its terms on every change it reads, so for those
+ * a `revised` that brings the amount and last day the quote already has changes nothing: only new terms revise it.
  */
 export function readQuotes(signals: readonly Signal[], now: string, today: string = now.slice(0, 10), dayEnd: (day: string) => string = (day) => new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS).toISOString()): Map<string, QuoteView> {
   const nowMs = Date.parse(now);
@@ -97,8 +108,8 @@ export function readQuotes(signals: readonly Signal[], now: string, today: strin
     const id = s.subject.id;
     byQuote.set(id, [...(byQuote.get(id) ?? []), s]);
   }
-  // In time order; at the same moment a sent quote comes before what was said about it.
-  const rank = (s: Signal) => (s.kind === "custom.quote" ? 0 : 1);
+  // In time order; at the same moment a sent quote comes before what was said about it, and a revision before an answer.
+  const rank = (s: Signal) => (s.kind === "custom.quote" ? 0 : value<CustomQuoteStatusSignal>(s).status === "revised" ? 1 : 2);
   const byTime = (a: Signal, b: Signal) => a.observedAt.localeCompare(b.observedAt) || rank(a) - rank(b) || a.id.localeCompare(b.id);
   const out = new Map<string, QuoteView>();
   for (const [id, list] of byQuote) {
@@ -119,8 +130,11 @@ export function readQuotes(signals: readonly Signal[], now: string, today: strin
       state: "open",
       answeredAt: null,
       revisions: 0,
+      dealRef: first.dealRef ?? null,
+      mirrors: [],
       signals: [list[firstAt]!],
     };
+    const fromSystem = isSystemQuoteId(id);
     for (const s of list.slice(firstAt + 1)) {
       q.signals.push(s);
       const reopen = () => {
@@ -135,12 +149,15 @@ export function readQuotes(signals: readonly Signal[], now: string, today: strin
         q.leadId = v.leadId ?? q.leadId;
         q.customerId = v.customerId ?? q.customerId;
         q.description = v.description ?? q.description;
+        q.dealRef = v.dealRef ?? q.dealRef;
         q.amountCents = v.amountCents;
         q.expiresOn = v.expiresOn ?? null;
         continue;
       }
       const v = value<CustomQuoteStatusSignal>(s);
       if (v.status === "revised") {
+        // A system restating the terms it already sent: nothing new.
+        if (fromSystem && v.amountCents === q.amountCents && (v.expiresOn ?? null) === q.expiresOn) continue;
         reopen();
         if (v.amountCents !== null) q.amountCents = v.amountCents;
         if (v.expiresOn !== null) q.expiresOn = v.expiresOn;
@@ -156,6 +173,47 @@ export function readQuotes(signals: readonly Signal[], now: string, today: strin
     out.set(id, q);
   }
   return out;
+}
+
+/** A hand-posted quote sent this many days or fewer from a system quote for the same customer may be that quote posted again. */
+export const MIRROR_WITHIN_DAYS = 14;
+/** ...when its amount is within this share of the system quote's (tax, rounding, a deposit line). */
+export const MIRROR_AMOUNT_SHARE = 0.1;
+
+/**
+ * The quotes with each hand-posted quote that is a system quote posted again folded into that system quote, so one
+ * quote is never counted, chased or listed twice. A hand-posted quote is taken as a system quote's twin when both
+ * name the same customer (through identity matching), were sent no more than MIRROR_WITHIN_DAYS apart, and their
+ * amounts differ by no more than MIRROR_AMOUNT_SHARE of the larger; the nearest in time wins. The system quote stays:
+ * its system keeps its amount and status up to date. It takes the hand-posted quote's lead and description when it has
+ * none, and its answer when the system still shows it open (the store recorded an answer the system didn't). Quotes
+ * with no customer, and two hand-posted or two system quotes, are never folded.
+ */
+export function foldMirroredQuotes(quotes: Iterable<QuoteView>, links: Pick<CustomerLinks, "find">): Map<string, QuoteView> {
+  const all = [...quotes].map((q) => ({ ...q, mirrors: [...q.mirrors], signals: [...q.signals] }));
+  const who = (q: QuoteView) => (q.customerId === null ? null : links.find(q.customerId));
+  const system = all.filter((q) => isSystemQuoteId(q.quoteId) && who(q) !== null);
+  const folded = new Set<string>();
+  for (const h of all) {
+    if (isSystemQuoteId(h.quoteId)) continue;
+    const customer = who(h);
+    if (customer === null) continue;
+    const gap = (s: QuoteView) => Math.abs(Date.parse(s.sentAt) - Date.parse(h.sentAt));
+    const twin = system
+      .filter((s) => who(s) === customer && gap(s) <= MIRROR_WITHIN_DAYS * DAY_MS && Math.abs(s.amountCents - h.amountCents) <= MIRROR_AMOUNT_SHARE * Math.max(s.amountCents, h.amountCents))
+      .sort((a, b) => gap(a) - gap(b) || a.quoteId.localeCompare(b.quoteId))[0];
+    if (!twin) continue;
+    twin.leadId ??= h.leadId;
+    twin.description ??= h.description;
+    if (twin.state === "open" && (h.state === "accepted" || h.state === "declined")) {
+      twin.state = h.state;
+      twin.answeredAt = h.answeredAt;
+    }
+    twin.mirrors.push(h.quoteId);
+    twin.signals.push(...h.signals);
+    folded.add(h.quoteId);
+  }
+  return new Map(all.filter((q) => !folded.has(q.quoteId)).map((q) => [q.quoteId, q]));
 }
 
 /** Days a quote goes with no answer before the follow-up rule says to follow it up: CUSTOM_QUOTE_FOLLOWUP_DAYS's default. */
@@ -183,13 +241,13 @@ export function customQuoteFollowUpReasoner(followUpDays: number = CUSTOM_QUOTE_
       const links = customerLinks(signals);
       const orders = [...latestBySubject(signals, ["custom.order"]).values()].map((s) => ({ signal: s, order: value<Order>(s) }));
       const out = [];
-      for (const q of readQuotes(signals, now).values()) {
+      for (const q of foldMirroredQuotes(readQuotes(signals, now).values(), links).values()) {
         if (q.state !== "open") continue;
         const days = daysBetween(q.lastSentAt, now);
         if (days < followUpDays || days > CUSTOM_QUOTE_STALE_DAYS) continue;
         const customer = q.customerId === null ? null : links.find(q.customerId);
         const ordered = orders.some(
-          ({ signal, order }) => order.quoteId === q.quoteId || (customer !== null && order.quoteId === undefined && links.find(order.customerId) === customer && signal.observedAt >= q.sentAt),
+          ({ signal, order }) => order.quoteId === q.quoteId || (order.quoteId !== undefined && q.mirrors.includes(order.quoteId)) || (customer !== null && order.quoteId === undefined && links.find(order.customerId) === customer && signal.observedAt >= q.sentAt),
         );
         if (ordered) continue;
         const what = q.description ? ` (${q.description})` : "";
@@ -352,6 +410,7 @@ export const customOrders: DepartmentModule = {
             sentAt,
             expiresOn: p.expiresOn ?? null,
             description: p.description ?? null,
+            dealRef: p.dealRef ?? null,
           };
           return [{ ...signalFrom(event, "custom.quote", { kind: "custom_quote", id: p.quoteId }, { ...quote }), observedAt: sentAt }];
         }

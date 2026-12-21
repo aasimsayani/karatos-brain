@@ -1,3 +1,4 @@
+import { systemQuoteEvents, systemQuoteRemoved, type SystemQuoteEvent, type SystemQuoteState } from "@karatos/core";
 import { HUBSPOT_ID, hubSpotModifiedProperty, type HubSpotObject } from "./client.js";
 
 /**
@@ -17,6 +18,11 @@ import { HUBSPOT_ID, hubSpotModifiedProperty, type HubSpotObject } from "./clien
  * Deal amounts are decimal strings in the deal's currency; they become whole
  * cents here. HubSpot has no version number, so a key of object, id and last
  * modified time stores every version once, and a replay is a duplicate.
+ *
+ * Quotes become the custom orders department's quote events (custom_quote.sent
+ * and custom_quote.status_changed; see @karatos/core's systemQuoteEvents),
+ * keyed by what they record rather than by when they changed, so re-reading
+ * an unchanged quote adds nothing. An archived quote is kept as declined.
  */
 
 /** A record as HubSpot's search, list and webhook-free reads return it. */
@@ -47,6 +53,7 @@ export const HUBSPOT_ENTITIES: Record<HubSpotObject, string> = {
   companies: "company",
   contacts: "contact",
   deals: "deal",
+  quotes: "quote",
   tickets: "ticket",
   calls: "call",
   emails: "email",
@@ -101,6 +108,43 @@ function event(key: string, type: string, occurredAt: string | undefined, receiv
 function linked(links: HubSpotLinks, to: "contacts" | "companies" | "deals", recordId: string): string[] {
   const ids = links[to]?.[recordId] ?? [];
   return [...new Set(ids.filter((i) => HUBSPOT_ID.test(i)))].slice(0, MAX_LINKS).map((i) => hubSpotRef(HUBSPOT_ENTITIES[to], i));
+}
+
+/** A quote has been sent once it was published or sent: before that it is a draft, whatever approval it is waiting on. */
+const sentTime = (p: Record<string, unknown>) => hubSpotTime(p.hs_first_sent_date) ?? hubSpotTime(p.hs_last_published_date);
+const dayOf = (value: unknown) => (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? value.trim() : hubSpotTime(value)?.slice(0, 10));
+
+/**
+ * Where a quote stands. ACCEPTED (the buyer accepted or signed it) is accepted. Any other quote counts as sent, and
+ * open, once it was published or sent; DRAFT, PENDING_APPROVAL and REJECTED (an approver's answer inside the store,
+ * not the buyer's) are drafts until then, and a quote set back to one of them to be edited after it went out stays
+ * open. HubSpot has no state for a buyer turning a quote down, so a quote is only declined when it is archived.
+ */
+export function hubSpotQuoteState(p: Record<string, unknown>): SystemQuoteState {
+  if (p.hs_status === "ACCEPTED") return "accepted";
+  return sentTime(p) ? "open" : "draft";
+}
+
+/** The quote events for one HubSpot quote: its customer is its first contact, and its deal the deal it is on. */
+export function hubSpotQuoteEvents(record: HubSpotRecord, links: HubSpotLinks, receivedAt: string): HubSpotBrainEvent[] {
+  const recordId = id(record?.id);
+  if (!recordId) return [];
+  const p = record.properties && typeof record.properties === "object" ? record.properties : {};
+  const contact = linked(links, "contacts", recordId)[0];
+  const deal = linked(links, "deals", recordId)[0];
+  return systemQuoteEvents({
+    source: "hubspot",
+    kind: "quote",
+    id: recordId,
+    state: hubSpotQuoteState(p),
+    customerId: contact,
+    dealRef: deal,
+    amountCents: hubSpotCents(p.hs_quote_amount),
+    sentAt: sentTime(p) ?? hubSpotTime(p.hs_createdate) ?? hubSpotTime(record.createdAt),
+    changedAt: hubSpotModified("quotes", record),
+    expiresOn: dayOf(p.hs_expiration_date),
+    description: `HubSpot quote ${text(p.hs_quote_number, 40) ?? recordId}`,
+  }).map((e: SystemQuoteEvent) => event(e.key, e.type, e.occurredAt, receivedAt, e.payload));
 }
 
 /** The event type and payload for one record. Only the fields named here are kept; everything else HubSpot sends is dropped. */
@@ -162,6 +206,7 @@ function payloadFor(object: HubSpotObject, p: Record<string, unknown>, recordId:
  */
 export function hubSpotEvents(object: HubSpotObject, record: HubSpotRecord, links: HubSpotLinks, receivedAt: string): HubSpotBrainEvent[] {
   if (!record || typeof record !== "object") return [];
+  if (object === "quotes") return hubSpotQuoteEvents(record, links, receivedAt);
   const recordId = id(record.id);
   if (!recordId) return [];
   const occurredAt = hubSpotModified(object, record);
@@ -189,6 +234,10 @@ export function hubSpotDeletionEvents(object: HubSpotObject, records: unknown, r
     const recordId = r && typeof r === "object" ? id(r.id) : undefined;
     if (!recordId) return [];
     const at = hubSpotTime(r.archivedAt) ?? hubSpotTime(r.updatedAt);
+    if (object === "quotes") {
+      const removed = systemQuoteRemoved({ source: "hubspot", kind: "quote", id: recordId }, at);
+      return [event(removed.key, removed.type, removed.occurredAt, receivedAt, removed.payload)];
+    }
     return [event(`${entity}:${recordId}:deleted:${at ? Date.parse(at) : 0}`, "crm.record_deleted", at, receivedAt, { recordId: hubSpotRef(entity, recordId), entity })];
   });
 }

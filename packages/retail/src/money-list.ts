@@ -297,7 +297,7 @@ export interface MoneyListInput {
    * The custom deal funnel's follow-ups and the rates they were valued with, or null (or absent) when the instance has
    * no funnel. A lead the funnel follows up (it has a quote, or is listed for one) isn't also listed as gone quiet.
    */
-  customFunnel?: { followUps: readonly CustomFollowUp[]; rates: Readonly<Record<CustomRateName, CustomRate>>; quotedLeadIds: readonly string[] } | null;
+  customFunnel?: { followUps: readonly CustomFollowUp[]; rates: Readonly<Record<CustomRateName, CustomRate>>; quotedLeadIds: readonly string[]; quotedDealRefs?: readonly string[] } | null;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
@@ -881,6 +881,8 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
 
   // CRM deals set to close soon, or just past their close date and still open.
   const deals = latestEvents(input.deals.events, "dealId");
+  // A deal with a quote synced from its CRM is listed once, as the quote's follow-up.
+  const quotedDeals = new Set(input.customFunnel?.quotedDealRefs ?? []);
   if (input.deals.events.length) seen("deal_closing");
   for (const e of deals) {
     const p = e.payload;
@@ -893,6 +895,7 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     if (Number.isNaN(closeMs) || closeMs > now + DEAL_CLOSING_DAYS * DAY_MS || closeMs < now - DEAL_LATE_DAYS * DAY_MS) continue;
     const contacts = Array.isArray(p.contactIds) ? (p.contactIds as unknown[]).flatMap((c) => str(c) ?? []) : [];
     const id = str(p.dealId)!;
+    if (quotedDeals.has(id)) continue;
     drafts.push({
       source: "deal_closing",
       key: `${id}:${close}`,

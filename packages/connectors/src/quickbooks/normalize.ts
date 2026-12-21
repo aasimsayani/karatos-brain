@@ -10,11 +10,23 @@
  *
  * Each change to an entity raises its SyncToken, so a key of entity, id and
  * SyncToken stores every version once, and a replay is a duplicate.
+ *
+ * Estimates are the store's quotes. They become the custom orders
+ * department's quote events (custom_quote.sent and custom_quote.status_changed,
+ * see @karatos/core's systemQuoteEvents), keyed by what they record so a
+ * re-read of an unchanged estimate adds nothing. An invoice made from an
+ * estimate is also a custom order (custom_order.created) named after the
+ * estimate, and the connector adds each payment applied to one as
+ * custom_order.payment_received, so the funnel follows an estimate through
+ * to its deposit.
  */
+import { systemQuoteEvents, systemQuoteRemoved, type SystemQuoteEvent, type SystemQuoteState } from "@karatos/core";
 
 /** Entities the connector reads, in the order the historical import reads them. */
-export const QUICKBOOKS_ENTITIES = ["Account", "Customer", "Vendor", "Invoice", "Bill", "Payment", "JournalEntry"] as const;
+export const QUICKBOOKS_ENTITIES = ["Account", "Customer", "Vendor", "Estimate", "Invoice", "Bill", "Payment", "JournalEntry"] as const;
 export type QuickBooksEntity = (typeof QUICKBOOKS_ENTITIES)[number];
+/** The entities kept in the books' own shape; estimates become quotes instead. */
+export type QuickBooksBookEntity = Exclude<QuickBooksEntity, "Estimate">;
 
 /** Name lists: QuickBooks returns only active ones unless asked, and their history isn't dated by a transaction. */
 export const QUICKBOOKS_NAME_LISTS: readonly QuickBooksEntity[] = ["Account", "Customer", "Vendor"];
@@ -48,6 +60,7 @@ const SNAKE: Record<QuickBooksEntity, string> = {
   Account: "account",
   Customer: "customer",
   Vendor: "vendor",
+  Estimate: "estimate",
   Invoice: "invoice",
   Bill: "bill",
   Payment: "payment",
@@ -96,7 +109,7 @@ function linked(record: QuickBooksRecord) {
   );
 }
 
-function payloadFor(entity: QuickBooksEntity, r: QuickBooksRecord): { type: string; payload: Record<string, unknown> } {
+function payloadFor(entity: QuickBooksBookEntity, r: QuickBooksRecord): { type: string; payload: Record<string, unknown> } {
   const id = r.Id!;
   const currency = text(r.CurrencyRef?.value, 3);
   switch (entity) {
@@ -198,7 +211,7 @@ function payloadFor(entity: QuickBooksEntity, r: QuickBooksRecord): { type: stri
  * there is nothing to key it by; one with no LastUpdatedTime has no
  * occurredAt and is dead-lettered with the raw record kept.
  */
-export function quickBooksEvent(entity: QuickBooksEntity, record: QuickBooksRecord, receivedAt: string): QuickBooksBrainEvent | null {
+export function quickBooksEvent(entity: QuickBooksBookEntity, record: QuickBooksRecord, receivedAt: string): QuickBooksBrainEvent | null {
   if (!record || typeof record.Id !== "string" || !/^[A-Za-z0-9-]{1,40}$/.test(record.Id)) return null;
   const occurredAt = isoTime(record.MetaData?.LastUpdatedTime);
   if (record.status === "Deleted") {
@@ -209,8 +222,107 @@ export function quickBooksEvent(entity: QuickBooksEntity, record: QuickBooksReco
   return event(`${SNAKE[entity]}:${record.Id}:${version}`, type, occurredAt, receivedAt, payload);
 }
 
+const ID = /^[A-Za-z0-9-]{1,40}$/;
+const usableId = (record: QuickBooksRecord | null | undefined): record is QuickBooksRecord & { Id: string } => !!record && typeof record.Id === "string" && ID.test(record.Id);
+
+/** The transactions linked to a record itself (not to one of its lines): an estimate's invoice, an invoice's estimate. */
+export function quickBooksLinkedTxns(record: QuickBooksRecord, type: string): string[] {
+  const list = Array.isArray(record.LinkedTxn) ? (record.LinkedTxn as { TxnId?: unknown; TxnType?: unknown }[]) : [];
+  return [...new Set(list.flatMap((t) => (t && t.TxnType === type && typeof t.TxnId === "string" && ID.test(t.TxnId) ? [t.TxnId] : [])))];
+}
+
+/**
+ * Where an estimate stands, as the funnel counts it. Accepted is accepted; Rejected is declined; Closed is accepted
+ * when an invoice was made from it and declined otherwise (closed out with no sale). An estimate an invoice was made
+ * from is accepted whatever its status says. A Pending estimate still waiting to be emailed or printed (NeedToSend or
+ * NeedToPrint, and neither EmailSent nor PrintComplete) hasn't gone to the customer: a draft. Any other Pending
+ * estimate was given to the customer and is open.
+ */
+export function quickBooksEstimateState(r: QuickBooksRecord): SystemQuoteState {
+  if (quickBooksLinkedTxns(r, "Invoice").length > 0) return "accepted";
+  if (r.TxnStatus === "Accepted") return "accepted";
+  if (r.TxnStatus === "Rejected" || r.TxnStatus === "Closed") return "declined";
+  const delivered = r.EmailStatus === "EmailSent" || r.PrintStatus === "PrintComplete";
+  const waiting = r.EmailStatus === "NeedToSend" || r.PrintStatus === "NeedToPrint";
+  return waiting && !delivered ? "draft" : "open";
+}
+
+function fromQuote(e: SystemQuoteEvent, receivedAt: string): QuickBooksBrainEvent {
+  return event(e.key, e.type, e.occurredAt, receivedAt, e.payload);
+}
+
+/** The quote events for one estimate. A deleted one, read from change data capture, is kept as declined. */
+export function quickBooksEstimateEvents(r: QuickBooksRecord, receivedAt: string): QuickBooksBrainEvent[] {
+  if (!usableId(r)) return [];
+  const quote = { source: "quickbooks", kind: "estimate", id: r.Id };
+  if (r.status === "Deleted") return [fromQuote(systemQuoteRemoved(quote, isoTime(r.MetaData?.LastUpdatedTime)), receivedAt)];
+  const customer = ref(r.CustomerRef);
+  // Emailed: when it went out. Otherwise it was printed or handed over, so when it was made.
+  const delivery = (r.DeliveryInfo ?? {}) as { DeliveryTime?: unknown };
+  const sentAt = (r.EmailStatus === "EmailSent" ? isoTime(delivery.DeliveryTime) : undefined) ?? isoTime(r.MetaData?.CreateTime);
+  return systemQuoteEvents({
+    ...quote,
+    state: quickBooksEstimateState(r),
+    customerId: customer && quickBooksRef("Customer", customer),
+    amountCents: quickBooksCents(r.TotalAmt),
+    sentAt,
+    changedAt: isoTime(r.MetaData?.LastUpdatedTime),
+    expiresOn: date(r.ExpirationDate),
+    description: `QuickBooks estimate ${text(r.DocNumber, 40) || r.Id}`,
+  }).map((e) => fromQuote(e, receivedAt));
+}
+
+/**
+ * An invoice made from an estimate is the custom order the estimate turned into: custom_order.created, once per
+ * invoice, naming the estimate, for the invoice's total and due by its due date. Nothing for any other invoice, or one
+ * with no customer, total or date.
+ */
+export function quickBooksCustomOrderEvent(r: QuickBooksRecord, receivedAt: string): QuickBooksBrainEvent | null {
+  if (!usableId(r) || r.status === "Deleted") return null;
+  const estimate = quickBooksLinkedTxns(r, "Estimate").sort()[0];
+  const customer = ref(r.CustomerRef);
+  const cents = quickBooksCents(r.TotalAmt);
+  const dueBy = date(r.DueDate) ?? date(r.TxnDate);
+  if (!estimate || !customer || cents === null || cents <= 0 || !dueBy) return null;
+  return event(`invoice:${r.Id}:custom_order`, "custom_order.created", isoTime(r.MetaData?.CreateTime), receivedAt, {
+    orderId: quickBooksRef("Invoice", r.Id),
+    customerId: quickBooksRef("Customer", customer),
+    description: `QuickBooks invoice ${text(r.DocNumber, 40) || r.Id}`,
+    quotedCents: cents,
+    dueBy,
+    quoteId: quickBooksRef("Estimate", estimate),
+  });
+}
+
+/** The invoices a payment is applied to, from its lines. */
+export function quickBooksPaidInvoices(r: QuickBooksRecord): string[] {
+  return [...new Set(linked(r).flatMap((t) => (t.type === "Invoice" && ID.test(t.id) ? [t.id] : [])))];
+}
+
+/**
+ * custom_order.payment_received for each line of a payment applied to an invoice made from an estimate
+ * (`fromEstimates` holds those invoices' ids), once per payment and invoice, dated when the payment was recorded.
+ */
+export function quickBooksCustomPaymentEvents(r: QuickBooksRecord, fromEstimates: ReadonlySet<string>, receivedAt: string): QuickBooksBrainEvent[] {
+  if (!usableId(r) || r.status === "Deleted") return [];
+  const byInvoice = new Map<string, number>();
+  for (const t of linked(r)) {
+    if (t.type !== "Invoice" || !fromEstimates.has(t.id) || t.amountCents === null || t.amountCents <= 0) continue;
+    byInvoice.set(t.id, (byInvoice.get(t.id) ?? 0) + t.amountCents);
+  }
+  return [...byInvoice].map(([invoice, cents]) =>
+    event(`payment:${r.Id}:invoice:${invoice}`, "custom_order.payment_received", isoTime(r.MetaData?.CreateTime), receivedAt, { orderId: quickBooksRef("Invoice", invoice), amountCents: cents }),
+  );
+}
+
 /** Every event in one page of query or CDC results for an entity. */
 export function quickBooksEvents(entity: QuickBooksEntity, records: unknown, receivedAt: string): QuickBooksBrainEvent[] {
   if (!Array.isArray(records)) return [];
-  return records.flatMap((r) => quickBooksEvent(entity, r as QuickBooksRecord, receivedAt) ?? []);
+  if (entity === "Estimate") return records.flatMap((r) => quickBooksEstimateEvents(r as QuickBooksRecord, receivedAt));
+  return records.flatMap((r) => {
+    const book = quickBooksEvent(entity, r as QuickBooksRecord, receivedAt);
+    if (!book) return [];
+    const order = entity === "Invoice" ? quickBooksCustomOrderEvent(r as QuickBooksRecord, receivedAt) : null;
+    return order ? [book, order] : [book];
+  });
 }

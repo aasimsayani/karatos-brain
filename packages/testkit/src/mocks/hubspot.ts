@@ -12,7 +12,7 @@ const DOCS = "https://developers.hubspot.com/docs";
 const API = "https://api.hubapi.com";
 const VERSION = "2026-09";
 
-export const HUBSPOT_MOCK_OBJECTS = ["companies", "contacts", "deals", "tickets", "calls", "emails", "meetings", "notes", "tasks"] as const;
+export const HUBSPOT_MOCK_OBJECTS = ["companies", "contacts", "deals", "quotes", "tickets", "calls", "emails", "meetings", "notes", "tasks"] as const;
 type MockObject = (typeof HUBSPOT_MOCK_OBJECTS)[number];
 
 /** The read-only scopes a token holds unless a test asks for others. */
@@ -52,6 +52,7 @@ const DEFAULTS: Record<MockObject, string[]> = {
   contacts: ["firstname", "lastname", "email", "lastmodifieddate", "hs_object_id", "createdate"],
   companies: ["name", "domain", "createdate", "hs_lastmodifieddate", "hs_object_id"],
   deals: ["dealname", "amount", "closedate", "pipeline", "dealstage", "createdate", "hs_lastmodifieddate", "hs_object_id"],
+  quotes: ["hs_createdate", "hs_lastmodifieddate", "hs_object_id"],
   tickets: ["content", "hs_pipeline", "hs_pipeline_stage", "hs_ticket_category", "hs_ticket_priority", "subject", "createdate", "hs_lastmodifieddate", "hs_object_id"],
   calls: ["hs_createdate", "hs_lastmodifieddate", "hs_object_id"],
   emails: ["hs_createdate", "hs_lastmodifieddate", "hs_object_id"],
@@ -113,6 +114,27 @@ export const hubSpotDeal = fixtureBuilder<HubSpotMockRecord>((n) =>
     pipeline: "default",
     dealstage: "appointmentscheduled",
     description: "Synthetic deal description",
+  }),
+);
+
+/**
+ * A quote as search returns it: hs_status (DRAFT, PENDING_APPROVAL, APPROVED,
+ * REJECTED or ACCEPTED, as the quotes guide names them), the amount, the
+ * expiration date, and when it was first sent and last published. hs_title,
+ * hs_terms and hs_comments ride along so tests can check they are dropped.
+ */
+export const hubSpotQuote = fixtureBuilder<HubSpotMockRecord>((n) =>
+  record(String(9500 + n), n, "quotes", {
+    hs_title: `Test quote for Customer ${n}`,
+    hs_terms: "Synthetic terms",
+    hs_comments: "Synthetic comments",
+    hs_status: "APPROVAL_NOT_NEEDED",
+    hs_quote_number: `Q-TEST-${n}`,
+    hs_quote_amount: "3200.00",
+    hs_currency: "USD",
+    hs_expiration_date: notCardLike(synthetic.isoTime(n * 60 + 30 * 1440)),
+    hs_first_sent_date: notCardLike(synthetic.isoTime(n * 60 + 15)),
+    hs_last_published_date: notCardLike(synthetic.isoTime(n * 60 + 10)),
   }),
 );
 
@@ -204,6 +226,7 @@ export function hubSpotDocMock(data: HubSpotMockData): HubSpotMock {
       "List reads take limit up to 100 and answer 400 above that",
       "A list read with archived=true returns only archived records, each with archivedAt, and HubSpot keeps them there for 90 days",
       "Batch association reads answer only for ids that have associations, and return every association of each id in one response (the docs show no per-record paging)",
+      "Quote search, archived list and quote association reads work as they do for deals; quotes need crm.objects.quotes.read (the scopes page) and answer 403 without it",
       "A 10-second limit's 429 carries policyName TEN_SECONDLY_ROLLING, a daily one DAILY, and search's own limit names no policy; none sends Retry-After",
     ],
     routes: [
@@ -248,6 +271,7 @@ export function hubSpotDocMock(data: HubSpotMockData): HubSpotMock {
           if (!authorized(request)) return unauthorized();
           const object = objectOf(params.object);
           if (!object) return error(404, "OBJECT_NOT_FOUND", "Unable to infer object type");
+          if (object === "quotes" && !(data.scopes ?? HUBSPOT_MOCK_READ_SCOPES).includes("crm.objects.quotes.read")) return error(403, "MISSING_SCOPES", "This app hasn't been granted all required scopes to make this call.");
           const busy = limited();
           if (busy) return busy;
           const body = JSON.parse(request.body || "{}") as Record<string, unknown>;
