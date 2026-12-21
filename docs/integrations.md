@@ -200,6 +200,8 @@ Used by: R is retail, W is wholesale, M is manufacturing. Test with says how we 
 | Pinterest | R, M | Public API | Free sandbox | No | Built (Connects a Pinterest business account through an app the store owns, holding boards:read, pins:read and user_accounts:read only; the connector stops if the token holds anything more. Its only API requests are the Pin list and two analytics reads. Pinterest's analytics reach back 90 days, so the first import reads 90 days of metrics and every Pin) |
 | TikTok | R | Public API | Free sandbox | No | Built (Connects the store's own TikTok account through an app the store owns, holding user.info.basic, user.info.stats and video.list only; the connector stops if the token holds anything more. Its only API requests are the profile read and the video list) |
 | TikTok Ads | R | Public API | Free sandbox | No | Built (Connects with a long-lived advertiser token from a TikTok developer app made with read scopes only (Ad Account Information and Reporting). Its only API request is the report read for the one advertiser in the settings, built from one fixed report. No changelog page outside the browser-only developer portal; the nightly sandbox run catches API changes) |
+| Pinterest Ads | R | Public API | Free sandbox | No | Built (Connects the store's Pinterest ad account through the same Pinterest app as the Pinterest connector, with its own refresh token holding ads:read only; the connector stops if the token holds ads:write or any other scope. Its only API requests are GETs of the ad account, its campaign list and its campaign analytics. Pinterest's campaign analytics reach back 90 days, so the first import reads 90 days. Its API changes are in the Pinterest changelog, already watched for the Pinterest connector) |
+| Microsoft Advertising (Bing Ads) | R | Public API | Free sandbox | No | Built (Connects through a Microsoft Entra app the store owns, a developer token and a Microsoft Advertising user with the read-only Viewer role. Microsoft's one API scope, msads.manage, can change campaigns, so the client keeps the connection read-only: its only requests are the Reporting service's report submit and poll for the one account in the settings, built from one fixed report, and the download of the report file) |
 | ChatGPT Ads | R | Partner | Unknown | No | Planned (Campaign spend, clicks and results from OpenAI's ChatGPT Ads Manager (self-serve in the US since May 2026). No public reporting API yet; reach is through ad-platform partners or a Manager export, so ads can be judged by the sales they bring.) |
 | Metricool | R | Public API | Paid account | No | Planned (Scheduled and published posts with their reach and engagement across Instagram, TikTok, Facebook, Pinterest and the rest. The API comes with the Advanced plan and up.) |
 | Yext | R | Public API | Free sandbox | No | Built (Connects with an API key of a Yext app the store owns, which should hold read access to Entities, Reviews, Listings and Analytics only. Its only API requests are three GETs (the location, review and listing lists) and one POST that asks Analytics for a report. Listings and analytics are on by default; without access to either, that stream is skipped with one notice and locations and reviews are still read. No public API changelog found; the docs watch follows the doc pages the mock was built from) |
@@ -444,6 +446,7 @@ A request for a path or method the docs don't list throws `UndocumentedRequestEr
 - Mailchimp's ping, audience, member, campaign and campaign report reads (Marketing API 3.0)
 - The Graph API's Page conversations, conversation and message reads (v26.0) for Messenger and Instagram DMs, with WhatsApp webhook fixtures
 - Meta's Marketing API ad account insights and `/me/permissions` (Graph API v26.0), enforcing the token, ads_read, the ad account, campaign level by day, the fields and cursors tied to their read
+- Microsoft Advertising's Reporting service (Bing Ads API v13, REST) report submit, poll and download with the Microsoft identity platform's token refresh, enforcing the client credentials, the scope, the developer token, customer and account headers, the report type, columns, scope, custom range, complete-data rule and the zip file
 - Microsoft's client credentials sign-in and Microsoft Graph's driveItem delta and content download (v1.0)
 - Microsoft's client credentials sign-in and Microsoft Graph's message and calendar view deltas (v1.0) for one mailbox, enforcing Mail.ReadBasic's hidden fields, the RBAC scope, state tokens and the calendar window
 - Microsoft's client credentials sign-in and Microsoft Graph's listings of one team's channels, channel messages and replies (v1.0), enforcing the team the app is installed in, page sizes, skip tokens and the reply expansion
@@ -454,6 +457,7 @@ A request for a path or method the docs don't list throws `UndocumentedRequestEr
 - Notion's search, retrieve data source, query data source, block children, retrieve block, retrieve page, retrieve page property item and retrieve database endpoints (API version 2026-03-11)
 - Quo's List calls and List messages
 - Pinterest's API v5 Pin list, account analytics, top Pins and Pin creation with its OAuth refresh, enforcing the client credentials, each token's scopes, the 90-day analytics window, page sizes, metrics and bookmarks tied to their list
+- Pinterest's API v5 ad account, campaign list and campaign analytics with its OAuth refresh, enforcing the client credentials, ads:read, the one ad account, the 90-day analytics window, 250 campaigns a read, columns, granularity, attribution windows, page sizes and bookmarks tied to their list
 - Plaid's accounts, transactions sync, Item and webhook verification key endpoints (API version 2020-09-14), with webhooks signed the way Plaid signs them
 - QuickBooks Online's query and change data capture endpoints with Intuit's token refresh (minor version 75)
 - Ramp's token and card transactions endpoints (Developer API v1)
@@ -486,7 +490,7 @@ A request for a path or method the docs don't list throws `UndocumentedRequestEr
 - Zendesk's OAuth token refresh and its cursor-based ticket and user exports
 - Zoom's Server-to-Server OAuth token, meeting history and meeting participant reports (API v2)
 
-Where a vendor has a free sandbox (Affirm, Airtable, Amazon (Selling Partner API), Asana, Aurora Payments, Authorize.net, Avalara AvaTax, BigCommerce, BILL, Calendly, Clover, Custom forms, Docusign, Dropbox, eBay, FedEx, GIA Report Results, Gmail, Google Ads, Google Analytics 4, Google Workspace and Drive, Gusto, HubSpot, Klarna, Klaviyo, Lightspeed Retail, Lightspeed Retail R-Series, Mailchimp, Instagram DMs, Facebook Messenger and WhatsApp Business, Meta Ads, Microsoft OneDrive and SharePoint files, Monday.com, Notion, Pinterest, Plaid, QuickBooks Online, Ramp, Slack, Sola Payments (formerly Cardknox), Square, TikTok, TikTok Ads, Trello, UPS, Wix, WooCommerce, Xero and Yext so far), its mock is a stand-in until a developer account is set up for the nightly run.
+Where a vendor has a free sandbox (Affirm, Airtable, Amazon (Selling Partner API), Asana, Aurora Payments, Authorize.net, Avalara AvaTax, BigCommerce, BILL, Calendly, Clover, Custom forms, Docusign, Dropbox, eBay, FedEx, GIA Report Results, Gmail, Google Ads, Google Analytics 4, Google Workspace and Drive, Gusto, HubSpot, Klarna, Klaviyo, Lightspeed Retail, Lightspeed Retail R-Series, Mailchimp, Instagram DMs, Facebook Messenger and WhatsApp Business, Meta Ads, Microsoft Advertising (Bing Ads), Microsoft OneDrive and SharePoint files, Monday.com, Notion, Pinterest, Pinterest Ads, Plaid, QuickBooks Online, Ramp, Slack, Sola Payments (formerly Cardknox), Square, TikTok, TikTok Ads, Trello, UPS, Wix, WooCommerce, Xero and Yext so far), its mock is a stand-in until a developer account is set up for the nightly run.
 
 <!-- registry:mocks:end -->
 
@@ -2297,6 +2301,34 @@ Spot prices for gold, silver, platinum and palladium from [Metals-API](https://m
 
 **Testing.** The tests use a stand-in for the API built from its documentation, with synthetic prices. For the nightly sandbox run, sign up for a free Metals-API account and add its key as the `SANDBOX_METALS_API_KEY` GitHub Actions secret. The run reads a week of history to stay within the free plan's allowance.
 
+### Microsoft Advertising (Bing Ads)
+
+Reads one Microsoft Advertising account's campaign performance by day through the Reporting service (Bing Ads API v13, REST), so marketing return can set Bing spend against the orders it brings. Microsoft offers one API scope, `msads.manage`, and it can change campaigns, so the client keeps the connection read-only: its only requests are the report submit (`GenerateReport/Submit`) and poll (`GenerateReport/Poll`) for the account in the settings, built from one fixed report, the download of the report file, and the token refresh. It never calls the Campaign Management, Bulk or Customer Management services. The setup asks for a user with the **Viewer** role, which Microsoft documents as read-only, so Microsoft itself would turn down a change if one were ever sent.
+
+| Setting | What it is |
+| --- | --- |
+| `MICROSOFT_ADS_CLIENT_ID`, `MICROSOFT_ADS_CLIENT_SECRET` | A Microsoft Entra web app the store owns |
+| `MICROSOFT_ADS_REFRESH_TOKEN` | From a Viewer user's consent with `https://ads.microsoft.com/msads.manage` and `offline_access` |
+| `MICROSOFT_ADS_DEVELOPER_TOKEN` | The developer token from Microsoft Advertising's developer settings |
+| `MICROSOFT_ADS_CUSTOMER_ID` | The manager account (`cid`) the user works from |
+| `MICROSOFT_ADS_ACCOUNT_ID` | The ad account's identifier (`aid`), not its account number |
+| `MICROSOFT_ADS_ENVIRONMENT` | `production` (the default) or `sandbox` |
+| `MICROSOFT_ADS_REPORT_TIME_ZONE` | Optional: the report's time zone as Microsoft names it, such as `EasternTimeUSCanada`; Microsoft's default is `PacificTimeUSCanadaTijuana` |
+
+**What it reads.** One `CampaignPerformanceReportRequest`, `Daily`, for a 31-day window at a time, as CSV with column names and without Microsoft's header and footer lines: `TimePeriod`, `AccountId`, `CampaignId`, `CampaignName`, `CampaignStatus`, `CurrencyCode`, `Impressions`, `Clicks`, `Spend`, `ConversionsQualified` (Microsoft's replacement for the deprecated `Conversions`) and `Revenue`. The client submits the report, polls it (waiting 1 second, then longer, up to about 10 minutes in all), and downloads the zip file the poll points to. The file is read with the repo's own zip reader (`packages/connectors/src/files/zip.ts`), which turns down anything it can't read safely, so there is no new dependency. A report with no rows has no download link and is read as empty. The download link is signed by Microsoft and on a domain Microsoft says may change, so nothing of the store's goes with it: no header but `accept`, and only over https.
+
+The historical import reads two years, up to today (the date in UTC, which in the evening in the Americas is a day ahead of the report's time zone; the report then simply has no rows for it yet). Each later sync reads again from 30 days before the last day the previous pass read, since Microsoft keeps attributing conversions to past clicks, and some invalid-traffic adjustments take a week or more. `ReturnOnlyCompleteData` stays off, as Microsoft won't take it for a range that holds today; the days read again pick up the final figures.
+
+**Privacy.** Reports are totals by campaign and day, so nothing names a person. Campaign names are cut short, and one holding an @ is dropped.
+
+**Rate limits and errors.** HTTP 429 or code 117 (`CallRateExceeded`) waits the 60 seconds Microsoft asks for, and a 5xx waits doubling from a second, three times, before the error goes to the sync runner, which resumes from its checkpoint next time. A 401 renews the access token once. Code 105 means the access token or developer token is wrong for the environment, and 106 that the user can't reach the customer and account. A report Microsoft marks `Error`, or one still pending after the polls, is asked for again on the next sync. Microsoft's own messages are never shown, only its codes.
+
+**Writes.** Pausing a campaign and changing its budget are declared, so they can be gated and audited, and both are turned off. Each needs a named person's approval and is capped at five a day.
+
+**Events.** `ads.campaign_reported`, the same event the other ad connectors give, one per campaign and day, with spend and revenue in cents of the account's currency and `ConversionsQualified` as `conversions`. Each is keyed by its day, its campaign and a digest of its numbers, so a revised row is stored as a new version and an unchanged one is a duplicate. A row without a campaign ID or a day that reads, or for another account, is dead-lettered. In [marketing return](../marketing-return.md) its spend is the **Microsoft Ads** channel, beside the orders the store traced to it (`msclkid` click IDs, and visits tagged `utm_source=bing` with a paid medium such as `cpc`).
+
+**Testing.** The tests run against a mock built from Microsoft's Reporting reference (`packages/testkit/src/mocks/microsoft_ads.ts`), which checks the client credentials and scope, the developer token, customer and account headers, the report type, columns, scope, custom range and complete-data rule, the poll and the zip file. For the nightly run, make a Microsoft Advertising sandbox customer and account, consent to a test Entra app as its sandbox user, and add `SANDBOX_MICROSOFT_ADS_CLIENT_ID`, `SANDBOX_MICROSOFT_ADS_CLIENT_SECRET`, `SANDBOX_MICROSOFT_ADS_REFRESH_TOKEN`, `SANDBOX_MICROSOFT_ADS_CUSTOMER_ID` and `SANDBOX_MICROSOFT_ADS_ACCOUNT_ID` as GitHub Actions secrets; the check uses Microsoft's universal sandbox developer token. The sandbox makes test data only for the day an entity was added or changed.
+
 ### Microsoft OneDrive and SharePoint files
 
 Reads Microsoft Graph (v1.0) for one document library the store chooses, such as a SharePoint site's Documents: its files and folders, then every change, so a department can see a new statement, invoice, appraisal or design file land without anyone moving it. The connector signs in as its own app with a client secret, so nobody signs in again.
@@ -2589,6 +2621,30 @@ Reads one Pinterest business account's Pins and analytics through Pinterest's AP
 **Writes.** Creating a Pin for a product, with its photo and a link to its page, is declared so it can be gated and audited, and is turned off. It needs a named person's approval. Turning it on would also need a token with `pins:write` and `boards:write`, which the connector stops on today.
 
 **Testing.** The tests run against a mock built from Pinterest's OpenAPI description (`packages/testkit/src/mocks/pinterest.ts`), which checks the client credentials, the refresh token rotation, each token's scopes, the 90-day analytics window, page sizes, metrics and that a bookmark belongs to its list. Pinterest's sandbox doesn't serve analytics, so for the nightly run connect a test business account to a developer app with the three read scopes and add `SANDBOX_PINTEREST_CLIENT_ID`, `SANDBOX_PINTEREST_CLIENT_SECRET` and `SANDBOX_PINTEREST_REFRESH_TOKEN` as GitHub Actions secrets.
+
+### Pinterest Ads
+
+Reads one Pinterest ad account's campaigns and their analytics by day through Pinterest's API (v5), so marketing return can set Pinterest spend against the orders it brings. Read-only two ways over: the connection holds `ads:read` and nothing that writes (the connector stops if the token holds `ads:write` or any scope but `ads:read` and `user_accounts:read`), and the client's only requests are GETs of the ad account, its campaign list and its campaign analytics, for the ad account in the settings, with parameters it builds itself.
+
+| Setting | What it is |
+| --- | --- |
+| `PINTEREST_CLIENT_ID`, `PINTEREST_CLIENT_SECRET` | The store's Pinterest app, the same one the [Pinterest](#pinterest) connector uses |
+| `PINTEREST_ADS_REFRESH_TOKEN` | A refresh token of its own, from a user who can see the ad account, with only `ads:read` |
+| `PINTEREST_ADS_AD_ACCOUNT_ID` | The ad account's numeric ID |
+
+**What it reads.** The ad account (for its currency), every campaign that can have spend (`ACTIVE`, `PAUSED` and `ARCHIVED`, 250 a page), then `campaigns/analytics` by day for 250 campaigns a read: `SPEND_IN_MICRO_DOLLAR`, paid impressions (`IMPRESSION_1`), paid Pin clicks (`CLICKTHROUGH_1`), and the checkouts Pinterest attributes to the ads (`TOTAL_CHECKOUT`) with their value (`TOTAL_CHECKOUT_VALUE_IN_MICRO_DOLLAR`). The attribution windows are said out loud, Pinterest's defaults: 30 days after a click or an engagement, 1 day after a view, reported on the day of the ad action.
+
+**Lookback.** Pinterest's campaign analytics reach back 90 days before today, in UTC, and a read covers at most 90 days. So the historical import reads those 90 days, and history older than that never reaches the instance; durable history keeps what was read past the raw-data window. Each later sync reads again from 30 days before the last day the previous pass read, never further back than Pinterest keeps, since checkouts keep being attributed to past clicks. A pass resumed after days off starts at the oldest day Pinterest still has.
+
+**Privacy.** Analytics are totals by campaign and day, so nothing names a person. Campaign names are cut short, and one holding an @ is dropped.
+
+**Rate limits and errors.** A 429 or a 5xx is retried three times, after Pinterest's `Retry-After` or doubling from a second, before the error goes to the sync runner, which resumes from its checkpoint next time. A 401 renews the access token once. A 403 means the connected user doesn't own the ad account or hold the Admin, Analyst or Campaign Manager role on it; a 404 means the ad account ID is wrong.
+
+**Writes.** Pausing a campaign and changing its spend cap are declared, so they can be gated and audited, and both are turned off. Each needs a named person's approval and is capped at five a day. Turning them on would also need `ads:write`, which isn't requested.
+
+**Events.** `ads.campaign_reported`, the same event Google Ads, Meta Ads and TikTok Ads give, one per campaign and day, with spend and checkout value in cents of the ad account's currency, checkouts as `conversions`, and days in UTC. Each is keyed by its day, its campaign and a digest of its numbers, so a revised row is stored as a new version and an unchanged one is a duplicate. A row without a campaign ID or a day that reads is dead-lettered. In [marketing return](../marketing-return.md) its spend is the **Pinterest Ads** channel, beside the orders the store traced to it (`epik` click IDs and paid Pinterest tags); unpaid Pinterest stays its own channel.
+
+**Testing.** The tests run against a mock built from Pinterest's OpenAPI description (`packages/testkit/src/mocks/pinterest_ads.ts`), which checks the client credentials, `ads:read`, the one ad account, the 90-day window, 250 campaigns a read, the columns, granularity and attribution windows, page sizes and bookmarks. Pinterest's sandbox doesn't serve analytics, so the nightly run reads a test ad account through the real API once `SANDBOX_PINTEREST_ADS_REFRESH_TOKEN` and `SANDBOX_PINTEREST_ADS_AD_ACCOUNT_ID` are set with the test app's `SANDBOX_PINTEREST_ADS_CLIENT_ID` and `SANDBOX_PINTEREST_ADS_CLIENT_SECRET`.
 
 ### PIRO
 

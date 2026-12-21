@@ -10,7 +10,8 @@ import type { StoreHours } from "./store-hours.js";
  * for the last 7 and 28 whole days against the period before each:
  *
  * - spend, clicks and the platform's own conversions from each ad connector
- *   (Google Ads, Meta Ads, TikTok Ads), per channel and per campaign;
+ *   (Google Ads, Meta Ads, TikTok Ads, Pinterest Ads and Microsoft Ads), per
+ *   channel and per campaign;
  * - online orders the store recorded, each credited to one channel from
  *   where its visit came from (the UTM tags, an ad click ID or the referring
  *   site the storefront kept, see the connectors' attribution.ts), with
@@ -68,6 +69,8 @@ export type MarketingChannelId =
   | "google_ads"
   | "meta_ads"
   | "tiktok_ads"
+  | "pinterest_ads"
+  | "microsoft_ads"
   | "other_paid"
   | "email"
   | "sms"
@@ -92,10 +95,12 @@ export const MARKETING_CHANNELS: readonly MarketingChannelInfo[] = [
   { id: "google_ads", label: "Google Ads", paid: true, adSource: "google_ads" },
   { id: "meta_ads", label: "Meta Ads", paid: true, adSource: "meta_ads" },
   { id: "tiktok_ads", label: "TikTok Ads", paid: true, adSource: "tiktok_ads" },
+  { id: "pinterest_ads", label: "Pinterest Ads", paid: true, adSource: "pinterest_ads" },
+  { id: "microsoft_ads", label: "Microsoft Ads", paid: true, adSource: "microsoft_ads" },
   { id: "other_paid", label: "Other paid ads", paid: true },
   { id: "email", label: "Email", paid: false },
   { id: "sms", label: "Text messages", paid: false },
-  { id: "pinterest", label: "Pinterest", paid: false },
+  { id: "pinterest", label: "Pinterest, unpaid", paid: false },
   { id: "organic_search", label: "Search, unpaid", paid: false },
   { id: "social", label: "Social, unpaid", paid: false },
   { id: "referral", label: "Other websites", paid: false },
@@ -112,7 +117,7 @@ export function adChannelOf(source: string): MarketingChannelId {
 }
 
 /** What a platform is called in the text. */
-const PLATFORM_LABELS: Readonly<Record<string, string>> = { google_ads: "Google Ads", meta_ads: "Meta Ads", tiktok_ads: "TikTok Ads", klaviyo: "Klaviyo", mailchimp: "Mailchimp", google_analytics: "Google Analytics" };
+const PLATFORM_LABELS: Readonly<Record<string, string>> = { google_ads: "Google Ads", meta_ads: "Meta Ads", tiktok_ads: "TikTok Ads", pinterest_ads: "Pinterest Ads", microsoft_ads: "Microsoft Ads", klaviyo: "Klaviyo", mailchimp: "Mailchimp", google_analytics: "Google Analytics" };
 const platformLabel = (source: string) => PLATFORM_LABELS[source] ?? source;
 
 /** Mediums that mark a paid visit. One starting with "paid" counts too. */
@@ -196,9 +201,9 @@ const isPaidMedium = (medium: string) => PAID_MEDIUMS.has(medium) || medium.star
 
 /**
  * The one channel a visit is credited to. In order: an ad platform's click ID (gclid, gbraid and wbraid are Google
- * Ads, ttclid TikTok Ads, epik Pinterest, msclkid and the rest other paid ads); an email or text medium or source;
- * the UTM source with a paid medium (Google Ads, Meta Ads, TikTok Ads, Pinterest, or other paid ads) or without one
- * (search, social or another website); fbclid alone, which Meta adds to every click, paid or not, as social; the
+ * Ads, ttclid TikTok Ads, epik Pinterest Ads, msclkid Microsoft Ads, and the rest other paid ads); an email or text
+ * medium or source; the UTM source with a paid medium (Google Ads, Meta Ads, TikTok Ads, Pinterest Ads, Microsoft Ads
+ * for Bing or Microsoft, or other paid ads) or without one (search, social, unpaid Pinterest or another website); fbclid alone, which Meta adds to every click, paid or not, as social; the
  * referring site; and a visit with none of these as direct. With nothing at all to go on, the order is unattributed.
  */
 export function classifyVisit(v: VisitSource): MarketingChannelId {
@@ -207,8 +212,9 @@ export function classifyVisit(v: VisitSource): MarketingChannelId {
   const click = (v.clickId ?? "").toLowerCase();
   if (click === "gclid" || click === "gbraid" || click === "wbraid") return "google_ads";
   if (click === "ttclid") return "tiktok_ads";
-  if (click === "epik") return "pinterest";
-  if (click === "msclkid" || click === "twclid" || click === "li_fat_id") return "other_paid";
+  if (click === "epik") return "pinterest_ads";
+  if (click === "msclkid") return "microsoft_ads";
+  if (click === "twclid" || click === "li_fat_id") return "other_paid";
   if (EMAIL_MEDIUMS.has(medium) || EMAIL_SOURCES.has(source)) return "email";
   if (SMS_MEDIUMS.has(medium) || SMS_SOURCES.has(source)) return "sms";
   if (source === "(direct)") return "direct";
@@ -219,7 +225,8 @@ export function classifyVisit(v: VisitSource): MarketingChannelId {
       if (family === "google") return "google_ads";
       if (family === "meta") return "meta_ads";
       if (family === "tiktok") return "tiktok_ads";
-      if (family === "pinterest") return "pinterest";
+      if (family === "pinterest") return "pinterest_ads";
+      if (family === "bing") return "microsoft_ads";
       return "other_paid";
     }
     if (family === "google" || family === "bing" || family === "search") return "organic_search";
@@ -1136,7 +1143,7 @@ export function buildMarketingReturn(input: MarketingInput): MarketingReturn {
   const coverage = data.orders.length ? Math.round((recorded / data.orders.length) * 100) / 100 : null;
 
   const missing: string[] = [];
-  if (!sources.ads.length) missing.push(`No ad platform has reported spend for the last ${MARKETING_LOOKBACK_DAYS} days: connect Google Ads, Meta Ads or TikTok Ads to see what ads return.`);
+  if (!sources.ads.length) missing.push(`No ad platform has reported spend for the last ${MARKETING_LOOKBACK_DAYS} days: connect Google Ads, Meta Ads, TikTok Ads, Pinterest Ads or Microsoft Advertising to see what ads return.`);
   if (!data.orders.length) missing.push(`No online orders in the last ${MARKETING_LOOKBACK_DAYS} days, so the store has no sales of its own to trace to a channel.`);
   else if (recorded === 0) missing.push(`None of the ${plural(data.orders.length, "online order")} says where its visit came from, so no order can be traced to a channel: Shopify and WooCommerce record it; other storefronts don't give it.`);
   else if (coverage! < 0.5) missing.push(`Only ${Math.round(coverage! * 100)}% of online orders say where their visit came from, so the orders traced to each channel are a floor.`);

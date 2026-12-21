@@ -153,6 +153,40 @@ describe("durable fields", () => {
   });
 });
 
+describe("Pinterest Ads and Microsoft Ads rows", () => {
+  it("keep the fields marketing return reads, and not the connector's status, objective or time zone", () => {
+    const rows = history().filter((e) => e.type === "ads.campaign_reported" && (e.source === "pinterest_ads" || e.source === "microsoft_ads"));
+    expect(new Set(rows.map((e) => e.source))).toEqual(new Set(["pinterest_ads", "microsoft_ads"]));
+    for (const e of rows) {
+      const kept = keptFor(DURABLE_FIELDS, e.type, e.payload)!;
+      expect(Object.keys(kept).sort(), e.source).toEqual(["accountId", "campaignId", "campaignName", "clicks", "conversionValueCents", "conversions", "costCents", "currency", "day", "impressions"]);
+      expect(kept, e.source).toMatchObject({ day: e.payload.day, costCents: e.payload.costCents, conversionValueCents: e.payload.conversionValueCents });
+    }
+  });
+
+  it("give Pinterest Ads and Microsoft Ads the same spend, return and no-sales runs after retention", () => {
+    const raw = history();
+    const run = (events: readonly StoredEvent[]) =>
+      buildMarketingReturn({
+        organizationId: ORG,
+        generatedAt: NOW,
+        settings: { timeZone: TZ },
+        ads: of(events, ["ads.campaign_reported"]),
+        sales: of(events, ["sale.completed"]),
+        analytics: of(events, ["analytics.traffic_reported"]),
+        email: of(events, ["marketing.campaign_metrics_reported", "campaign.sent"]),
+      });
+    const pick = (r: ReturnType<typeof run>) =>
+      r.last28.current.channels.filter((c) => c.channel === "pinterest_ads" || c.channel === "microsoft_ads").map((c) => ({ channel: c.channel, spendCents: c.spendCents, store: c.store, platforms: c.platforms }));
+    const before = pick(run(raw));
+    expect(before.map((c) => c.channel)).toEqual(["pinterest_ads", "microsoft_ads"]);
+    expect(before.every((c) => (c.spendCents ?? 0) > 0 && c.store.orders > 0 && c.store.roas !== null)).toBe(true);
+    expect(pick(run(retained(raw, DURABLE_FIELDS)))).toEqual(before);
+    // Without durable history the rows past the window are unreadable and the spend falls away.
+    expect(pick(run(retained(raw)))).not.toEqual(before);
+  });
+});
+
 describe("the long-window readers after retention", () => {
   const raw = history();
   const before = answers(raw);

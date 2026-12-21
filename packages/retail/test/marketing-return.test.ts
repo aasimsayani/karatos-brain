@@ -65,8 +65,10 @@ describe("crediting a visit to one channel", () => {
       [{ clickId: "gbraid", utmSource: "newsletter" }, "google_ads"],
       [{ clickId: "wbraid" }, "google_ads"],
       [{ clickId: "ttclid" }, "tiktok_ads"],
-      [{ clickId: "epik" }, "pinterest"],
-      [{ clickId: "msclkid" }, "other_paid"],
+      [{ clickId: "epik" }, "pinterest_ads"],
+      [{ clickId: "EPIK", utmSource: "pinterest", utmMedium: "social" }, "pinterest_ads"],
+      [{ clickId: "msclkid" }, "microsoft_ads"],
+      [{ clickId: "msclkid", utmSource: "bing", utmMedium: "organic" }, "microsoft_ads"],
       [{ clickId: "twclid" }, "other_paid"],
       [{ clickId: "li_fat_id" }, "other_paid"],
       // Meta adds fbclid to every click, paid or not.
@@ -78,8 +80,12 @@ describe("crediting a visit to one channel", () => {
       [{ utmSource: "ig", utmMedium: "paid" }, "meta_ads"],
       [{ utmSource: "facebook_ads", utmMedium: "cpc" }, "meta_ads"],
       [{ utmSource: "tiktok", utmMedium: "paidsocial" }, "tiktok_ads"],
-      [{ utmSource: "pinterest", utmMedium: "cpc" }, "pinterest"],
-      [{ utmSource: "bing", utmMedium: "cpc" }, "other_paid"],
+      [{ utmSource: "pinterest", utmMedium: "cpc" }, "pinterest_ads"],
+      [{ utmSource: "pinterest_ads", utmMedium: "paid_social" }, "pinterest_ads"],
+      [{ utmSource: "pin.it", utmMedium: "paid" }, "pinterest_ads"],
+      [{ utmSource: "bing", utmMedium: "cpc" }, "microsoft_ads"],
+      [{ utmSource: "microsoft", utmMedium: "ppc" }, "microsoft_ads"],
+      [{ utmSource: "bing.com", utmMedium: "paidsearch" }, "microsoft_ads"],
       [{ utmSource: "partner", utmMedium: "display" }, "other_paid"],
       [{ utmSource: "google", utmMedium: "organic" }, "organic_search"],
       [{ utmSource: "duckduckgo" }, "organic_search"],
@@ -148,13 +154,24 @@ describe("crediting a visit to one channel", () => {
     expect(analyticsChannelOf({ channel: "Paid Social" })).toBe("other_paid");
     expect(analyticsChannelOf({ channel: "Organic Search" })).toBe("organic_search");
     expect(analyticsChannelOf({ channel: "Unassigned" })).toBe("unattributed");
+    expect(analyticsChannelOf({ channel: "Paid Search", source: "bing", medium: "cpc" })).toBe("microsoft_ads");
+    expect(analyticsChannelOf({ channel: "Paid Social", source: "pinterest", medium: "paid" })).toBe("pinterest_ads");
+    expect(analyticsChannelOf({ channel: "Organic Social", source: "pinterest", medium: "referral" })).toBe("pinterest");
     expect(analyticsChannelOf({})).toBe("unattributed");
   });
 
   it("maps ad connectors and lead sources to their platform's channel", () => {
-    expect(["google_ads", "meta_ads", "tiktok_ads", "bing_ads"].map(adChannelOf)).toEqual(["google_ads", "meta_ads", "tiktok_ads", "other_paid"]);
+    expect(["google_ads", "meta_ads", "tiktok_ads", "pinterest_ads", "microsoft_ads", "bing_ads", "pinterest"].map(adChannelOf)).toEqual(["google_ads", "meta_ads", "tiktok_ads", "pinterest_ads", "microsoft_ads", "other_paid", "other_paid"]);
     expect(["Instagram", "messenger", " WhatsApp ", "Facebook", "TikTok", "web form", "Gmail"].map(leadSourceChannel)).toEqual(["meta_ads", "meta_ads", "meta_ads", "meta_ads", "tiktok_ads", null, null]);
-    expect(MARKETING_CHANNELS.filter((c) => c.paid).map((c) => c.id)).toEqual(["google_ads", "meta_ads", "tiktok_ads", "other_paid"]);
+    expect(MARKETING_CHANNELS.filter((c) => c.paid).map((c) => [c.id, c.label, c.adSource ?? null])).toEqual([
+      ["google_ads", "Google Ads", "google_ads"],
+      ["meta_ads", "Meta Ads", "meta_ads"],
+      ["tiktok_ads", "TikTok Ads", "tiktok_ads"],
+      ["pinterest_ads", "Pinterest Ads", "pinterest_ads"],
+      ["microsoft_ads", "Microsoft Ads", "microsoft_ads"],
+      ["other_paid", "Other paid ads", null],
+    ]);
+    expect(MARKETING_CHANNELS.find((c) => c.id === "pinterest")).toEqual({ id: "pinterest", label: "Pinterest, unpaid", paid: false });
   });
 });
 
@@ -482,7 +499,7 @@ describe("with little or nothing to go on", () => {
     expect(r.attributionCoverage).toBeNull();
     expect(r.text.split("\n")).toEqual([
       "Marketing return: nothing to go on yet.",
-      "No ad platform has reported spend for the last 56 days: connect Google Ads, Meta Ads or TikTok Ads to see what ads return.",
+      "No ad platform has reported spend for the last 56 days: connect Google Ads, Meta Ads, TikTok Ads, Pinterest Ads or Microsoft Advertising to see what ads return.",
       "No online orders in the last 56 days, so the store has no sales of its own to trace to a channel.",
       "Google Analytics isn't connected, so there is no analytics view beside the store's own figures.",
       "No email tool (Klaviyo, Mailchimp) has reported campaign revenue, so email and text show only the orders the store traced to them.",
@@ -701,12 +718,71 @@ describe("edges the hand-built store doesn't reach", () => {
 
   it("counts orders from a paid channel without a spend connector apart from the paid totals", () => {
     const ads = days("2026-12-01", "2026-12-18").map((d) => adDay("google_ads", "111", "Bridal Search", d, 5000, 0, 0));
-    const r = bare(ads, [sale("2026-12-10", 10_000, GOOGLE), sale("2026-12-11", 30_000, { clickId: "epik", landingPath: "/" }), sale("2026-12-12", 20_000, { clickId: "msclkid", landingPath: "/" })]);
-    // Microsoft Ads is paid, but no connector reports its spend, so its order isn't in the store's return on spend.
-    expect(channel(r, "other_paid")!).toMatchObject({ paid: true, spendCents: null, store: { orders: 1, revenueCents: 20_000, roas: null } });
-    expect(channel(r, "pinterest")!.spendCents).toBeNull();
-    expect(channel(r, "pinterest")!.store).toEqual({ orders: 1, revenueCents: 30_000, roas: null, costPerOrderCents: null, smallSample: true });
+    const r = bare(ads, [
+      sale("2026-12-10", 10_000, GOOGLE),
+      sale("2026-12-11", 30_000, { clickId: "epik", landingPath: "/" }),
+      sale("2026-12-12", 20_000, { clickId: "msclkid", landingPath: "/" }),
+      sale("2026-12-13", 15_000, { clickId: "twclid", landingPath: "/" }),
+      sale("2026-12-14", 5_000, { referrerHost: "pinterest.com", landingPath: "/" }),
+    ]);
+    // Pinterest Ads and Microsoft Ads are paid, but with neither connected no spend is reported, so their orders aren't in the store's return on spend.
+    expect(channel(r, "pinterest_ads")!).toMatchObject({ paid: true, spendCents: null, store: { orders: 1, revenueCents: 30_000, roas: null, costPerOrderCents: null } });
+    expect(channel(r, "microsoft_ads")!).toMatchObject({ paid: true, spendCents: null, store: { orders: 1, revenueCents: 20_000, roas: null } });
+    expect(channel(r, "other_paid")!).toMatchObject({ paid: true, spendCents: null, store: { orders: 1, revenueCents: 15_000, roas: null } });
+    expect(channel(r, "pinterest")!).toMatchObject({ paid: false, spendCents: null, store: { orders: 1, revenueCents: 5_000 } });
     expect(r.last28.current.totals).toMatchObject({ paidOrders: 1, paidRevenueCents: 10_000 });
+  });
+
+  it("sets Pinterest Ads and Microsoft Ads spend against the orders their click IDs and paid tags trace to them", () => {
+    // Last 28 days, 2026-11-21 to 2026-12-18. Pinterest Ads "Bridal boards" spends $30 a day and claims half a checkout
+    // worth $40 a day; Microsoft Ads "Brand terms" spends $20 a day and claims nothing.
+    const period = days("2026-11-21", "2026-12-18");
+    const ads = [...period.map((d) => adDay("pinterest_ads", "626736533506", "Bridal boards", d, 3000, 0.5, 4000)), ...period.map((d) => adDay("microsoft_ads", "804000001", "Brand terms", d, 2000, 0, 0))];
+    const epik = (utmCampaign?: string) => ({ clickId: "epik", landingPath: "/collections/bridal", ...(utmCampaign ? { utmSource: "pinterest", utmMedium: "paid", utmCampaign } : {}) });
+    const sales = [
+      // Six Pinterest Ads orders of $250, three tagged with the campaign; the last on 2026-12-17.
+      ...["2026-11-22", "2026-11-28", "2026-12-03"].map((d) => sale(d, 25_000, epik("bridal-boards"))),
+      ...["2026-12-08", "2026-12-12", "2026-12-17"].map((d) => sale(d, 25_000, epik())),
+      // Two Microsoft Ads orders of $400: one by its click ID, one by a paid Bing tag; none after 2026-12-05.
+      sale("2026-12-01", 40_000, { clickId: "msclkid", landingPath: "/" }),
+      sale("2026-12-05", 40_000, { utmSource: "bing", utmMedium: "cpc", landingPath: "/" }),
+      // An unpaid Pinterest visit stays apart from the ads.
+      sale("2026-12-06", 9_000, { referrerHost: "pinterest.com", landingPath: "/" }),
+    ];
+    const r = bare(ads, sales);
+    const pin = channel(r, "pinterest_ads")!;
+    // $30 x 28 = $840 spend; 6 x $250 = $1,500 traced: ROAS 1500/840 = 1.79, cost per order 84000/6 = 14000.
+    expect([pin.label, pin.paid, pin.spendCents, pin.clicks]).toEqual(["Pinterest Ads", true, 84_000, 28 * 40]);
+    expect(pin.store).toEqual({ orders: 6, revenueCents: 150_000, roas: 1.79, costPerOrderCents: 14_000, smallSample: false });
+    // Pinterest's own claim: 14 checkouts worth $1,120, ROAS 1120/840 = 1.33, $60 a checkout.
+    expect(pin.platforms).toEqual([{ source: "pinterest_ads", label: "Pinterest Ads", conversions: 14, valueCents: 112_000, roas: 1.33, costPerConversionCents: 6000 }]);
+    expect(pin.campaigns.map((c) => [c.campaignId, c.name, c.spendCents, c.store.orders, c.store.revenueCents])).toEqual([["pinterest_ads:campaign:626736533506", "Bridal boards", 84_000, 3, 75_000]]);
+    const ms = channel(r, "microsoft_ads")!;
+    // $20 x 28 = $560 spend; 2 x $400 = $800 traced: ROAS 800/560 = 1.43, cost per order 28000, too few to judge.
+    expect([ms.label, ms.spendCents]).toEqual(["Microsoft Ads", 56_000]);
+    expect(ms.store).toEqual({ orders: 2, revenueCents: 80_000, roas: 1.43, costPerOrderCents: 28_000, smallSample: true });
+    expect(ms.platforms).toEqual([{ source: "microsoft_ads", label: "Microsoft Ads", conversions: 0, valueCents: 0, roas: 0, costPerConversionCents: null }]);
+    expect(channel(r, "pinterest")!).toMatchObject({ paid: false, spendCents: null, store: { orders: 1, revenueCents: 9_000 } });
+    // Paid totals: $1,400 spend against 8 orders and $2,300: ROAS 1.64, $175 an order.
+    expect(r.last28.current.totals).toMatchObject({ spendCents: 140_000, paidOrders: 8, paidRevenueCents: 230_000, paidRoas: 1.64, costPerPaidOrderCents: 17_500 });
+    expect(r.sources.ads).toEqual(["microsoft_ads", "pinterest_ads"]);
+    // Microsoft Ads has spent every day from 2026-12-06 to 2026-12-18 with no order traced to it: 13 days, $260.
+    expect(r.noSales.map((n) => [n.channel, n.label, n.days, n.fromDay, n.toDay, n.spendCents, n.eventIds.length])).toEqual([["microsoft_ads", "Microsoft Ads", 13, "2026-12-06", "2026-12-18", 26_000, 13]]);
+    expect(r.text).toContain("Microsoft Ads has spent $260.00 over the last 13 days (2026-12-06 to 2026-12-18) with no order the store can trace to it. KaratOS changes no spend: pausing or adjusting it is done in Microsoft Ads.");
+    // Threshold calibration sees each channel's dry spells: Pinterest's end in a sale but the last, Microsoft's last runs on.
+    const runs = noSalesRunLengths(ads, sales, TZ, "2026-11-21", "2026-12-18").map((x) => [x.channel, x.days, x.ended]);
+    expect(runs).toEqual([
+      ["pinterest_ads", 1, true],
+      ["pinterest_ads", 5, true],
+      ["pinterest_ads", 4, true],
+      ["pinterest_ads", 4, true],
+      ["pinterest_ads", 3, true],
+      ["pinterest_ads", 4, true],
+      ["pinterest_ads", 1, false],
+      ["microsoft_ads", 10, true],
+      ["microsoft_ads", 3, true],
+      ["microsoft_ads", 13, false],
+    ]);
   });
 
   it("holds a channel's win rate back under five leads", () => {

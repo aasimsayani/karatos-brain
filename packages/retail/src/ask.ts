@@ -842,7 +842,7 @@ function answerMarketing(question: string, data: AskData, period: AskPeriod | un
       ...answer,
       status: "no_data",
       ...(report ? { marketing: report } : {}),
-      text: "Nothing has synced for that yet: no ad spend, online orders or email campaigns have come into this instance. Connect Google Ads, Meta Ads or TikTok Ads and an online store to see which marketing brings in sales.",
+      text: "Nothing has synced for that yet: no ad spend, online orders or email campaigns have come into this instance. Connect Google Ads, Meta Ads, TikTok Ads, Pinterest Ads or Microsoft Advertising and an online store to see which marketing brings in sales.",
     };
   }
   if (period) answer.notes.push(`Marketing return covers the last 7 and 28 whole days against the period before each; the period asked about (${period.label}) doesn't narrow it.`);
