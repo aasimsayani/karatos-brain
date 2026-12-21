@@ -38,7 +38,7 @@ Message text is never kept, so the kind comes from what forms, bookings and orde
 | `waiting` | Nobody has answered yet. `pastDue` is true once `replyDueAt` has passed |
 | `replied` | The store answered on any channel (a message or a call that was picked up), or the customer booked an appointment themselves. A customer who writes again after the store's answer is shown in `awaitingAnswerSince` |
 | `gone_quiet` | The store spoke last and the customer hasn't written for `LEAD_QUIET_DAYS`. `followUp` suggests what to do; KaratOS doesn't send it |
-| `won` | A sale (`sale.completed`), a custom order (`custom_order.created`), a paid charge (`payment.charge_updated`, a deposit) or a paid or part-paid order (`order.updated`, Shopify's `PAID` or `PARTIALLY_PAID`) from the same customer came in after the lead started and within 90 days. `won` names the record and what it came to |
+| `won` | A sale (`sale.completed`), a custom order (`custom_order.created`, which QuickBooks Online also writes for an invoice made from an estimate), a paid charge (`payment.charge_updated`, a deposit) or a paid or part-paid order (`order.updated`, Shopify's `PAID` or `PARTIALLY_PAID`) from the same customer came in after the lead started and within 90 days. `won` names the record and what it came to |
 | `closed` | A person closed it, or 30 days passed with no word either way after the store replied (`closedBy: "auto"`) |
 
 A person's close stands until the customer buys, which wins the lead all the same.
@@ -111,7 +111,7 @@ The leads also appear:
 - as a [scorecard](#the-scorecard) at `GET /v1/leads/scorecard`;
 - as the `leads` [task kind](sessions-and-tasks.md#allowed-kinds);
 - on the [money list](money-list.md), where a lead waiting on a reply or gone quiet is valued and ranked beside the store's other opportunities. A custom design lead that has a quote, or that the [custom deal funnel](custom-funnel.md) lists for a quote, is listed there as its funnel follow-up instead of the desk's;
-- in the [custom deal funnel](custom-funnel.md), where each custom design lead starts a deal followed through quote, acceptance, deposit and delivery;
+- in the [custom deal funnel](custom-funnel.md), where each custom design lead starts a deal followed through quote, acceptance, deposit and delivery. Quotes synced from QuickBooks Online estimates, Xero quotes and HubSpot quotes join the customer's lead the way a hand-posted quote naming its customer does;
 - to the [agent runtime](agent-runtime.md): a Slack request that mentions leads or inquiries gets the desk's summary beside it, so an agent answers "what leads are waiting?" from the desk.
 
 ## How it runs
@@ -126,6 +126,7 @@ Leads are worked out from the signals each time they are read, and after each sy
 - The scorecard only sees wins in the 60 days the desk works a lead out, so a lead won later than that isn't counted as won.
 - A period's win rate keeps rising after it ends, as its leads go on to buy, so the latest week always looks weaker than it will.
 - A purchase wins a lead only when it names the customer (a Shopify order with a customer, a Stripe charge with a linked customer). A cash sale with no customer can't, so close that lead by hand.
+- The desk doesn't map HubSpot deals to its leads, so a quote synced from HubSpot (or QuickBooks Online or Xero) reaches a lead only through its customer: when some record links the system's customer reference to the references the lead came in with.
 
 ## Code
 

@@ -20,8 +20,8 @@ export const HUBSPOT_API_URL = "https://api.hubapi.com";
 /** HubSpot's date-based API version. 2026-09 is the latest; 2026-03 keeps working until its end of life. */
 export const HUBSPOT_API_VERSION = "2026-09";
 
-/** The CRM objects the connector reads: four records and five kinds of engagement. */
-export const HUBSPOT_OBJECTS = ["companies", "contacts", "deals", "tickets", "calls", "emails", "meetings", "notes", "tasks"] as const;
+/** The CRM objects the connector reads: five records and five kinds of engagement. */
+export const HUBSPOT_OBJECTS = ["companies", "contacts", "deals", "quotes", "tickets", "calls", "emails", "meetings", "notes", "tasks"] as const;
 export type HubSpotObject = (typeof HUBSPOT_OBJECTS)[number];
 export const HUBSPOT_ENGAGEMENTS = ["calls", "emails", "meetings", "notes", "tasks"] as const satisfies readonly HubSpotObject[];
 
@@ -30,6 +30,12 @@ export const HUBSPOT_ENGAGEMENTS = ["calls", "emails", "meetings", "notes", "tas
  * meetings, notes and tasks) come under the contacts scope.
  */
 export const HUBSPOT_READ_SCOPES = ["crm.objects.contacts.read", "crm.objects.companies.read", "crm.objects.deals.read", "crm.objects.tickets.read"] as const;
+/**
+ * Quotes need one more read scope. It is optional: a token without it syncs
+ * everything else and skips quotes, so adding quotes never breaks a working
+ * connection.
+ */
+export const HUBSPOT_QUOTES_SCOPE = "crm.objects.quotes.read";
 
 /** Search's largest page, and the most results one search query can page through. */
 export const HUBSPOT_SEARCH_PAGE_SIZE = 200;
@@ -53,6 +59,8 @@ export const HUBSPOT_PROPERTIES: Record<HubSpotObject, readonly string[]> = {
   companies: ["name", "hs_lastmodifieddate"],
   contacts: ["firstname", "lastname", "lastmodifieddate"],
   deals: ["dealname", "amount", "deal_currency_code", "closedate", "pipeline", "dealstage", "hs_lastmodifieddate"],
+  // No title, terms, comments or buyer details: the quote's status, number, amount, dates and currency only.
+  quotes: ["hs_status", "hs_quote_number", "hs_quote_amount", "hs_currency", "hs_expiration_date", "hs_first_sent_date", "hs_last_published_date", "hs_createdate", "hs_lastmodifieddate"],
   tickets: ["hs_pipeline", "hs_pipeline_stage", "hs_ticket_priority", "hs_lastmodifieddate"],
   calls: ["hs_timestamp", "hs_lastmodifieddate"],
   emails: ["hs_timestamp", "hs_lastmodifieddate"],
@@ -64,6 +72,7 @@ export const HUBSPOT_PROPERTIES: Record<HubSpotObject, readonly string[]> = {
 /** The associations read for each object, so deals, tickets and engagements point at their contacts, companies and deals. */
 export const HUBSPOT_ASSOCIATIONS: Partial<Record<HubSpotObject, readonly ("contacts" | "companies" | "deals")[]>> = {
   deals: ["contacts", "companies"],
+  quotes: ["contacts", "deals"],
   tickets: ["contacts", "companies"],
   calls: ["contacts", "deals"],
   emails: ["contacts", "deals"],

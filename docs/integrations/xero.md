@@ -1,6 +1,6 @@
 ### Xero
 
-Reads the Xero Accounting API (`api.xro/2.0`) for one organisation. Read-only is enforced twice. The connection is granted read scopes only, and the client checks the scopes of every access token Xero issues and rejects to sync with one that could change data, so a connection set up with broader scopes stops with a message saying to reconnect. The client also sends GET requests to seven endpoints only, and its only POST is the token refresh to Xero's identity service. The writes it may do later (create invoices, bills and manual journals) are declared and stay behind the write gate.
+Reads the Xero Accounting API (`api.xro/2.0`) for one organisation. Read-only is enforced twice. The connection is granted read scopes only, and the client checks the scopes of every access token Xero issues and rejects to sync with one that could change data, so a connection set up with broader scopes stops with a message saying to reconnect. The client also sends GET requests to eight endpoints only, and its only POST is the token refresh to Xero's identity service. The writes it may do later (create invoices, bills and manual journals) are declared and stay behind the write gate.
 
 | Setting | What it is |
 | --- | --- |
@@ -13,7 +13,21 @@ Reads the Xero Accounting API (`api.xro/2.0`) for one organisation. Read-only is
 
 **Tokens.** Access tokens last 30 minutes and are refreshed two minutes early, one refresh at a time. Xero retires the refresh token every time it's used and drops one that goes 60 days unused, so each new one is saved before anything else happens. The instance keeps it in its database, sealed the same way as QuickBooks' (AES-256-GCM under a key derived from the client secret and bound to the organization). If the stored token can't be read, or `XERO_REFRESH_TOKEN` is replaced after a reconnect, the setting is used again. An `invalid_grant` error means the organisation needs reconnecting.
 
-**What it reads.** The historical import reads the chart of accounts and contacts (archived ones too), then invoices and bills, credit notes, payments, bank transactions and manual journals dated in the last six years, 1000 per page, oldest change first. Incremental syncs ask each endpoint for what changed since the previous pass started (`If-Modified-Since`), less five minutes so nothing saved mid-pass is missed; with no checkpoint the first pass looks back 48 hours. Xero keeps deleted and voided transactions with that status, so the same reads bring deletions. Xero doesn't stamp a few edits (a contact becoming a supplier, some due-date changes), so those arrive with the record's next stamped change.
+**What it reads.** The historical import reads the chart of accounts and contacts (archived ones too), then quotes, invoices and bills, credit notes, payments, bank transactions and manual journals dated in the last six years, 1000 per page, oldest change first. Incremental syncs ask each endpoint for what changed since the previous pass started (`If-Modified-Since`), less five minutes so nothing saved mid-pass is missed; with no checkpoint the first pass looks back 48 hours. Xero keeps deleted and voided transactions with that status, so the same reads bring deletions. Xero doesn't stamp a few edits (a contact becoming a supplier, some due-date changes), so those arrive with the record's next stamped change.
+
+**Quotes.** Sales quotes (`GET /Quotes`) are read with the same connection: Xero puts quotes under the invoices scope, so `accounting.invoices.read` covers them and nothing is added. They come 100 to a page with no page size to ask for; the historical import filters them by their own `DateFrom` (Quotes take no `where`), and incremental syncs use `If-Modified-Since` like everything else. Each becomes a quote for the [custom deal funnel](../custom-funnel.md), `custom_quote.sent` and `custom_quote.status_changed`, as `xero:quote:<QuoteID>` for `xero:contact:<ContactID>` at its `Total` in whole cents, holding to its `ExpiryDate`.
+
+| In Xero | In the funnel |
+| --- | --- |
+| `DRAFT` | A draft: not counted |
+| `SENT` | Sent and open |
+| `ACCEPTED`, or `INVOICED` (turned into an invoice) | Accepted |
+| `DECLINED` | Declined |
+| `DELETED` | Declined, if it was sent |
+| A new `Total` or `ExpiryDate` | A revision |
+| Past its `ExpiryDate` with no answer | Expired, read by the funnel on the store's calendar |
+
+Xero keeps the day a quote is dated but not when it was sent, so a quote counts as sent at noon UTC on its `Date`, or at its last change if that came first. Events are keyed by what they record, so re-reading an unchanged quote stores nothing and a status change stores exactly one event. Xero's API doesn't name the quote an invoice was made from, so the deposit comes from the custom order the store records, linked by customer.
 
 **Rate limits.** Xero allows 60 calls a minute, 5 at once and a daily allowance per organisation. A minute limit is waited out (Xero's `Retry-After`, at most a minute, three tries); a daily limit stops the sync with a message, and the next run resumes from its checkpoint.
 

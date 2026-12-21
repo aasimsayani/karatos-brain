@@ -1,10 +1,23 @@
 import type { Connector, SourceBatch, SyncContext, WriteAction } from "@karatos/core";
 import { QUICKBOOKS_PAGE_SIZE, quickBooksClient, type QuickBooksClient, type QuickBooksClientOptions } from "./client.js";
-import { QUICKBOOKS_ENTITIES, QUICKBOOKS_NAME_LISTS, quickBooksEvents, type QuickBooksBrainEvent, type QuickBooksEntity, type QuickBooksRecord } from "./normalize.js";
+import {
+  QUICKBOOKS_ENTITIES,
+  QUICKBOOKS_NAME_LISTS,
+  quickBooksCustomPaymentEvents,
+  quickBooksEvents,
+  quickBooksLinkedTxns,
+  quickBooksPaidInvoices,
+  type QuickBooksBrainEvent,
+  type QuickBooksEntity,
+  type QuickBooksRecord,
+} from "./normalize.js";
 
 /**
- * Reads the chart of accounts, customers, vendors, invoices, bills, payments
- * and journal entries. The historical import queries each entity back to its
+ * Reads the chart of accounts, customers, vendors, estimates, invoices,
+ * bills, payments and journal entries. Estimates are read as the store's
+ * quotes; for a page of payments, the invoices they pay are looked up by id
+ * so a payment on an invoice made from an estimate counts toward that
+ * custom order. The historical import queries each entity back to its
  * start date, a page of 1000 at a time. Incremental syncs query what changed
  * since the last pass started, then ask change data capture for deletions,
  * which queries don't return. Change data capture looks back 30 days at
@@ -21,6 +34,8 @@ export const QUICKBOOKS_WRITES: WriteAction[] = [
 
 /** Change data capture's furthest look-back. */
 export const QUICKBOOKS_CDC_DAYS = 30;
+/** Invoice ids per lookup of the invoices a page of payments pays. */
+export const QUICKBOOKS_INVOICE_LOOKUP = 100;
 /** Each incremental pass starts this long before the previous one did, so a change saved mid-pass is never missed. */
 export const QUICKBOOKS_OVERLAP_MS = 5 * 60_000;
 
@@ -106,6 +121,30 @@ export function quickBooksConnector(options: QuickBooksConnectorOptions): Connec
     return { pass: "incremental", step: QUICKBOOKS_ENTITIES[0], position: 1, since, nextFrom };
   }
 
+  /** Which of these invoices were made from an estimate, read by id 100 at a time. Ids are QuickBooks' own, checked as such. */
+  async function fromEstimates(ids: readonly string[]): Promise<Set<string>> {
+    const found = new Set<string>();
+    for (let i = 0; i < ids.length; i += QUICKBOOKS_INVOICE_LOOKUP) {
+      const chunk = ids.slice(i, i + QUICKBOOKS_INVOICE_LOOKUP).filter((id) => /^[A-Za-z0-9-]{1,40}$/.test(id));
+      if (chunk.length === 0) continue;
+      const page = await client.query(`SELECT * FROM Invoice WHERE Id IN (${chunk.map((id) => `'${id}'`).join(", ")}) STARTPOSITION 1 MAXRESULTS ${QUICKBOOKS_PAGE_SIZE}`);
+      const invoices = page.QueryResponse.Invoice;
+      for (const r of Array.isArray(invoices) ? (invoices as QuickBooksRecord[]) : []) {
+        if (r && typeof r.Id === "string" && quickBooksLinkedTxns(r, "Estimate").length > 0) found.add(r.Id);
+      }
+    }
+    return found;
+  }
+
+  /** The custom order payments in a page of payments: those applied to an invoice made from an estimate. */
+  async function customPayments(records: unknown, receivedAt: string): Promise<QuickBooksBrainEvent[]> {
+    const payments = (Array.isArray(records) ? records : []).filter((r): r is QuickBooksRecord => !!r && typeof r === "object" && (r as QuickBooksRecord).status !== "Deleted");
+    const invoices = [...new Set(payments.flatMap(quickBooksPaidInvoices))].sort();
+    if (invoices.length === 0) return [];
+    const custom = await fromEstimates(invoices);
+    return custom.size ? payments.flatMap((p) => quickBooksCustomPaymentEvents(p, custom, receivedAt)) : [];
+  }
+
   /** Deletions since the pass's start, as far back as change data capture reaches. */
   async function deletions(cursor: QuickBooksCursor, receivedAt: string): Promise<QuickBooksBrainEvent[]> {
     const oldest = now().getTime() - QUICKBOOKS_CDC_DAYS * 86_400_000 + 3_600_000;
@@ -142,6 +181,7 @@ export function quickBooksConnector(options: QuickBooksConnectorOptions): Connec
         const page = await client.query(quickBooksStatement(step, cursor));
         const records = page.QueryResponse[step];
         events = quickBooksEvents(step, records, receivedAt);
+        if (step === "Payment") events.push(...(await customPayments(records, receivedAt)));
         // A full page may have more behind it; a short or empty one is the last.
         more = Array.isArray(records) && records.length >= QUICKBOOKS_PAGE_SIZE;
       }

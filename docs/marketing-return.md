@@ -39,6 +39,8 @@ A campaign's store-observed orders are those whose `utmCampaign` is the campaign
 
 On an instance with the [lead desk](lead-desk.md), `leadSources` lists the leads first seen in each period by the system they came through (Instagram, web form, Gmail), with leads won, the win rate (held back under 5 leads) and won revenue. Leads through Instagram, Messenger, WhatsApp and Facebook count under Meta Ads, and TikTok under TikTok Ads, with `spendPerLeadCents`: the channel's spend over those leads. Every message through those apps counts, from an ad or not, so the real cost of a lead from the ads is **at least** that figure, and the report says so.
 
+A lead is won by what the lead desk counts as won, and that includes a custom order: one the store posts, or one QuickBooks Online writes when an invoice is made from an estimate. Quotes the [custom deal funnel](custom-funnel.md) reads from QuickBooks Online, Xero and HubSpot don't win a lead on their own; the funnel's `bySource` follows each lead source's custom deals from quote to deposit.
+
 ## Callouts
 
 `callouts.text` says in plain words, over the last 28 days:

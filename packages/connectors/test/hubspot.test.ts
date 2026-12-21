@@ -16,6 +16,7 @@ import {
   hubSpotDocMock,
   hubSpotEngagement,
   hubSpotMs,
+  hubSpotQuote,
   hubSpotTicket,
   tamper,
   testPipeline,
@@ -29,6 +30,7 @@ import {
   HUBSPOT_OBJECTS,
   HUBSPOT_OVERLAP_MS,
   HUBSPOT_PROPERTIES,
+  HUBSPOT_QUOTES_SCOPE,
   HUBSPOT_READ_SCOPES,
   HUBSPOT_TOKEN_INFO_PATH,
   HUBSPOT_WRITES,
@@ -41,6 +43,7 @@ import {
   hubSpotDeletionEvents,
   hubSpotEvents,
   hubSpotPageEvents,
+  hubSpotQuoteState,
   hubSpotRequestKind,
   hubSpotSearchBody,
   hubSpotTime,
@@ -68,6 +71,8 @@ function account(overrides: Partial<HubSpotMockData> = {}): HubSpotMockData {
       companies: hubSpotCompany.many(2),
       contacts: [...contacts, hubSpotArchived(hubSpotContact.one(), "2026-01-19T12:00:00.000Z")],
       deals: hubSpotDeal.many(2),
+      // Quotes have their own tests below; the default token can't read them, so the sync skips them.
+      quotes: [],
       tickets: hubSpotTicket.many(1),
       calls: hubSpotEngagement.calls.many(1),
       emails: hubSpotEngagement.emails.many(1),
@@ -556,8 +561,8 @@ describe("HubSpot sync", () => {
   it("imports, replays, resumes and retries the mocked account", async () => {
     // 2 companies, 3 contacts, 2 deals, a ticket, 5 engagements and the archived contact as a deletion.
     const result = await checkConnectorSync({ makeConnector: () => connector(hubSpotDocMock(account())), expected: { ingested: 14 } });
-    // Two steps per object: changes, then archived records.
-    expect(result.full.batches).toBe(18);
+    // Two steps per object, changes then archived records; one for quotes, skipped without their scope.
+    expect(result.full.batches).toBe(19);
     expect(parseHubSpotCursor(result.full.cursor)).toMatchObject({ pass: "historical", step: "done", since: SINCE, until: RECEIVED });
   });
 
@@ -566,7 +571,7 @@ describe("HubSpot sync", () => {
     const { sent, fetch } = recording(mock);
     const { report } = await sync(mock, "historical", { fetch });
     expect(report).toMatchObject({ ingested: 14, deadLettered: 0, duplicates: 0 });
-    const steps = HUBSPOT_OBJECTS.flatMap((o) => [
+    const steps = HUBSPOT_OBJECTS.filter((o) => o !== "quotes").flatMap((o) => [
       `POST /crm/objects/${V}/${o}/search`,
       ...({ deals: ["contacts", "companies"], tickets: ["contacts", "companies"] }[o as "deals"] ?? (["companies", "contacts"].includes(o) ? [] : ["contacts", "deals"])).map((to) => `POST /crm/associations/${V}/${o}/${to}/batch/read`),
       `GET /crm/objects/${V}/${o}`,
@@ -574,7 +579,7 @@ describe("HubSpot sync", () => {
     expect(reads(mock)).toEqual([`POST ${HUBSPOT_TOKEN_INFO_PATH}`, ...steps]);
     for (const s of mock.searches) expect(filterValues(s.body)).toEqual([Date.parse(SINCE), Date.parse(RECEIVED)]);
     const archived = sent.filter((s) => s.method === "GET").map((s) => new URL(s.url).searchParams);
-    expect(archived.map((q) => [q.get("archived"), q.get("limit")])).toEqual(HUBSPOT_OBJECTS.map(() => ["true", "100"]));
+    expect(archived.map((q) => [q.get("archived"), q.get("limit")])).toEqual(HUBSPOT_OBJECTS.filter((o) => o !== "quotes").map(() => ["true", "100"]));
     expect(archived[1]!.get("properties")).toBe("firstname,lastname,lastmodifieddate");
     const assoc = sent.filter((s) => s.url.includes("/batch/read")).map((s) => JSON.parse(s.body));
     expect(assoc[0]).toEqual({ inputs: [{ id: "3001" }, { id: "3002" }] });
@@ -684,7 +689,7 @@ describe("HubSpot sync", () => {
     const { memory, pipeline } = testPipeline();
     await memory.saveCheckpoint(TEST_ORG, "hubspot", "incremental", JSON.stringify(previous));
     const report = await runSync({ connector: connector(mock), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
-    expect(report).toMatchObject({ ingested: 2, duplicates: 0, batches: 18 });
+    expect(report).toMatchObject({ ingested: 2, duplicates: 0, batches: 19 });
     expect(memory.events.map((e) => e.type).sort()).toEqual(["crm.deal_updated", "crm.record_deleted"]);
     for (const s of mock.searches) expect(filterValues(s.body)).toEqual([Date.parse("2026-01-19T00:00:00.000Z"), Date.parse(RECEIVED)]);
     expect(parseHubSpotCursor(report.cursor)).toEqual({ pass: "incremental", step: "done", phase: "changes", from: "2026-01-19T00:00:00.000Z", seen: [], after: null, until: RECEIVED, since: "2026-01-19T00:00:00.000Z", nextFrom: "2026-01-19T23:50:00.000Z" });
@@ -877,5 +882,117 @@ describe("HubSpot webhooks", () => {
     const again = await runSync({ connector: connector(mock), mode: "incremental", pipeline, memory: fromScratch, organizationId: TEST_ORG });
     expect(first.ingested).toBeGreaterThan(0);
     expect([again.ingested, again.duplicates]).toEqual([0, first.ingested]);
+  });
+});
+
+describe("HubSpot quotes", () => {
+  const SCOPES = [...HUBSPOT_READ_SCOPES, HUBSPOT_QUOTES_SCOPE];
+  const quoteLinks = { contacts: { "9501": ["1001", "1002"] }, deals: { "9501": ["3001"] } };
+  const quote = (properties: Record<string, string | null> = {}) => {
+    hubSpotQuote.reset();
+    const q = hubSpotQuote.one();
+    return { ...q, properties: { ...q.properties, ...properties } };
+  };
+  const withQuotes = (quotes: ReturnType<typeof quote>[], extra: Partial<HubSpotMockData> = {}): HubSpotMockData => ({
+    ...only({ quotes }),
+    associations: { "quotes:contacts": quoteLinks.contacts, "quotes:deals": quoteLinks.deals },
+    scopes: SCOPES,
+    ...extra,
+  });
+
+  it("reads a published quote: its first contact as the customer, its deal, amount, sent time and expiry, and no title, terms or comments", () => {
+    const q = quote();
+    const events = hubSpotEvents("quotes", q, quoteLinks, RECEIVED);
+    expect(events.map((e) => e.idempotencyKey)).toEqual(["hubspot:quote:9501:sent", "hubspot:quote:9501:terms:320000:2026-01-31"]);
+    expect(events[0]).toMatchObject({
+      type: "custom_quote.sent",
+      occurredAt: q.properties.hs_first_sent_date,
+      payload: { quoteId: "hubspot:quote:9501", customerId: "hubspot:contact:1001", dealRef: "hubspot:deal:3001", amountCents: 320_000, expiresOn: "2026-01-31", description: "HubSpot quote Q-TEST-1" },
+    });
+    const text = JSON.stringify(events);
+    for (const leak of ["Test quote", "Synthetic", "Customer 1"]) expect(text).not.toContain(leak);
+    // Published but never sent: dated when it was published. An expiry written as a day stays that day.
+    expect(hubSpotEvents("quotes", quote({ hs_first_sent_date: null, hs_expiration_date: "2026-02-14" }), quoteLinks, RECEIVED)[0]!.payload).toMatchObject({ sentAt: q.properties.hs_last_published_date, expiresOn: "2026-02-14" });
+  });
+
+  it("counts a quote once it went out: accepted when the buyer accepts, and a draft until it is published", () => {
+    const keys = (properties: Record<string, string | null>) => hubSpotEvents("quotes", quote(properties), quoteLinks, RECEIVED).map((e) => e.idempotencyKey.replace("hubspot:quote:9501:", ""));
+    const unsent = { hs_first_sent_date: null, hs_last_published_date: null };
+    expect(hubSpotQuoteState({ hs_status: "ACCEPTED" })).toBe("accepted");
+    expect([
+      keys({ hs_status: "ACCEPTED" }),
+      keys({ hs_status: "DRAFT", ...unsent }),
+      keys({ hs_status: "PENDING_APPROVAL", ...unsent }),
+      // An approver's rejection inside the store is not the buyer's answer.
+      keys({ hs_status: "REJECTED", ...unsent }),
+      // Set back to draft to be edited after it went out: still the quote the buyer has.
+      keys({ hs_status: "DRAFT" }),
+      keys({ hs_status: "ACCEPTED", ...unsent }),
+      keys({ hs_quote_amount: null }),
+      keys({ hs_quote_amount: "" }),
+    ]).toEqual([
+      ["sent", "terms:320000:2026-01-31", "accepted:320000"],
+      [],
+      [],
+      [],
+      ["sent", "terms:320000:2026-01-31"],
+      ["sent", "terms:320000:2026-01-31", "accepted:320000"],
+      [],
+      [],
+    ]);
+    // No contact: nothing to count it against.
+    expect(hubSpotEvents("quotes", quote(), {}, RECEIVED)).toEqual([]);
+    expect(hubSpotEvents("quotes", { ...quote(), id: "x" }, quoteLinks, RECEIVED)).toEqual([]);
+  });
+
+  it("reads quotes with their contacts and deals, and an archived one as declined", async () => {
+    const data = withQuotes([quote(), hubSpotArchived({ ...quote(), id: "9502" }, "2026-01-19T12:00:00.000Z")]);
+    const mock = hubSpotDocMock(data);
+    const { report, memory } = await sync(mock);
+    expect(reads(mock).filter((r) => r.includes("/quotes"))).toEqual([
+      `POST /crm/objects/${V}/quotes/search`,
+      `POST /crm/associations/${V}/quotes/contacts/batch/read`,
+      `POST /crm/associations/${V}/quotes/deals/batch/read`,
+      `GET /crm/objects/${V}/quotes`,
+    ]);
+    const search = mock.searches.find((s) => s.object === "quotes")!.body;
+    expect(search.properties).toEqual([...HUBSPOT_PROPERTIES.quotes]);
+    expect(report).toMatchObject({ ingested: 3, deadLettered: 0 });
+    expect(memory.events.map((e) => e.idempotencyKey)).toEqual(["hubspot:quote:9501:sent", "hubspot:quote:9501:terms:320000:2026-01-31", "hubspot:quote:9502:removed"]);
+    expect(hubSpotDeletionEvents("quotes", [{ id: "9502", archivedAt: "2026-01-19T12:00:00.000Z" }], RECEIVED)[0]).toMatchObject({ type: "custom_quote.status_changed", payload: { quoteId: "hubspot:quote:9502", status: "declined" } });
+  });
+
+  it("skips quotes, and only quotes, when the token has no quotes scope", async () => {
+    const mock = hubSpotDocMock(withQuotes([quote()], { scopes: [...HUBSPOT_READ_SCOPES] }));
+    const { report } = await sync(mock);
+    expect(reads(mock).filter((r) => r.includes("quotes"))).toEqual([]);
+    expect(report).toMatchObject({ ingested: 0, deadLettered: 0 });
+    // The mock answers a quotes read without the scope with 403, as HubSpot does.
+    await expect(hubSpotClient({ ...options(mock) }).search("quotes", hubSpotSearchBody("quotes", { from: SINCE, until: RECEIVED }))).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("asks for no write scope, and takes the quotes scope as a read scope", () => {
+    expect(HUBSPOT_QUOTES_SCOPE).toBe("crm.objects.quotes.read");
+    expect(hubSpotWriteScopes(SCOPES)).toEqual([]);
+    expect(hubSpotWriteScopes(["crm.objects.quotes.write"])).toEqual(["crm.objects.quotes.write"]);
+  });
+
+  it("stores nothing new for an unchanged quote read again, and one event when the buyer accepts it", async () => {
+    const recent = (properties: Record<string, string | null>) => {
+      const q = quote({ hs_first_sent_date: "2026-01-19T09:00:00.000Z", hs_last_published_date: "2026-01-19T08:55:00.000Z", hs_lastmodifieddate: "2026-01-19T09:00:00.000Z", ...properties });
+      return { ...q, updatedAt: q.properties.hs_lastmodifieddate! };
+    };
+    const data = withQuotes([recent({})]);
+    const { memory, pipeline } = testPipeline();
+    const run = () => runSync({ connector: connector(hubSpotDocMock(data)), mode: "incremental", pipeline, memory, organizationId: TEST_ORG, sleep: async () => {} });
+    const rewind = () => memory.saveCheckpoint(TEST_ORG, "hubspot", "incremental", JSON.stringify({ pass: "incremental", step: "done", phase: "changes", from: "2026-01-19T00:00:00.000Z", seen: [], after: null, until: "2026-01-19T00:00:00.000Z", since: "2026-01-19T00:00:00.000Z", nextFrom: "2026-01-19T00:00:00.000Z" }));
+    expect((await run()).ingested).toBe(2);
+    // Read again from the same time: the same quote, and every event a duplicate.
+    await rewind();
+    expect((await run())).toMatchObject({ ingested: 0, duplicates: 2 });
+    data.records.quotes = [recent({ hs_status: "ACCEPTED", hs_lastmodifieddate: "2026-01-19T15:00:00.000Z" })];
+    await rewind();
+    expect((await run())).toMatchObject({ ingested: 1, duplicates: 2 });
+    expect(memory.events.at(-1)).toMatchObject({ idempotencyKey: "hubspot:quote:9501:accepted:320000", occurredAt: "2026-01-19T15:00:00.000Z" });
   });
 });
