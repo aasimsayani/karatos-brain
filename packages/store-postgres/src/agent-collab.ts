@@ -212,8 +212,11 @@ export class PostgresCollabStore implements CollabStore {
     return this.held(org, stepId, leaseId, "lease_expires_at = $4::timestamptz", expiresAt);
   }
 
-  async countConversationsSince(org: string, since: string): Promise<number> {
-    const { rows } = await this.db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1 and created_at >= $2::timestamptz", [org, since]);
+  async countConversationsSince(org: string, since: string, requestedBy?: readonly string[]): Promise<number> {
+    const { rows } = await this.db.query<{ n: number }>(
+      "select count(*)::int as n from agent_conversations where organization_id = $1 and created_at >= $2::timestamptz and ($3::text[] is null or requested_by = any($3::text[]))",
+      [org, since, requestedBy ? [...requestedBy] : null],
+    );
     return Number(rows[0]?.n ?? 0);
   }
 

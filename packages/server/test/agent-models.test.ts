@@ -23,7 +23,7 @@ describe("agent models", () => {
     expect((r.calls[0]!.init.headers as Record<string, string>).authorization).toBe(`Bearer ${KEY}`);
     expect(JSON.parse(r.calls[0]!.init.body as string)).toEqual({
       model: "gpt-test",
-      max_tokens: 100,
+      max_completion_tokens: 100,
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: "sys" },
@@ -37,6 +37,19 @@ describe("agent models", () => {
     await agentModel({ provider: "xai", model: "grok-test", apiKey: KEY, fetch: r.f })(REQ);
     await agentModel({ provider: "xai", model: "grok-test", apiKey: KEY, fetch: r.f, baseUrl: "http://localhost:9/v1/" })(REQ);
     expect(r.calls.map((c) => c.url)).toEqual(["https://api.x.ai/v1/chat/completions", "http://localhost:9/v1/chat/completions"]);
+  });
+
+  it("sends xAI max_tokens, and names a provider's error code (never its message) when it refuses", async () => {
+    const r = recorder({ choices: [{ message: { content: "ok" } }] });
+    await agentModel({ provider: "xai", model: "grok-test", apiKey: KEY, fetch: r.f })(REQ);
+    expect(JSON.parse(r.calls[0]!.init.body as string).max_tokens).toBe(100);
+    const refusing = (async () =>
+      new Response(JSON.stringify({ error: { message: `bad key ${KEY}`, type: "invalid_request_error", param: "max_tokens", code: "unsupported_parameter" } }), { status: 400 })) as unknown as typeof fetch;
+    const err = await agentModel({ provider: "openai", model: "gpt-test", apiKey: KEY, fetch: refusing })(REQ).catch((e: Error) => e);
+    expect(String(err)).toContain("http 400 (unsupported_parameter, max_tokens, invalid_request_error)");
+    expect(String(err)).not.toContain(KEY);
+    const plain = (async () => new Response("nope", { status: 429 })) as unknown as typeof fetch;
+    expect(String(await agentModel({ provider: "openai", model: "m", apiKey: KEY, fetch: plain })(REQ).catch((e: Error) => e))).toContain("http 429");
   });
 
   it("calls Anthropic's Messages API for the Claude agent", async () => {

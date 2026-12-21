@@ -79,12 +79,19 @@ export interface BrainSlackAgentsOptions {
   teamId?: string;
   /** Other bot or app user ids whose posts are never queued, beyond the agents' own. */
   ignoredUsers?: readonly string[];
+  /**
+   * Whether one agent's top-level post that mentions another agent wakes it. Only posts by the agents' own bots
+   * (by bot user id), never in a thread. Off by default; the agent runtime turns it on and caps what it starts.
+   */
+  wakeFromAgents?: boolean;
+  /** Channels an agent may post in through POST /v1/slack/agent/messages. Unset or empty: that route is off. */
+  postChannels?: readonly string[];
   now?: () => Date;
   newId?: (prefix: "stask" | "slease") => string;
   /** Sends chat.postMessage with a bot token. Defaults to Slack's Web API. */
   postMessage?: (
     token: string,
-    body: { channel: string; thread_ts: string; text: string },
+    body: { channel: string; thread_ts?: string; text: string },
   ) => Promise<SlackPostResult>;
   /** Receives each audit line, for the log. Defaults to console.log as JSON. */
   log?: (fields: Record<string, unknown>) => void;
@@ -199,6 +206,14 @@ const ReplyBody = z
   })
   .strict();
 
+const MessageBody = z
+  .object({
+    channel: z.string().regex(/^[CG][A-Z0-9]{2,30}$/, "a channel id, such as C0123ABCD"),
+    text: z.string().trim().min(1).max(SLACK_TASK_MAX_TEXT),
+    threadTs: z.string().regex(TS, "a Slack message ts, such as 1734000000.000100").optional(),
+  })
+  .strict();
+
 async function readOptionalJson(req: IncomingMessage): Promise<unknown> {
   const raw = await readRaw(req, SLACK_AGENT_MAX_BODY_BYTES);
   if (!raw.trim()) return {};
@@ -219,23 +234,26 @@ function parsed<T>(schema: z.ZodType<T>, body: unknown, what: string): T {
 /** chat.postMessage over Slack's Web API with a bot token. Only Slack's error code comes back, never the token. */
 export const slackPostMessage = async (
   token: string,
-  body: { channel: string; thread_ts: string; text: string },
+  body: { channel: string; thread_ts?: string; text: string },
 ): Promise<SlackPostResult> => {
-  const response = await fetch("https://slack.com/api/chat.postMessage", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(body),
-    redirect: "error",
-  });
-  if (!response.ok) return { ok: false, error: `http_${response.status}` };
-  const answer = (await response.json()) as {
-    ok?: unknown;
-    ts?: unknown;
-    error?: unknown;
-  };
+  let answer: { ok?: unknown; ts?: unknown; error?: unknown };
+  try {
+    const response = await fetch("https://slack.com/api/chat.postMessage", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return { ok: false, error: `http_${response.status}` };
+    answer = (await response.json()) as typeof answer;
+  } catch {
+    // Slack down, DNS gone or a timeout: a refusal the caller can report, not an unhandled error.
+    return { ok: false, error: "unreachable" };
+  }
   return answer.ok === true && typeof answer.ts === "string"
     ? { ok: true, ts: answer.ts }
     : {
@@ -259,6 +277,9 @@ export function slackAgentHandlers(
       console.log(JSON.stringify({ msg: "slack listener", ...fields })));
   const byApp = new Map(options.agents.map((a) => [a.appId, a]));
   const founders = new Set(options.founders);
+  const agentBots = new Set(
+    options.agents.flatMap((a) => (a.botUserId ? [a.botUserId] : [])),
+  );
   const ownBots = new Set([
     ...options.agents.flatMap((a) => (a.botUserId ? [a.botUserId] : [])),
     ...(options.ignoredUsers ?? []),
@@ -396,6 +417,30 @@ export function slackAgentHandlers(
         await queue(other, `${eventId}R${other.agent}`, "message", "relayed");
       }
     }
+    // One agent's top-level post that mentions another agent wakes it, so the agents can start work with each other.
+    // Only a post by one of the business's own agent bots, and only at the top of the channel: everything the runtime
+    // posts is a reply in a request's thread, so its own answers and handoffs never start another request.
+    if (
+      reason === "bot_author" &&
+      options.wakeFromAgents === true &&
+      event.type === "message" &&
+      agentBots.has(str(event.user)) &&
+      (event.subtype === undefined || event.subtype === "bot_message") &&
+      CHANNEL_ID.test(str(event.channel)) &&
+      TS.test(str(event.ts)) &&
+      (event.thread_ts === undefined || str(event.thread_ts) === str(event.ts))
+    ) {
+      const text = str(event.text);
+      for (const other of options.agents) {
+        if (
+          !other.botUserId ||
+          other.botUserId === str(event.user) ||
+          !text.includes(`<@${other.botUserId}>`)
+        )
+          continue;
+        await queue(other, `${eventId}A${other.agent}`, "message", "agent");
+      }
+    }
     if (reason) return ignore(reason);
     await queue(
       agent,
@@ -511,6 +556,27 @@ export function slackAgentHandlers(
     const rest = url.pathname.slice(SLACK_AGENT_API_PREFIX.length).split("/");
     const method = req.method ?? "GET";
     const at = now().toISOString();
+
+    // POST /v1/slack/agent/messages: the agent posts as its own bot, in a channel the instance allows, so a tool
+    // working for the business never has to post as a person's account. Its top-level post that mentions another
+    // agent wakes that agent (wakeFromAgents), within the runtime's daily cap.
+    if (rest.length === 1 && rest[0] === "messages") {
+      if (method !== "POST") return [405, { error: "method not allowed" }];
+      const body = parsed(MessageBody, await readOptionalJson(req), "message");
+      if (!options.postChannels?.length) throw new HttpError(503, "agents can't post on their own here: set AGENT_RUNTIME_CHANNELS");
+      if (!options.postChannels.includes(body.channel)) throw new HttpError(403, "that channel isn't one the agents may post in");
+      if (!setting.botToken) throw new HttpError(503, `no bot token is set for ${agent}`);
+      // No one model or tool may page a whole channel or team.
+      const text = body.text.replace(/<!(channel|here|everyone)(\|[^>]*)?>/g, "@$1").replace(/<!subteam\^[A-Z0-9]+(\|([^>]*))?>/g, (_m, _l, label: string | undefined) => (label ? `@\u200b${label.replace(/^@/, "")}` : "@group"));
+      const posted = await postMessage(setting.botToken, { channel: body.channel, ...(body.threadTs ? { thread_ts: body.threadTs } : {}), text });
+      if (!posted.ok || !posted.ts) {
+        const error = (posted.error ?? "unknown").replace(/[^a-z0-9_]/gi, "").slice(0, 60);
+        log({ action: "post_failed", agent, reason: error });
+        throw new HttpError(502, `Slack refused the message: ${error}`);
+      }
+      await audit("posted", { agent, reason: "message" });
+      return [200, { agent, channel: body.channel, ts: posted.ts }];
+    }
 
     if (rest.length === 1 && rest[0] === "tasks") {
       if (method !== "GET") return [405, { error: "method not allowed" }];

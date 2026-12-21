@@ -30,6 +30,9 @@ vi.mock("pg", async () => {
   }
   class Pool {
     query = query;
+    on() {
+      return this;
+    }
     async end() {}
   }
   return { default: { Client, Pool } };

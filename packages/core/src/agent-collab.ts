@@ -124,7 +124,8 @@ export interface CollabStore {
   /** Extends a held lease to expiresAt. Null when leaseId no longer holds the step. */
   renewStep(organizationId: string, stepId: string, leaseId: string, expiresAt: string): Promise<CollabStep | null>;
   /** How many conversations were started at or after `since`: the runtime's hourly cap. */
-  countConversationsSince(organizationId: string, since: string): Promise<number>;
+  /** Conversations started since `since`; with requestedBy, only those one of these Slack users asked for. */
+  countConversationsSince(organizationId: string, since: string, requestedBy?: readonly string[]): Promise<number>;
   /** Keeps the model's output on a step whose lease is still leaseId. Null when the lease isn't held. */
   saveOutput(organizationId: string, stepId: string, leaseId: string, output: CollabOutput): Promise<CollabStep | null>;
   saveApproval(organizationId: string, stepId: string, leaseId: string, approvalId: string): Promise<CollabStep | null>;
@@ -232,8 +233,8 @@ export class InMemoryCollabStore implements CollabStore {
     return this.held(org, stepId, leaseId, (s) => ({ ...s, leaseExpiresAt: expiresAt }));
   }
 
-  async countConversationsSince(org: string, since: string) {
-    return [...this.conversations.values()].filter((c) => c.organizationId === org && Date.parse(c.createdAt) >= Date.parse(since)).length;
+  async countConversationsSince(org: string, since: string, requestedBy?: readonly string[]) {
+    return [...this.conversations.values()].filter((c) => c.organizationId === org && Date.parse(c.createdAt) >= Date.parse(since) && (!requestedBy || requestedBy.includes(c.requestedBy))).length;
   }
 
   async saveOutput(org: string, stepId: string, leaseId: string, output: CollabOutput) {

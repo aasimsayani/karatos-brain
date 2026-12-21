@@ -27,6 +27,7 @@ import { createWebhookHealth } from "./webhook-health.js";
 import { createWebhookReplay } from "./webhook-replay.js";
 import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
+import { createAgentCheckIns } from "./agent-checkins.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
 import { createLeadDesk, leadDeskContext } from "./lead-desk.js";
 import { createMoneyList, moneyListContext } from "./money-list.js";
@@ -68,6 +69,8 @@ const claude = instanceClaudeReasoner(config, process.env);
 console.log(claude.status);
 
 const pool = new pg.Pool({ connectionString: config.SUPABASE_DB_URL, max: 10 });
+// An idle connection the database drops (a restart, a pooler limit) is reported and replaced, not left to crash the process.
+pool.on("error", (error) => console.error(`database connection dropped: ${error.message}`));
 const memory = new PostgresMemoryStore(pool);
 const pipeline = createInstancePipeline({
   memory,
@@ -270,6 +273,8 @@ const agentRuntime =
         allowedUsers: runtimeAllowed,
         channels: config.AGENT_RUNTIME_CHANNELS,
         maxRequestsPerHour: config.AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR,
+        maxAgentRequestsPerDay: config.AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY,
+        ...(config.AGENT_RUNTIME_TEAM_RULES ? { teamRules: config.AGENT_RUNTIME_TEAM_RULES } : {}),
         // A request about leads gets the lead desk's summary beside it, read-only.
         // A request about ads, campaigns or marketing gets marketing return beside it, one about bringing in money the money list,
         // and one about custom deals or quotes the custom deal funnel, read-only.
@@ -328,6 +333,11 @@ const server = createServer(
             ...(config.SLACK_LISTENER_TEAM_ID ? { teamId: config.SLACK_LISTENER_TEAM_ID } : {}),
             // A queued mention wakes the runtime at once: no schedule, no poll.
             ...(agentRuntime ? { onQueued: () => void agentRuntime.wake() } : {}),
+            // With the runtime on, one agent's top-level post that mentions another wakes it, capped by AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY.
+            wakeFromAgents: agentRuntime !== null && config.AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY > 0,
+            postChannels: config.AGENT_RUNTIME_CHANNELS,
+            // The same Slack client as the runtime's: SLACK_API_BASE_URL, a timeout, and "unreachable" rather than a throw.
+            postMessage: (token: string, body: { channel: string; thread_ts?: string; text: string }) => slackWebApi({ baseUrl: config.SLACK_API_BASE_URL }).postMessage(token, body),
           },
         }
       : {}),
@@ -399,6 +409,34 @@ reasoning.start();
 leadDesk.start();
 // Picks up whatever was in flight before a restart, then sweeps for lost leases and stuck handoffs.
 agentRuntime?.start();
+// The daily check-in (and weekly gaps review): KaratOS posts in the council channel and the lead agent takes it from there.
+const checkIns = (() => {
+  if (!agentRuntime || config.AGENT_RUNTIME_CHECKIN_HOUR === undefined) return null;
+  const karatos = runtimeAgents.find((a) => a.agent === "karatos");
+  const karatosApp = slackAgents.find((a) => a.agent === "karatos");
+  const channel = config.AGENT_RUNTIME_CHANNELS[0];
+  const withBot = runtimeAgents.filter((a) => agentRuntime.active.includes(a.agent) && a.botUserId);
+  const lead = withBot.find((a) => a.agent === "gpt") ?? withBot[0];
+  if (!karatos?.botToken || !karatosApp || !channel || !lead) {
+    console.log("agent check-ins off: they need KaratOS's bot token, a channel in AGENT_RUNTIME_CHANNELS and an active agent with a bot user id");
+    return null;
+  }
+  const store = new PostgresSlackAgentStore(pool);
+  const web = slackWebApi({ baseUrl: config.SLACK_API_BASE_URL });
+  console.log(`agent check-ins on: daily at ${config.AGENT_RUNTIME_CHECKIN_HOUR}:00 ${config.STORE_TIME_ZONE}, led by ${lead.agent}${config.AGENT_RUNTIME_GAPS_WEEKDAY === "off" ? "" : `, gaps review on ${config.AGENT_RUNTIME_GAPS_WEEKDAY}`}`);
+  return createAgentCheckIns({
+    timeZone: config.STORE_TIME_ZONE,
+    hour: config.AGENT_RUNTIME_CHECKIN_HOUR,
+    gapsWeekday: config.AGENT_RUNTIME_GAPS_WEEKDAY === "off" ? null : config.AGENT_RUNTIME_GAPS_WEEKDAY,
+    channel,
+    token: karatos.botToken,
+    lead: { agent: lead.agent, botUserId: lead.botUserId! },
+    others: withBot.filter((a) => a.agent !== lead.agent).map((a) => ({ agent: a.agent, botUserId: a.botUserId! })),
+    postMessage: (token, body) => web.postMessage(token, body),
+    claimOnce: async (key) => (await store.recordSlackEvent({ organizationId: config.ORGANIZATION_ID, appId: karatosApp.appId, eventId: key, at: new Date().toISOString() }, null)).firstSeen,
+  });
+})();
+checkIns?.start();
 void docSearch.sync().then(
   (r) => console.log(`documentation index: ${r.documents} documents, ${r.chunks} passages, ${r.embedded} embedded, ${r.removed} removed`),
   (error: unknown) => console.error(`documentation index sync failed: ${(error as Error).message}`),
@@ -426,7 +464,7 @@ brief.start();
 const shutdown = () => {
   // No early sync starts after shutdown begins; one already running is waited for by sync.stop().
   pings.stop();
-  server.close(() => void Promise.all([webhookHealth.settled(), webhookReplay.settled(), agentRuntime?.stop(), leadDesk.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
+  server.close(() => void Promise.all([webhookHealth.settled(), webhookReplay.settled(), agentRuntime?.stop(), checkIns?.stop(), leadDesk.stop(), sync.stop(), reasoning.stop(), retention.stop(), brief.stop()]).then(() => pool.end()).then(() => process.exit(0)));
 };
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);

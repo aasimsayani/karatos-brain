@@ -12,7 +12,7 @@ export interface SlackThreadMessage {
 }
 
 export interface SlackWebApi {
-  postMessage(token: string, body: { channel: string; thread_ts: string; text: string }): Promise<{ ok: boolean; ts?: string; error?: string }>;
+  postMessage(token: string, body: { channel: string; thread_ts?: string; text: string }): Promise<{ ok: boolean; ts?: string; error?: string }>;
   addReaction(token: string, body: { channel: string; timestamp: string; name: string }): Promise<{ ok: boolean; error?: string }>;
   threadReplies(token: string, channel: string, ts: string, limit: number): Promise<SlackThreadMessage[]>;
 }

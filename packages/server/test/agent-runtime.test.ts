@@ -68,7 +68,7 @@ function fakeSlack() {
     async postMessage(t, body) {
       if (failing.has(t)) return { ok: false, error: "channel_not_found" };
       const ts = `1765900000.${String(++n).padStart(6, "0")}`;
-      messages.push({ ...body, ts, user: userOf(t), botId: `B${userOf(t)}`, text: body.text });
+      messages.push({ ...body, thread_ts: body.thread_ts ?? ts, ts, user: userOf(t), botId: `B${userOf(t)}`, text: body.text });
       return { ok: true, ts };
     },
     async addReaction(t, body) {
@@ -132,6 +132,8 @@ interface Setup {
   script?: Parameters<typeof models>[0];
   runtime?: Partial<AgentRuntimeOptions>;
   agents?: (a: RuntimeAgent) => RuntimeAgent;
+  /** Whether agents' own top-level posts wake the agents they mention. Default true here. */
+  wakeFromAgents?: boolean;
 }
 
 async function start(setup: Setup = {}) {
@@ -171,7 +173,7 @@ async function start(setup: Setup = {}) {
     memory,
     organizationId: ORG,
     apiKey: INSTANCE_KEY,
-    slackAgents: { agents: SETTINGS, store: slackTasks, founders: [FOUNDER], now: () => clock.now, onQueued: () => void runtime.wake() },
+    slackAgents: { agents: SETTINGS, store: slackTasks, founders: [FOUNDER], now: () => clock.now, onQueued: () => void runtime.wake(), wakeFromAgents: setup.wakeFromAgents ?? true },
     agentConversations: store,
   });
   const server = createServer(app);
@@ -537,6 +539,72 @@ describe("agent runtime: who and what may start a request", () => {
     await t.mentionGpt("question 4", "1765899999.000404");
     await t.runtime.idle();
     expect((await t.store.listConversations(ORG, {}, 10)).length).toBe(3);
+  });
+
+  it("lets one agent start work with another from its top-level post, such as KaratOS's morning check-in", async () => {
+    const t = await start();
+    const checkIn = { type: "message", user: BOT.karatos, bot_id: "B0KARATOS", channel: CHANNEL, ts: "1765899999.000700", text: `<@${BOT.gpt}> Morning check-in: bring in <@${BOT.grok}> and <@${BOT.ops}>.` };
+    // KaratOS's own app delivers its own post; the mentions of Grok and Claude are GPT's to hand out, so only GPT... and they also wake.
+    expect(await t.deliver("karatos", checkIn)).toBe(200);
+    await t.runtime.idle();
+    const conversations = await t.store.listConversations(ORG, {}, 10);
+    const byLead = conversations.map((c) => [c.leadAgent, c.requestedBy, c.isFounderRequest]).sort();
+    expect(byLead).toEqual([["gpt", BOT.karatos, false], ["grok", BOT.karatos, false], ["ops", BOT.karatos, false]]);
+    const gpt = conversations.find((c) => c.leadAgent === "gpt")!;
+    expect((await t.store.getConversation(ORG, gpt.id))!.status).toBe("completed");
+    // Every answer is a reply in a request's thread, so none of the agents' own posts starts another request.
+    const replies = t.slack.messages.filter((m) => m.thread_ts !== m.ts);
+    for (const r of replies) await t.deliver("karatos", { type: "message", user: r.user, bot_id: r.botId, channel: CHANNEL, ts: r.ts, thread_ts: r.thread_ts, text: r.text });
+    await t.runtime.idle();
+    expect((await t.store.listConversations(ORG, {}, 20)).length).toBe(3);
+  });
+
+  it("caps agent-started requests per day silently, and starts none with the cap at 0 or the listener's wake off", async () => {
+    const post = (n: number, who = BOT.karatos) => ({ type: "message", user: who, bot_id: "B0X", channel: CHANNEL, ts: `1765899999.00080${n}`, text: `<@${BOT.gpt}> check-in ${n}` });
+    const capped = await start({ runtime: { maxAgentRequestsPerDay: 2 } });
+    for (const n of [1, 2, 3]) await capped.deliver("karatos", post(n));
+    await capped.runtime.idle();
+    expect((await capped.store.listConversations(ORG, {}, 10)).length).toBe(2);
+    expect(capped.slack.messages.some((m) => /Sorry|requests in the last/.test(m.text))).toBe(false);
+    expect(capped.logs.some((l) => l.action === "refused" && l.reason === "agent_daily_cap")).toBe(true);
+    // A founder still gets through past the agents' cap.
+    await capped.mentionGpt("founder question", "1765899999.000809");
+    await capped.runtime.idle();
+    expect((await capped.store.listConversations(ORG, {}, 10)).length).toBe(3);
+
+    const off = await start({ runtime: { maxAgentRequestsPerDay: 0 } });
+    await off.deliver("karatos", post(4));
+    await off.runtime.idle();
+    expect((await off.store.listConversations(ORG, {}, 10)).length).toBe(0);
+
+    const quiet = await start({ wakeFromAgents: false });
+    await quiet.deliver("karatos", post(5));
+    await quiet.runtime.idle();
+    expect([...quiet.slackTasks.tasks.values()].length).toBe(0);
+  });
+
+  it("gives every agent the instance's house rules, under the approval rule, and none when unset", async () => {
+    const rules = "Put the task number (FJ-12) in any post about that task.";
+    const t = await start({ runtime: { teamRules: rules } });
+    await t.mentionGpt("Which bracelets should we restock?", "1765899999.000950");
+    await t.runtime.idle();
+    expect(t.calls.length).toBeGreaterThan(1);
+    for (const c of t.calls) {
+      expect(c.req.system).toContain(rules);
+      expect(c.req.system.indexOf("ask for a founder's approval")).toBeLessThan(c.req.system.indexOf(rules));
+    }
+    const plain = await start();
+    await plain.mentionGpt("Which bracelets should we restock?", "1765899999.000951");
+    await plain.runtime.idle();
+    expect(plain.calls.some((c) => c.req.system.includes("house rules"))).toBe(false);
+  });
+
+  it("never takes a bot that isn't one of the agents, or a person posting through an app, as an agent", async () => {
+    const t = await start();
+    await t.deliver("karatos", { type: "message", user: "U0OTHERBOT", bot_id: "B0OTHER", channel: CHANNEL, ts: "1765899999.000901", text: `<@${BOT.gpt}> hi` });
+    await t.deliver("karatos", { type: "message", user: FOUNDER, app_id: "A0SOMEAPP", channel: CHANNEL, ts: "1765899999.000902", text: `<@${BOT.gpt}> posted by an AI tool as a founder` });
+    await t.runtime.idle();
+    expect((await t.store.listConversations(ORG, {}, 10)).length).toBe(0);
   });
 
   it("won't start without anyone allowed, or with a lease shorter than a model call", () => {

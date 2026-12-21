@@ -44,7 +44,7 @@ afterEach(async () => {
 async function start(extra: Partial<BrainSlackAgentsOptions> = {}, withAgents = true) {
   const store = new InMemorySlackAgentStore();
   const clock = { now: new Date("2026-12-15T15:00:00.000Z") };
-  const posts: { token: string; body: { channel: string; thread_ts: string; text: string } }[] = [];
+  const posts: { token: string; body: { channel: string; thread_ts?: string; text: string } }[] = [];
   const logs: Record<string, unknown>[] = [];
   let n = 0;
   const memory = new InMemoryStore();
@@ -367,6 +367,41 @@ describe("the agent API", () => {
     return s;
   }
 
+  it("lets an agent post as its own bot, only in the allowed channels, with broadcasts defused", async () => {
+    const off = await start();
+    expect((await off.api("karatos", "POST", "messages", { channel: "C0OPS0001", text: "hi" })).status).toBe(503);
+    const s = await start({ postChannels: ["C0OPS0001"] });
+    const ok = await s.api("karatos", "POST", "messages", { channel: "C0OPS0001", text: "<!channel> morning <@U0OPSBOT01>" });
+    expect(ok.status).toBe(200);
+    expect(s.posts.at(-1)).toEqual({ token: FAKE_BOT_TOKEN, body: { channel: "C0OPS0001", text: "@channel morning <@U0OPSBOT01>" } });
+    const inThread = await s.api("karatos", "POST", "messages", { channel: "C0OPS0001", text: "reply", threadTs: "1765814000.000001" });
+    expect(s.posts.at(-1)!.body.thread_ts).toBe("1765814000.000001");
+    expect(inThread.status).toBe(200);
+    expect((await s.api("karatos", "POST", "messages", { channel: "C0ELSEWHERE", text: "hi" })).status).toBe(403);
+    expect((await s.api("karatos", "POST", "messages", { channel: "C0OPS0001", text: "" })).status).toBe(400);
+    expect((await s.api("karatos", "POST", "messages", { channel: "C0OPS0001", text: "x", extra: 1 })).status).toBe(400);
+    // Ops has no bot token here.
+    expect((await s.api("ops", "POST", "messages", { channel: "C0OPS0001", text: "hi" })).status).toBe(503);
+    expect((await s.api("karatos", "GET", "messages")).status).toBe(405);
+    expect(s.store.audit.filter((e) => e.action === "posted").map((e) => [e.agent, e.reason])).toEqual([["karatos", "message"], ["karatos", "message"]]);
+  });
+
+  it("wakes an agent from another agent's top-level post only with wakeFromAgents on, and never from a reply in a thread", async () => {
+    const post = (extra: Record<string, unknown>) => ({ type: "message", user: "U0KARATOS1", bot_id: "B0KAR", channel: "C0OPS0001", ts: "1765815000.000100", text: "<@U0OPSBOT01> check-in", ...extra });
+    const off = await start();
+    await off.deliver("karatos", post({}));
+    expect(off.store.tasks.size).toBe(0);
+    const s = await start({ wakeFromAgents: true });
+    await s.deliver("karatos", post({ ts: "1765815000.000200", thread_ts: "1765815000.000100" }));
+    expect(s.store.tasks.size).toBe(0);
+    await s.deliver("karatos", post({ text: "<@U0KARATOS1> talking to myself" }));
+    expect(s.store.tasks.size).toBe(0);
+    await s.deliver("karatos", post({}));
+    const [task] = [...s.store.tasks.values()];
+    expect([task!.agent, task!.author, task!.isFounderApproval]).toEqual(["ops", "U0KARATOS1", false]);
+    expect(s.store.audit.filter((e) => e.action === "queued").map((e) => e.reason)).toEqual(["agent"]);
+  });
+
   it("lets each agent see and touch only its own queue", async () => {
     const s = await queued();
     const ops = await s.api("ops", "GET", "tasks");
@@ -526,5 +561,10 @@ describe("slackPostMessage", () => {
     expect(calls[0]![0]).toBe("https://slack.com/api/chat.postMessage");
     expect(calls[0]![1]).toMatchObject({ method: "POST", redirect: "error", headers: { authorization: `Bearer ${FAKE_BOT_TOKEN}` } });
     expect(JSON.parse(String(calls[0]![1].body))).toEqual(body);
+  });
+
+  it("answers unreachable, never throws, when Slack can't be reached", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("fetch failed"));
+    expect(await slackPostMessage(FAKE_BOT_TOKEN, { channel: "C0OPS0001", text: "Done." })).toEqual({ ok: false, error: "unreachable" });
   });
 });
