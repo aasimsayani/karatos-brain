@@ -357,6 +357,7 @@ describe("tunable limits for support", () => {
       "LEAD_REPLY_TARGET_HOURS",
       "LEAD_QUIET_DAYS",
       "MARKETING_NO_SALES_DAYS",
+      "REVIEW_ASK_DAYS",
       "PRODUCT_COVER_DAYS",
       "INVENTORY_AGED_DAYS",
       "REPAIR_PICKUP_REMINDER_DAYS",
@@ -663,5 +664,23 @@ describe("loadInstanceConfig: the agent runtime", () => {
     } catch (error) {
       expect((error as Error).message).not.toContain(fakeModelKey);
     }
+  });
+});
+
+describe("REVIEW_ASK_DAYS", () => {
+  const base = { INSTANCE_NAME: "Example Jewelers", ORGANIZATION_ID: "example-jewelers", INSTANCE_API_KEY: "b".repeat(64), SUPABASE_DB_URL: "postgresql://user:pass@db.example.test:5432/postgres" };
+
+  it("is 7 when unset or empty, and reads 1 to 30", () => {
+    expect(loadInstanceConfig(base).REVIEW_ASK_DAYS).toBe(7);
+    expect(loadInstanceConfig({ ...base, REVIEW_ASK_DAYS: "" }).REVIEW_ASK_DAYS).toBe(7);
+    expect(loadInstanceConfig({ ...base, REVIEW_ASK_DAYS: "1" }).REVIEW_ASK_DAYS).toBe(1);
+    expect(loadInstanceConfig({ ...base, REVIEW_ASK_DAYS: "30" }).REVIEW_ASK_DAYS).toBe(30);
+    const tuned = instanceLimits(loadInstanceConfig({ ...base, REVIEW_ASK_DAYS: "10" }));
+    expect(tuned.REVIEW_ASK_DAYS).toEqual({ value: 10, default: 7, isDefault: false });
+    expect(Object.entries(tuned).filter(([, l]) => !l.isDefault).map(([n]) => n)).toEqual(["REVIEW_ASK_DAYS"]);
+  });
+
+  it("turns down a value past either end, naming the setting", () => {
+    for (const v of ["0", "31", "2.5", "a week"]) expect(() => loadInstanceConfig({ ...base, REVIEW_ASK_DAYS: v }), v).toThrow(/Invalid instance configuration: REVIEW_ASK_DAYS:/);
   });
 });

@@ -20,6 +20,8 @@ Reads the store's Gorgias helpdesk: every ticket from email, chat and social, an
 
 Each event is keyed by a digest of what was kept. A ticket without an id, a creation time or a status, or a message without an id, a ticket, a time or who wrote it, is dead-lettered.
 
+**Review desk.** A customer with an open ticket, or one rated poorly in the last 90 days, is kept off the [review desk](../review-desk.md#ask-for-a-review)'s ask list, by the ticket's customer references. Spam and trashed tickets aren't counted.
+
 **Privacy.** Message text, HTML, subjects, attachments, customer names and notes are never read into an event. Customers' emails become the same customer references custom forms, Klaviyo, Quo and AvaTax make (an HMAC under `CUSTOMER_REF_KEY`), so one person lines up across systems without the address being kept. Staff are Gorgias's user ids.
 
 **Rate limits.** Apps get 80 requests in 20 seconds. The client waits as `Retry-After` says (up to a minute), or 1, 2 and 4 seconds, on a 429, 503 or 504, before the error goes to the sync runner, which resumes from its checkpoint next time. It signs in again once on a 401. A 403 says the app lacks `tickets:read`; a 404 says the subdomain is wrong.

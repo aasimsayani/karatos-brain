@@ -17,6 +17,7 @@ import {
   type BriefLeadScorecard,
   type BriefMoneyList,
   type BriefCustomFunnel,
+  type BriefReviewDesk,
   type BriefMarketingReturn,
   type BriefProductPerformance,
 } from "@karatos/retail";
@@ -63,6 +64,11 @@ export interface BriefSources {
    */
   customFunnel?: () => Promise<BriefCustomFunnel | null>;
   /**
+   * The review desk as of the brief's build: the last 30 days in a line, the reviews to reply to and the customers to
+   * ask, or null when no review source has sent anything. Absent: no reviews section. One that fails leaves it out and is logged.
+   */
+  reviewDesk?: () => Promise<BriefReviewDesk | null>;
+  /**
    * Marketing return as the brief for a day shows it (weekly on the store's first open day of the week), or null when
    * there is no ad spend or email campaign to report on. Absent: no marketing section. One that fails leaves it out and is logged.
    */
@@ -97,7 +103,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, marketing, products] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -124,6 +130,12 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     sources.customFunnel
       ? sources.customFunnel().catch((error: unknown) => {
           console.error(`brief ${date}: the custom deal funnel couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
+          return null;
+        })
+      : null,
+    sources.reviewDesk
+      ? sources.reviewDesk().catch((error: unknown) => {
+          console.error(`brief ${date}: the review desk couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
           return null;
         })
       : null,
@@ -156,6 +168,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(leadScorecard ? { leadScorecard } : {}),
     ...(moneyList ? { moneyList } : {}),
     ...(customFunnel ? { customFunnel } : {}),
+    ...(reviewDesk ? { reviewDesk } : {}),
     ...(marketing ? { marketing } : {}),
     ...(products ? { products } : {}),
   });

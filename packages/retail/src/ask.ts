@@ -5,6 +5,7 @@ import type { LeadDeskSummary, LeadLine } from "./lead-desk.js";
 import { asksLeadScorecard, type LeadScorecard } from "./lead-scorecard.js";
 import { asksMoneyList, MONEY_SALE_TYPES, type MoneyList } from "./money-list.js";
 import { asksCustomFollowUps, asksCustomFunnel, customFunnelLine, followUpsText, type CustomFunnel } from "./custom-funnel.js";
+import { asksReviewAsks, asksReviewDesk, asksReviewReplies, asksText, replyNeededText, reviewDeskLine, REVIEW_TYPES, type ReviewDesk } from "./review-desk.js";
 import { asksMarketingReturn, marketingAnswerText, marketingFacts, MARKETING_AD_TYPES, MARKETING_SALE_TYPES, type MarketingReturn } from "./marketing-return.js";
 import { asksProductPerformance, productAnswerText, productFacts, PRODUCT_ANALYTICS_TYPES, PRODUCT_SALE_TYPES, type ProductPerformance } from "./product-performance.js";
 import {
@@ -47,7 +48,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "custom_funnel" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -64,6 +65,7 @@ export const ASK_FINDINGS_SHOWN = 10;
 /** What the instance can answer, with a question that asks it. Listed when a question isn't understood. */
 export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answers: string }[] = [
   { intent: "custom_funnel", example: "How are custom deals converting?", answers: "the custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days, with conversion, median days between steps, average quote, deposit share, conversion by source and won value, and the quotes and deals to follow up, each with an expected value" },
+  { intent: "review_desk", example: "How are our reviews?", answers: "the review desk: reviews on Google and the website over the last 30 and 90 days against the period before, per platform and overall, with the average rating and its trend, the share of 1 and 2 star reviews, the median time to reply, reviews still unanswered and reviews per 100 orders, then the reviews to reply to and the happy customers to ask for one (\"who should we ask for a review?\")" },
   { intent: "money_list", example: "What should we do today to make money?", answers: "the money list: the specific actions most likely to bring in revenue today, each with its customer, why, an expected value and its formula, how urgent it is and a next step" },
   { intent: "sales", example: "What sold this week?", answers: "sales, refunds and net for a period, by channel and by system" },
   { intent: "pace", example: "How are online sales today?", answers: "today and this week against a normal day and week, abandoned checkouts, unpaid orders, best sellers and pieces whose sales dropped" },
@@ -87,6 +89,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
  */
 export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   custom_funnel: ["custom_quote.sent", "custom_quote.status_changed", "custom_order.created"],
+  review_desk: REVIEW_TYPES,
   money_list: MONEY_SALE_TYPES,
   sales: BRIEF_SALE_TYPES,
   pace: PACE_SALE_TYPES,
@@ -212,6 +215,9 @@ function intentOf(text: string): AskIntent | null {
   // "How are custom deals converting?" and "which quotes need a follow-up?" are about the custom deal funnel, before the
   // scorecard and the words that name leads, deposits or sales, unless the question asks whether something is syncing.
   if (asksCustomFunnel(text) && !INTENT_WORDS[0]![1].test(text)) return "custom_funnel";
+  // "How are our reviews?" and "who should we ask for a review?" are about the review desk, before the words that name
+  // replies, sales or who to call, unless the question asks whether something is syncing.
+  if (asksReviewDesk(text) && !INTENT_WORDS[0]![1].test(text)) return "review_desk";
   // "How are we doing on leads?" is about the scorecard, before the words that name the lead desk itself.
   if (asksLeadScorecard(text)) return "lead_scorecard";
   const found = INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
@@ -392,6 +398,8 @@ export interface AskData {
   moneyList?: MoneyList;
   /** For custom_funnel: the custom deal funnel as of now. Absent when the instance has none. */
   customFunnel?: CustomFunnel;
+  /** For review_desk: the review desk as of now. Absent when the instance has none. */
+  reviewDesk?: ReviewDesk;
   /** For marketing_return: the marketing return report as of now. */
   marketing?: MarketingReturn;
   /** For product_performance: the product performance report as of now. */
@@ -402,7 +410,7 @@ export interface AskData {
 export interface AskFact {
   label: string;
   value: number;
-  unit: "count" | "cents";
+  unit: "count" | "cents" | "stars";
   citation: Citation;
 }
 
@@ -445,6 +453,8 @@ export interface AskAnswer {
   moneyList?: MoneyList;
   /** For custom_funnel: the whole funnel the answer is drawn from. */
   customFunnel?: CustomFunnel;
+  /** For review_desk: the whole review desk the answer is drawn from. */
+  reviewDesk?: ReviewDesk;
   /** For marketing_return: the whole report the answer is drawn from. */
   marketing?: MarketingReturn;
   /** For product_performance: the whole report the answer is drawn from. */
@@ -843,6 +853,33 @@ function answerCustomFunnel(question: string, data: AskData, period: AskPeriod |
   return { ...answer, customFunnel: funnel, facts, text: [...text, ...answer.notes].join("\n") };
 }
 
+// Review desk ------------------------------------------------------------------
+
+function answerReviewDesk(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "review_desk", "answered"), ...(period ? { period } : {}) };
+  const desk = data.reviewDesk;
+  if (!desk) return { ...answer, status: "no_data", text: "The review desk isn't set up on this instance." };
+  if (period) answer.notes.push(`The review desk covers the last 30 and 90 days against the period before each; the period asked about (${period.label}) doesn't narrow it.`);
+  if (desk.status === "no_data") return { ...answer, status: "no_data", reviewDesk: desk, text: desk.text };
+  const p = desk.overall.last30.current;
+  const facts: AskFact[] = [];
+  if (has(p.citation)) {
+    facts.push({ label: "reviews, last 30 days", value: p.reviews, unit: "count", citation: p.citation });
+    if (p.averageRating !== null) facts.push({ label: "average rating, last 30 days", value: p.averageRating, unit: "stars", citation: p.citation });
+  }
+  const replies: Citation = { eventIds: [...new Set(desk.replyNeeded.flatMap((r) => r.eventIds))], systems: sortedUnique(desk.replyNeeded.map((r) => r.system)) };
+  if (has(replies)) facts.push({ label: "reviews to reply to", value: desk.replyNeeded.length, unit: "count", citation: replies });
+  const asked: Citation = { eventIds: [...new Set(desk.asks.flatMap((a) => a.eventIds))], systems: sortedUnique(desk.asks.flatMap((a) => a.records.flatMap((r) => (r.system ? [r.system] : [])))) };
+  if (asked.eventIds.length) facts.push({ label: "customers to ask for a review", value: desk.asks.length, unit: "count", citation: asked.systems.length ? asked : { eventIds: asked.eventIds, systems: ["store records"] } });
+  // "Who should we ask for a review?" leads with the ask list, "which reviews need a reply?" with the replies.
+  const text = asksReviewAsks(question)
+    ? [asksText(desk.asks, desk.excluded), reviewDeskLine(desk)]
+    : asksReviewReplies(question)
+      ? [replyNeededText(desk.replyNeeded), reviewDeskLine(desk)]
+      : [desk.text];
+  return { ...answer, reviewDesk: desk, facts, text: [...text, ...answer.notes].join("\n") };
+}
+
 // Marketing return ------------------------------------------------------------
 
 function answerMarketing(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
@@ -888,6 +925,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
   }
   const { intent, period } = route;
   if (intent === "custom_funnel") return answerCustomFunnel(question, data, period);
+  if (intent === "review_desk") return answerReviewDesk(question, data, period);
   if (intent === "money_list") return answerMoneyList(question, data, period);
   if (intent === "sales") return answerSales(question, period!, data);
   if (intent === "pace") return answerPace(question, data, period);

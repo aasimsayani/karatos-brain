@@ -29,7 +29,8 @@ import { readSalesPace } from "./sales-pace.js";
  * The money list on a running instance: reading what the list needs (today's
  * sales pace with every recoverable item, three years of sales, pieces and
  * stock, CRM deals, the department signals, the lead desk's leads, the
- * custom deal funnel's follow-ups and product performance's pieces to push and restock), building it, and keeping what people
+ * custom deal funnel's follow-ups, the review desk's asks and replies and
+ * product performance's pieces to push and restock), building it, and keeping what people
  * marked done or snoozed. Read-only
  * toward customers and vendors: nothing is drafted or sent. See
  * docs/money-list.md.
@@ -48,6 +49,8 @@ export interface MoneyListOptions {
   leads?: () => Promise<readonly Lead[]>;
   /** The custom deal funnel's follow-ups, rates and quoted leads. Absent: the list has no custom deal follow-ups in it. */
   customFunnel?: () => Promise<NonNullable<MoneyListInput["customFunnel"]>>;
+  /** The review desk's customers to ask and reviews to reply to. Absent: the list has no review asks or replies in it. */
+  reviewDesk?: () => Promise<NonNullable<MoneyListInput["reviewDesk"]>>;
   /** Product performance's pieces to push and to restock. Absent: the list has none of them in it. */
   productPerformance?: () => Promise<MoneyListInput["productPerformance"]>;
 }
@@ -91,7 +94,7 @@ export function createMoneyList(options: MoneyListOptions) {
   async function build(at: Date, actions: readonly MoneyListAction[], limit: number): Promise<MoneyList> {
     const nowMs = at.getTime();
     const today = localDay(nowMs, tz);
-    const [pace, sales, products, deals, signals, identities, leads, customFunnel, productPerformance] = await Promise.all([
+    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance] = await Promise.all([
       readSalesPace({ memory: options.memory, organizationId: org, timeZone: tz, now: () => at, recoverableShown: Number.MAX_SAFE_INTEGER, ...(options.pace ? { settings: options.pace } : {}) }, today),
       // Sales by their signals, which outlast raw-data retention: a year-old purchase still counts.
       options.memory.recentSignals(org, MONEY_SALE_SIGNAL_LIMIT + 1, MONEY_SALE_SIGNAL_KINDS),
@@ -101,6 +104,7 @@ export function createMoneyList(options: MoneyListOptions) {
       options.memory.recentSignals(org, MONEY_SIGNAL_LIMIT, ["customer.identity", "customer.touch"]),
       options.leads ? options.leads() : Promise.resolve(null),
       options.customFunnel ? options.customFunnel() : Promise.resolve(null),
+      options.reviewDesk ? options.reviewDesk() : Promise.resolve(null),
       options.productPerformance ? options.productPerformance() : Promise.resolve(null),
     ]);
     const links = customerLinks(identities);
@@ -116,6 +120,7 @@ export function createMoneyList(options: MoneyListOptions) {
       signals,
       leads,
       customFunnel,
+      reviewDesk,
       productPerformance: productPerformance ?? null,
       customerOf: (ref) => links.find(ref),
       actions,
