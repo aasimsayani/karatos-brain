@@ -17,6 +17,8 @@ Reads a store's Google Business Profile: its locations, their Google reviews and
 - `review.updated` for each review, in the shape the Yext and Trustpilot connectors give: the rating, an excerpt with emails and phone numbers masked, whether it was left anonymously, whether and when the store replied and the reply's state, and when it was written and edited. Two stars or fewer is marked for follow-up.
 - `analytics.local_listing_reported` for each location and day: Maps and Search views on desktop and mobile, direction requests, calls, website clicks, messages and bookings. Google leaves a zero out, so a metric it doesn't give is zero.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md): the rating, when each was written and whether and when the store replied, for the average, the trend, reply times and the reviews to reply to. A 1 or 2 star review unanswered for 2 days is raised by `reviews.low-rating-unanswered`. Google doesn't link a review to a customer, so it never keeps anyone off the ask list.
+
 **Privacy.** The reviewer's name and photo are never kept, nor the text of the store's reply. Locations' addresses, phones and hours aren't asked for.
 
 **Rate limits.** A 429, 500, 502, 503 or 504 is waited out as `Retry-After` says (up to a minute), or 1, 2 and 4 seconds, before the error goes to the sync runner, which resumes from its checkpoint. A token turned down mid-sync is replaced once.

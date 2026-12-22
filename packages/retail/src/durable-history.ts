@@ -2,6 +2,7 @@ import type { KeepPolicy, KeptField } from "@karatos/core";
 import { BRIEF_SALE_TYPES } from "./brief.js";
 import { MARKETING_AD_TYPES, MARKETING_ANALYTICS_TYPES, MARKETING_EMAIL_TYPES, MARKETING_SALE_TYPES } from "./marketing-return.js";
 import { MONEY_DEAL_TYPES, MONEY_PRODUCT_TYPES } from "./money-list.js";
+import { REVIEW_ORDER_TYPES, REVIEW_RETURN_TYPES, REVIEW_SALE_TYPES, REVIEW_TICKET_TYPES, REVIEW_TYPES } from "./review-desk.js";
 import { PACE_CHECKOUT_TYPES, PACE_INTENT_TYPES, PACE_ORDER_TYPES, PACE_SALE_TYPES, PACE_STOCK_TYPES } from "./sales-pace.js";
 import { VIEW_MEASURES } from "./views.js";
 
@@ -11,7 +12,9 @@ import { VIEW_MEASURES } from "./views.js";
  * give the same answer for an old event as for a new one. Sales pace reads
  * three years of sales and a year of stock, the money list a year of pieces
  * and deals, marketing return eight weeks of ad rows, sales and analytics,
- * and views, ask and the brief any period asked for.
+ * the review desk a year of reviews and half a year of sales, orders,
+ * returns and help desk tickets, and views, ask and the brief any period
+ * asked for.
  *
  * For each event type one of them reads, only the fields it reads are kept:
  * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
@@ -20,7 +23,11 @@ import { VIEW_MEASURES } from "./views.js";
  * a note or a message. A sale keeps its lines and where its visit came from
  * (already reduced to tags and host names by the storefront connector), not
  * its payments or salesperson; a CRM deal keeps its amount, stage and dates,
- * not its name, which people often write a customer's name into. Everything
+ * not its name, which people often write a customer's name into. A review
+ * keeps its rating, platform, whether and when the store replied, and the
+ * keyed customer references it links, never its text, title, reviewer or
+ * photos; a help desk ticket keeps its status and keyed references, never
+ * its subject or messages. Everything
  * else in a payload is cleared as before. See docs/architecture/data-retention.md.
  */
 
@@ -31,7 +38,7 @@ export const DURABLE_FIELDS: KeepPolicy = {
   // Sales pace, the brief, ask, views, thresholds and marketing return (which credits online orders by attribution).
   "sale.completed": ["saleId", "customerId", "channel", "totalCents", SALE_LINE, ATTRIBUTION],
   // The brief, ask and views: what each return refunded.
-  "sale.returned": [{ field: "lines", fields: ["refundCents"] }],
+  "sale.returned": ["saleId", { field: "lines", fields: ["refundCents"] }],
   // Sales pace's stock, the money list's pieces (bridal anniversaries, back in stock): catalog facts and stock readings.
   "product.updated": ["title", "productType", "tags", { field: "variants", fields: ["sku", "priceCents", "inventoryQuantity"] }],
   "inventory.counted": ["sku", "title", "onHand"],
@@ -57,6 +64,8 @@ export const DURABLE_FIELDS: KeepPolicy = {
     "testMode",
     "cancelled",
     "cancelledAt",
+    // The review desk: an online order delivered or shipped.
+    "fulfillmentStatus",
   ],
   "checkout.abandoned": ["checkoutId", "createdAt", "completedAt", "customerId", "totalCents", { field: "lines", fields: ["sku", "quantity"] }],
   "analytics.product_views_reported": ["itemId", "itemName", "views", "addedToCart", "purchased"],
@@ -76,6 +85,11 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "custom_order.created": ["orderId", "quotedCents"],
   "communication.message_logged": ["messageId", "direction"],
   "communication.call_logged": ["callId", "direction", "missed"],
+  // The review desk: ratings, platforms and replies (never a review's text or reviewer), and refunds and help desk
+  // tickets that keep a customer off the ask list, by their keyed references.
+  "review.updated": ["reviewId", "publisher", "rating", "awaitingReply", "repliedAt", "publishedAt", "published", "hidden", "status", "customerRefs"],
+  "payment.refund_updated": ["orderId", "saleId", "customerId", "status"],
+  "communication.ticket_updated": ["ticketId", "status", "spam", "trashed", "satisfactionScore", "satisfaction", "customerRefs", "requester"],
 };
 
 /**
@@ -96,6 +110,11 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...MARKETING_ANALYTICS_TYPES,
     ...MARKETING_EMAIL_TYPES,
     ...BRIEF_SALE_TYPES,
+    ...REVIEW_TYPES,
+    ...REVIEW_SALE_TYPES,
+    ...REVIEW_ORDER_TYPES,
+    ...REVIEW_RETURN_TYPES,
+    ...REVIEW_TICKET_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

@@ -7,6 +7,7 @@ import { OCCASION_LEAD_DAYS, VIP_LAPSED_DAYS, VIP_LIFETIME_CENTS } from "./depar
 import { REPAIR_PICKUP_REMINDER_DAYS } from "./departments/repairs.js";
 import { CUSTOM_FUNNEL_RATES, type CustomFollowUp, type CustomFollowUpKind, type CustomRate, type CustomRateName } from "./custom-funnel.js";
 import { leadKindWords, stableDigest } from "./lead-desk.js";
+import { REVIEW_LOW_REPLY_DAYS, REVIEW_RATES, REVIEW_VALUE_CENTS, type ReplyNeeded, type ReviewAsk, type ReviewRateName } from "./review-desk.js";
 import { collectsOwnPayment, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
 /**
@@ -16,7 +17,9 @@ import { collectsOwnPayment, type PaceRead, type SalesPaceReport } from "./sales
  * for pickup, invoices with a balance, occasions, wish-listed pieces back in
  * stock, insurance appraisals due an update, CRM deals set to close, and the
  * custom deal funnel's follow-ups (quotes with no answer or about to run out,
- * accepted quotes with no deposit, custom leads with no quote).
+ * accepted quotes with no deposit, custom leads with no quote), and the review
+ * desk's happy customers to ask for a review and 1 and 2 star reviews to
+ * answer.
  *
  * Each opportunity has an expected value (a base amount times a rate, both
  * named), an urgency from when it is due or runs out, and a score of value
@@ -107,7 +110,8 @@ export type MoneyRateName =
   | "backInStock"
   | "appraisalTakeUp"
   | "dealClose"
-  | CustomRateName;
+  | CustomRateName
+  | ReviewRateName;
 
 /** The default rates. Each is a planning figure until the store's own data can say; only the lead win rate is learned today. */
 export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
@@ -123,6 +127,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   dealClose: { rate: 0.3, label: "of deals followed up near their close date close", from: "default" },
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
   depositCollect: CUSTOM_FUNNEL_RATES.depositCollect,
+  reviewAsk: REVIEW_RATES.reviewAsk,
+  reviewReply: REVIEW_RATES.reviewReply,
 };
 
 /** A repair inquiry's base when the store has no repair tickets to average: a typical repair, in cents. */
@@ -149,6 +155,8 @@ export const MONEY_SOURCES = [
   "quote_expiring",
   "deposit_due",
   "custom_lead_no_quote",
+  "review_ask",
+  "review_reply",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -298,6 +306,11 @@ export interface MoneyListInput {
    * no funnel. A lead the funnel follows up (it has a quote, or is listed for one) isn't also listed as gone quiet.
    */
   customFunnel?: { followUps: readonly CustomFollowUp[]; rates: Readonly<Record<CustomRateName, CustomRate>>; quotedLeadIds: readonly string[]; quotedDealRefs?: readonly string[] } | null;
+  /**
+   * The review desk's customers to ask for a review and reviews that need a reply, or null (or absent) when the
+   * instance has no review desk. Only 1 and 2 star reviews are listed here; the desk lists every review to answer.
+   */
+  reviewDesk?: { asks: readonly ReviewAsk[]; replyNeeded: readonly ReplyNeeded[] } | null;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
@@ -934,6 +947,47 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // The review desk: happy customers to ask for a review, and 1 and 2 star reviews to answer. Each is valued at the
+  // planning value of a review (REVIEW_VALUE_CENTS) times a planning rate; KaratOS sends no ask and posts no reply.
+  if (input.reviewDesk) {
+    seen("review_ask");
+    seen("review_reply");
+    const base = { baseCents: REVIEW_VALUE_CENTS, baseLabel: `the planning value of one more review (${dollars(REVIEW_VALUE_CENTS)})` };
+    for (const a of input.reviewDesk.asks) {
+      const latest = a.records.at(-1)!;
+      drafts.push({
+        ...base,
+        source: "review_ask",
+        key: `${a.id}:${a.handedOverAt}`,
+        record: { kind: latest.kind === "online_order" ? "order" : latest.kind === "custom_order" ? "custom_order" : "repair_ticket", id: latest.id, system: latest.system },
+        customerRef: a.customer.refs[0] ?? null,
+        why: a.why,
+        nextStep: a.nextStep,
+        rateName: "reviewAsk",
+        dueAt: Date.parse(a.askBy),
+        words: { overdue: "ask window closed", due: "ask by", open: "" },
+        eventIds: a.eventIds,
+        signalIds: a.signalIds,
+      });
+    }
+    for (const r of input.reviewDesk.replyNeeded) {
+      if (!r.low) continue;
+      drafts.push({
+        ...base,
+        source: "review_reply",
+        key: r.id,
+        record: { kind: "review", id: r.reviewId, system: r.system },
+        customerRef: r.customerRef,
+        why: r.why,
+        nextStep: r.nextStep,
+        rateName: "reviewReply",
+        dueAt: Date.parse(r.publishedAt) + REVIEW_LOW_REPLY_DAYS * DAY_MS,
+        words: { overdue: "reply was due", due: "reply due", open: "" },
+        eventIds: r.eventIds,
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1068,6 +1122,8 @@ const SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   quote_expiring: "a custom quote about to run out",
   deposit_due: "an accepted custom deal with no deposit",
   custom_lead_no_quote: "a custom inquiry with no quote",
+  review_ask: "a happy customer to ask for a review",
+  review_reply: "a 1 or 2 star review to answer",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1089,6 +1145,8 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   quote_expiring: "the custom deal funnel: open quotes whose expiresOn is 7 days away or fewer",
   deposit_due: "the custom deal funnel: accepted quotes and custom orders with no custom_order.payment_received",
   custom_lead_no_quote: "the custom deal funnel: custom design leads the store answered with no quote after 3 days",
+  review_ask: "the review desk: online orders delivered, custom orders picked up and repairs collected in the last REVIEW_ASK_DAYS, with no complaint, return, refund or low review, not asked or reviewed in the last year, and not opted out",
+  review_reply: "the review desk: review.updated rated 1 or 2 stars from the last 90 days with no reply (or none the platform reports)",
 };
 
 /** The latest version of each record, by its id field. */

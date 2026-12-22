@@ -33,5 +33,6 @@ export * from "./sales-pace.js";
 export * from "./lead-desk.js";
 export * from "./money-list.js";
 export * from "./custom-funnel.js";
+export * from "./review-desk.js";
 export * from "./marketing-return.js";
 export * from "./agent-checkins.js";

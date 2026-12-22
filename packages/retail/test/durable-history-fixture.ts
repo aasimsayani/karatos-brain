@@ -4,7 +4,8 @@
  * from, returns, the catalog and its stock readings, unpaid orders on every
  * storefront and marketplace sales pace knows, abandoned checkouts, product
  * views, CRM deals, ad rows with revisions, analytics rows, email campaigns,
- * repairs, bench jobs, payouts, custom quotes and orders, messages and calls. Generated
+ * repairs, bench jobs, payouts, custom quotes and orders, messages and calls,
+ * reviews, help desk tickets and refunds. Generated
  * from a fixed seed so every run is the same. Every name, id and reference is
  * made up.
  */
@@ -250,6 +251,58 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
     push("podium", "communication.message_logged", ago(d), { messageId: `podium:message:${d}`, contactRef: `podium:contact:${d}`, direction: d % 2 ? "inbound" : "outbound", body: "Is my ring ready?" });
     push("ringcentral", "communication.call_logged", ago(d), { callId: `ringcentral:call:${d}`, contactRef: `ringcentral:contact:${d}`, direction: "inbound", status: "completed", missed: d === 42, durationSeconds: 60 });
   }
+
+  // ---------------------------------------------------------------------------
+  // The review desk: reviews on Google, Judge.me and through Birdeye, online orders shipped this week, and the help
+  // desk tickets, refunds and returns that keep some of those customers off the ask list.
+  const review = (source: string, d: number, id: string, fields: Record<string, unknown>, updated = d) =>
+    push(source, "review.updated", ago(updated), { reviewId: `${source}:review:${id}`, publishedAt: ago(d), excerpt: "Lovely service, will be back", ...fields });
+  const google = (d: number, id: string, rating: number, repliedHours: number | null, updated = d) =>
+    review("google_business_profile", d, id, { publisher: "Google", rating, awaitingReply: repliedHours === null, ...(repliedHours !== null ? { repliedAt: new Date(Date.parse(ago(d)) + repliedHours * 3_600_000).toISOString() } : {}), anonymous: false }, repliedHours === null ? updated : Math.min(updated, d - repliedHours / 24));
+  google(25, "g1", 5, 5);
+  google(20, "g2", 4, 30);
+  google(15, "g3", 5, 2);
+  google(12, "g4", 5, null);
+  google(8, "g5", 1, null);
+  google(6, "g6", 2, 50);
+  // Written 40 days ago, its reply 20 days ago: it counts on the day it was written.
+  google(40, "g7", 3, 480, 20);
+  google(70, "g8", 5, 12);
+  google(75, "g9", 4, 24);
+  // Judge.me links the customer by keyed references; it says nothing of replies, and some reviews are held back.
+  const judgeme = (d: number, id: string, rating: number, fields: Record<string, unknown>) => review("judgeme", d, id, { publisher: "Judge.me", rating, published: true, hidden: false, ...fields });
+  judgeme(9, "j1", 1, { customerRefs: ["shopify:customer:h14"] });
+  judgeme(7, "j2", 5, { customerRefs: ["shopify:customer:h15"] });
+  judgeme(18, "j3", 1, { published: false });
+  judgeme(16, "j4", 2, { hidden: true });
+  judgeme(50, "j5", 4, {});
+  // Birdeye names the site each review came from; one taken down since.
+  review("birdeye", 11, "b1", { publisher: "Facebook", rating: 4, awaitingReply: true });
+  review("birdeye", 14, "b2", { publisher: "Yelp", rating: 1, awaitingReply: true, status: "deleted" });
+  // Online orders shipped five days ago (so in their customers' hands two days ago), one customer each.
+  const shipped = (n: number) => {
+    push("shopify", "order.updated", ago(5.5), { orderId: `shopify:order:70${String(n).padStart(2, "0")}`, createdAt: ago(6), customerId: `shopify:customer:h${n}`, channel: "online", financialStatus: "PAID", fulfillmentStatus: "UNFULFILLED", totalCents: 30_000 + n * 100 });
+    push("shopify", "order.updated", ago(5), { orderId: `shopify:order:70${String(n).padStart(2, "0")}`, createdAt: ago(6), customerId: `shopify:customer:h${n}`, channel: "online", financialStatus: "PAID", fulfillmentStatus: "FULFILLED", totalCents: 30_000 + n * 100 });
+  };
+  for (let n = 1; n <= 15; n++) shipped(n);
+  // Help desk tickets: open on Gorgias and Zendesk, closed, spam, trashed, and closed but rated poorly.
+  const ticket = (source: string, d: number, id: string, fields: Record<string, unknown>) => push(source, "communication.ticket_updated", ago(d), { ticketId: `${source}:ticket:${id}`, subject: "Where is my order", ...fields });
+  ticket("gorgias", 4, "t1", { status: "open", customerRefs: ["shopify:customer:h2"] });
+  ticket("zendesk", 4, "t2", { status: "pending", requester: "shopify:customer:h3" });
+  ticket("gorgias", 6, "t3", { status: "open", customerRefs: ["shopify:customer:h4"] });
+  ticket("gorgias", 3, "t3", { status: "closed", customerRefs: ["shopify:customer:h4"] });
+  ticket("gorgias", 4, "t4", { status: "open", spam: true, customerRefs: ["shopify:customer:h5"] });
+  ticket("gorgias", 4, "t5", { status: "open", trashed: true, customerRefs: ["shopify:customer:h6"] });
+  ticket("gorgias", 10, "t6", { status: "closed", satisfactionScore: 1, customerRefs: ["shopify:customer:h7"] });
+  ticket("zendesk", 10, "t7", { status: "solved", satisfaction: "bad", requester: "shopify:customer:h8" });
+  // Refunds by order, by customer and by sale, one that failed, and a return on a sale.
+  sale(ago(40), "shopify", "online", "shopify:customer:h11", [{ sku: "RING-1", quantity: 1, unitPriceCents: 30_000, discountCents: 0 }], null, "shopify:order:7111");
+  sale(ago(35), "shopify", "online", "shopify:customer:h13", [{ sku: "EAR-4", quantity: 1, unitPriceCents: 95_000, discountCents: 0 }], null, "shopify:order:7113");
+  push("stripe", "payment.refund_updated", ago(8), { refundId: "stripe:refund:r1", orderId: "shopify:order:7009", status: "succeeded", reason: "requested_by_customer" });
+  push("stripe", "payment.refund_updated", ago(8), { refundId: "stripe:refund:r2", customerId: "shopify:customer:h10", status: "succeeded" });
+  push("stripe", "payment.refund_updated", ago(8), { refundId: "stripe:refund:r3", saleId: "shopify:order:7111", status: "succeeded" });
+  push("stripe", "payment.refund_updated", ago(8), { refundId: "stripe:refund:r4", customerId: "shopify:customer:h12", status: "failed" });
+  push("shopify", "sale.returned", ago(9), { saleId: "shopify:order:7113", returnId: "shopify:return:7113", lines: [{ sku: "EAR-4", quantity: 1, refundCents: 95_000 }], reason: "Customer changed their mind" });
 
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }

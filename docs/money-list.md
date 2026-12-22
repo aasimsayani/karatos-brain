@@ -27,6 +27,8 @@ Only sources backed by data the instance already reads are listed. A source with
 | `quote_expiring` | A custom quote with no answer that runs out within 7 days | The same | The same |
 | `deposit_due` | A custom quote accepted, or a custom order taken, with no deposit yet | The funnel: quotes, `custom_order.created` and `custom_order.payment_received` | The same |
 | `custom_lead_no_quote` | A custom design inquiry the store answered 3 to 60 days ago that has had no quote | The funnel, from the lead desk's custom design leads and the quotes | Forms, Meta and the lead desk's other sources, with quotes posted to `/v1/events` |
+| `review_ask` | A happy customer to ask for a review: an online order delivered, a custom order picked up or a repair collected in the last `REVIEW_ASK_DAYS` (7), with no complaint, return, refund or low review, not asked or reviewed in the last year, and not opted out | The [review desk](review-desk.md#ask-for-a-review): `order.updated`, the custom order and repair signals, `review.updated`, `communication.ticket_updated`, `sale.returned` and `payment.refund_updated` | Shopify and the storefronts that say an order shipped or was delivered; Gorgias and Zendesk for complaints; Judge.me and Yotpo for reviews tied to a customer |
+| `review_reply` | A 1 or 2 star review from the last 90 days with no reply (or none its platform reports) | The [review desk](review-desk.md#reply-needed): `review.updated` | Google Business Profile, Trustpilot, Birdeye, Yext, Judge.me, Yotpo |
 
 **Consent.** An occasion is listed only for a customer whose latest profile says they agreed to hear from the store, as clienteling's occasion rule requires. A purchase anniversary is left out for a customer whose profile says they didn't; when no profile says either way, its next step says to reach out only if they agreed. A lapsed best customer's next step says the same. HubSpot profiles never say a contact may be contacted, so a HubSpot customer's occasions aren't listed.
 
@@ -62,8 +64,10 @@ Each opportunity has:
 | `quote_follow_up`, `quote_expiring` | The quote | 35% (`quoteClose`), or the store's own once 10 quoted deals have settled |
 | `deposit_due` | The custom order's amount, else the accepted quote | 80% (`depositCollect`), or the store's own once 10 accepted deals have settled |
 | `custom_lead_no_quote` | The store's average custom quote over the last year, else its average custom order, else $3,000 | 35% (`quoteClose`) |
+| `review_ask` | The planning value of one more review, $50 ([`REVIEW_VALUE_CENTS`](review-desk.md#what-a-review-is-worth)) | 25% (`reviewAsk`) |
+| `review_reply` | The same $50 | 50% (`reviewReply`) |
 
-The rates other than the lead win rate and the custom funnel's are planning figures (`rateFrom: "default"`), the same ones the department rules use where they overlap, until the store's own results can replace them. Every rate is in the response's `rates`, with its words. An opportunity worth nothing (a repair with no estimate, a custom order paid in full) isn't listed.
+The rates other than the lead win rate and the custom funnel's are planning figures (the review desk's too, with the review's worth itself) (`rateFrom: "default"`), the same ones the department rules use where they overlap, until the store's own results can replace them. Every rate is in the response's `rates`, with its words. An opportunity worth nothing (a repair with no estimate, a custom order paid in full) isn't listed.
 
 ### Urgency
 
@@ -74,7 +78,7 @@ The rates other than the lead win rate and the custom funnel's are planning figu
 | `this_week` | 1.5 | Due within 7 days |
 | `open` | 1 | Due later, or nothing makes it due |
 
-What makes each due: a lead's reply due time (or a day after a customer wrote again); a quiet lead's follow-up time plus a week; a checkout's 7-day window; an order waiting on payment 7 days after it was placed, when card authorizations usually lapse, or at once when its authorization has expired; a ready repair or custom order `REPAIR_PICKUP_REMINDER_DAYS` (30) after it was ready; an invoice's due date; an occasion or anniversary its day; a piece back in stock 14 days after it came back; a deal its close date; a quote's follow-up a week after it fell due, a quote about to run out the end of its last day, a deposit 3 days after the quote was accepted, and a custom inquiry's quote a week after it fell due. Lapsed customers and appraisals have no due date.
+What makes each due: a lead's reply due time (or a day after a customer wrote again); a quiet lead's follow-up time plus a week; a checkout's 7-day window; an order waiting on payment 7 days after it was placed, when card authorizations usually lapse, or at once when its authorization has expired; a ready repair or custom order `REPAIR_PICKUP_REMINDER_DAYS` (30) after it was ready; an invoice's due date; an occasion or anniversary its day; a piece back in stock 14 days after it came back; a deal its close date; a quote's follow-up a week after it fell due, a quote about to run out the end of its last day, a deposit 3 days after the quote was accepted, and a custom inquiry's quote a week after it fell due; a customer to ask for a review the end of their ask window, and a low review 2 days after it was written. Lapsed customers and appraisals have no due date.
 
 ### Ranking, once per customer
 

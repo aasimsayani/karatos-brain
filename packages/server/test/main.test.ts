@@ -298,6 +298,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       LEAD_REPLY_TARGET_HOURS: tuned(2, 2),
       LEAD_QUIET_DAYS: tuned(3, 3),
       MARKETING_NO_SALES_DAYS: tuned(7, 7),
+      REVIEW_ASK_DAYS: tuned(7, 7),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),

@@ -227,6 +227,7 @@ describe("agent tasks over HTTP", () => {
       "leads GET /v1/leads",
       "money_list GET /v1/money-list",
       "custom_funnel GET /v1/custom/funnel",
+      "review_desk GET /v1/reviews",
       "recommendations GET /v1/recommendations",
     ]);
     const sessionId = await openSession(call);
@@ -245,7 +246,7 @@ describe("agent tasks over HTTP", () => {
       const source = (await readFile(fileURLToPath(new URL(file, import.meta.url)), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
       for (const name of ["WriteGate", "SafeWriter", "WriteTarget", "WriteProposal", "ENABLED_WRITES", "connector-factory"]) expect(source, `${file} ${name}`).not.toContain(name);
     }
-    expect(Object.values(TASK_KINDS).map((k) => k.operation.split(" ")[1])).toEqual(["/v1/reason", "/v1/ask", "/v1/brief", "/v1/verify", "/v1/value", "/v1/feedback", "/v1/signals", "/v1/leads", "/v1/money-list", "/v1/custom/funnel", "/v1/recommendations"]);
+    expect(Object.values(TASK_KINDS).map((k) => k.operation.split(" ")[1])).toEqual(["/v1/reason", "/v1/ask", "/v1/brief", "/v1/verify", "/v1/value", "/v1/feedback", "/v1/signals", "/v1/leads", "/v1/money-list", "/v1/custom/funnel", "/v1/reviews", "/v1/recommendations"]);
   });
 
   it("checks each kind's input when the task is made", async () => {
@@ -270,6 +271,7 @@ describe("agent tasks over HTTP", () => {
       ["money_list", { limit: 101 }],
       ["money_list", { top: 5 }],
       ["custom_funnel", { days: 30 }],
+      ["review_desk", { days: 30 }],
       ["signals", { limit: 0 }],
       ["recommendations", { limit: 201 }],
     ];

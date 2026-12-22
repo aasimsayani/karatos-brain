@@ -6,6 +6,7 @@ import type { BriefMarketingReturn } from "./marketing-return.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
 import type { BriefCustomFunnel } from "./custom-funnel.js";
+import type { BriefReviewDesk } from "./review-desk.js";
 
 /**
  * The daily brief: a short morning summary of one store day, worked out only
@@ -206,6 +207,8 @@ export interface DailyBriefInput {
   moneyList?: BriefMoneyList;
   /** The custom deal funnel's line and top follow-ups as of the brief's build (see custom-funnel.ts); absent when it has no deals. */
   customFunnel?: BriefCustomFunnel;
+  /** The review desk's line and the top of its lists as of the brief's build (see review-desk.ts); absent when no review source has sent anything. */
+  reviewDesk?: BriefReviewDesk;
   /** Marketing return as of the brief's build (see marketing-return.ts); absent when there is nothing to go on. */
   marketing?: BriefMarketingReturn;
 }
@@ -340,6 +343,8 @@ export interface DailyBrief {
   moneyList?: BriefMoneyList;
   /** Custom deals: the last 30 days in a line and the top follow-ups, when the store has had custom deals in the last 180 days or has one to follow up. */
   customFunnel?: BriefCustomFunnel;
+  /** Reviews: the last 30 days in a line, the reviews to reply to and the customers to ask, when any review source has sent reviews in the last year. */
+  reviewDesk?: BriefReviewDesk;
   /** Which marketing brings in sales, when there is ad spend, online orders or email in the last 56 days. */
   marketing?: BriefMarketingReturn;
   /** The brief as plain text, for a log line or a webhook. */
@@ -655,6 +660,7 @@ function render(brief: Omit<DailyBrief, "text">): string {
   if (brief.leads) lines.push("", "Leads", brief.leads.text);
   if (brief.leadScorecard) lines.push("", brief.leadScorecard.weekly ? "Lead scorecard, weekly" : "Lead scorecard", brief.leadScorecard.text);
   if (brief.customFunnel) lines.push("", "Custom deals", brief.customFunnel.text);
+  if (brief.reviewDesk) lines.push("", "Reviews", brief.reviewDesk.text);
   if (brief.marketing) lines.push("", brief.marketing.weekly ? "Marketing return, weekly" : "Marketing return", brief.marketing.text);
   lines.push("", "Waiting on you");
   if (!brief.waiting.length) lines.push("No open recommendations.");
@@ -679,7 +685,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
   const synced = sync.known && (sync.healthy.length > 0 || sync.problems.some((p) => p.problem === "stale"));
   const leadCount = input.leads ? Object.values(input.leads.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.marketing !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -697,6 +703,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...(input.leadScorecard ? { leadScorecard: input.leadScorecard } : {}),
     ...(input.moneyList ? { moneyList: input.moneyList } : {}),
     ...(input.customFunnel ? { customFunnel: input.customFunnel } : {}),
+    ...(input.reviewDesk ? { reviewDesk: input.reviewDesk } : {}),
     ...(input.marketing ? { marketing: input.marketing } : {}),
   };
   return { ...brief, text: render(brief) };
