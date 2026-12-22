@@ -67,6 +67,8 @@ A spec is checked for shape and then for sense, and every problem is named:
 | `calls`, `missed_calls` | count | clienteling | `communication.call_logged` | system, direction |
 | `ad_spend` | cents | marketing | `ads.campaign_reported` spend from Google Ads, Meta Ads and TikTok Ads, each campaign's day once at its latest version, on the ad account's own day (see [marketing return](marketing-return.md)) | system |
 | `ad_reported_sales` | cents | marketing | the conversion value each ad platform claims in `ads.campaign_reported`, counted the same way. Platforms' claims overlap, so split it by system rather than adding it up | system |
+| `product_views` | count | sales | item views Google Analytics reports in `analytics.product_views_reported`, each item's day once at its latest version, on the property's own day; `sku` is GA4's item id (see [product performance](product-performance.md)) | system, sku |
+| `product_adds_to_cart` | count | sales | adds to cart Google Analytics reports for each item, counted the same way | system, sku |
 
 `system` is the integration an event came from, such as `shopify`. A snapshot is the state at the end of the period, worked out from the last 366 days of records, so a ticket opened before that isn't counted.
 

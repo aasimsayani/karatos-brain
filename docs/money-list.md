@@ -29,6 +29,8 @@ Only sources backed by data the instance already reads are listed. A source with
 | `custom_lead_no_quote` | A custom design inquiry the store answered 3 to 60 days ago that has had no quote | The funnel, from the lead desk's custom design leads and the quotes | Forms, Meta and the lead desk's other sources, with quotes posted to `/v1/events` |
 | `review_ask` | A happy customer to ask for a review: an online order delivered, a custom order picked up or a repair collected in the last `REVIEW_ASK_DAYS` (7), with no complaint, return, refund or low review, not asked or reviewed in the last year, and not opted out | The [review desk](review-desk.md#ask-for-a-review): `order.updated`, the custom order and repair signals, `review.updated`, `communication.ticket_updated`, `sale.returned` and `payment.refund_updated` | Shopify and the storefronts that say an order shipped or was delivered; Gorgias and Zendesk for complaints; Judge.me and Yotpo for reviews tied to a customer |
 | `review_reply` | A 1 or 2 star review from the last 90 days with no reply (or none its platform reports) | The [review desk](review-desk.md#reply-needed): `review.updated` | Google Business Profile, Trustpilot, Birdeye, Yext, Judge.me, Yotpo |
+| `product_push` | A piece that converts well online but few shoppers see: a purchase rate 1.5 times the store's or more, on enough views and purchases to judge, with fewer views than the median piece. Keyed by the piece and the month, so marking it done hides it for that month | [Product performance](product-performance.md#callouts): `analytics.product_views_reported`, `sale.completed` and the catalog | Google Analytics, with Shopify or another storefront |
+| `product_restock` | A strong seller (5 or more sold in 28 days) with under `PRODUCT_COVER_DAYS` (14) days of cover at that pace. Due when its cover runs out, so one already sold out is overdue. Keyed by the piece and the week | The same | The same |
 
 **Consent.** An occasion is listed only for a customer whose latest profile says they agreed to hear from the store, as clienteling's occasion rule requires. A purchase anniversary is left out for a customer whose profile says they didn't; when no profile says either way, its next step says to reach out only if they agreed. A lapsed best customer's next step says the same. HubSpot profiles never say a contact may be contacted, so a HubSpot customer's occasions aren't listed.
 
@@ -66,6 +68,8 @@ Each opportunity has:
 | `custom_lead_no_quote` | The store's average custom quote over the last year, else its average custom order, else $3,000 | 35% (`quoteClose`) |
 | `review_ask` | The planning value of one more review, $50 ([`REVIEW_VALUE_CENTS`](review-desk.md#what-a-review-is-worth)) | 25% (`reviewAsk`) |
 | `review_reply` | The same $50 | 50% (`reviewReply`) |
+| `product_push` | Its online sales over the last 28 days, else Google Analytics' item revenue | 25% (`productPush`) |
+| `product_restock` | A month of sales at the last 28 days' pace: units times its price | 50% (`productRestock`) |
 
 The rates other than the lead win rate and the custom funnel's are planning figures (the review desk's too, with the review's worth itself) (`rateFrom: "default"`), the same ones the department rules use where they overlap, until the store's own results can replace them. Every rate is in the response's `rates`, with its words. An opportunity worth nothing (a repair with no estimate, a custom order paid in full) isn't listed.
 

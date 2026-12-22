@@ -113,16 +113,17 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
 
   // ---------------------------------------------------------------------------
   // The catalog and stock: titles, bridal tags, prices and stock readings, most of them past any retention window.
-  const product = (d: number, id: string, title: string, extra: Record<string, unknown>, variants: { sku: string; priceCents: number; inventoryQuantity: number }[]) =>
+  const product = (d: number, id: string, title: string, extra: Record<string, unknown>, variants: { sku: string; variantId?: string; priceCents: number; inventoryQuantity: number }[]) =>
     push("shopify", "product.updated", ago(d), { productId: `shopify:product:${id}`, title, vendor: "Example Supply", ...extra, variants: variants.map((v) => ({ ...v, barcode: `BC-${v.sku}` })) });
   // Bridal by its tags alone, and another by its product type alone.
   product(300, "eng", "Oval Ring", { productType: "Rings", tags: ["bridal", "oval"] }, [{ sku: "ENG-1", priceCents: 500_000, inventoryQuantity: 2 }]);
   product(100, "eng", "Oval Ring", { productType: "Rings", tags: ["bridal", "oval"] }, [{ sku: "ENG-1", priceCents: 500_000, inventoryQuantity: 1 }]);
   product(250, "classic", "Classic Band", { productType: "Wedding Bands", tags: [] }, [{ sku: "WB-7", priceCents: 150_000, inventoryQuantity: 3 }]);
-  product(120, "ring", "Stacking Ring", { productType: "Rings", tags: [] }, [{ sku: "RING-1", priceCents: 30_000, inventoryQuantity: 9 }, { sku: "RING-1-S", priceCents: 30_000, inventoryQuantity: 4 }]);
+  product(120, "ring", "Stacking Ring", { productType: "Rings", tags: [] }, [{ sku: "RING-1", variantId: "shopify:variant:4401", priceCents: 30_000, inventoryQuantity: 9 }, { sku: "RING-1-S", variantId: "shopify:variant:4402", priceCents: 30_000, inventoryQuantity: 4 }]);
   product(60, "pend", "Pearl Pendant", { productType: "Necklaces", tags: ["pearl"] }, [{ sku: "PEND-3", priceCents: 90_000, inventoryQuantity: 0 }]);
   product(9, "pend", "Pearl Pendant", { productType: "Necklaces", tags: ["pearl"] }, [{ sku: "PEND-3", priceCents: 90_000, inventoryQuantity: 3 }]);
-  product(200, "slow", "Vintage Brooch", { productType: "Brooches", tags: [] }, [{ sku: "BROOCH-9", priceCents: 120_000, inventoryQuantity: 4 }]);
+  // Taken off the storefront: product performance doesn't call it dead weight online.
+  product(200, "slow", "Vintage Brooch", { productType: "Brooches", tags: [], status: "ARCHIVED" }, [{ sku: "BROOCH-9", priceCents: 120_000, inventoryQuantity: 4 }]);
   product(40, "band", "Wedding Band", { productType: "Bands", tags: ["wedding"] }, [{ sku: "BAND-2", priceCents: 60_000, inventoryQuantity: 1 }]);
   push("manual", "wishlist.item_added", ago(50), { customerId: "shopify:customer:c5", sku: "PEND-3" });
   push("inventory_pos", "inventory.counted", ago(50), { sku: "EAR-4", title: "Diamond Studs", onHand: 6, location: "front case" });
@@ -132,7 +133,7 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("inventory_pos", "inventory.counted", ago(290), { sku: "GEM-8", title: "Loose Sapphire", onHand: 1 });
   push("inventory_pos", "inventory.counted", ago(12), { sku: "CHAIN-5", onHand: 1 });
   push("inventory_pos", "inventory.received", ago(70), { sku: "EAR-4", title: "Diamond Studs", category: "earrings", costCents: 40_000, retailPriceCents: 95_000, quantity: 6, vendorId: "vendor:acme" });
-  push("inventory_pos", "inventory.received", ago(35), { sku: "CHAIN-5", title: "Rope Chain", category: "necklace", costCents: 20_000, retailPriceCents: 55_000, quantity: 3 });
+  push("inventory_pos", "inventory.received", ago(35), { sku: "CHAIN-5", title: "Rope Chain", category: "necklace", metal: "gold", costCents: 20_000, retailPriceCents: 55_000, quantity: 3 });
   push("inventory_pos", "inventory.adjusted", ago(50), { sku: "EAR-4", delta: -1, reason: "damage" });
   push("inventory_pos", "inventory.adjusted", ago(20), { sku: "RING-1", delta: 2, reason: "count" });
 
@@ -165,7 +166,19 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("shopify", "checkout.abandoned", ago(4), { checkoutId: "shopify:checkout:3", createdAt: ago(4), customerId: "shopify:customer:c10", totalCents: 70_000, completedAt: ago(3), lines: [] });
 
   // Product views: added to carts far more than bought.
-  for (const d of [2, 3, 4]) push("ga4", "analytics.product_views_reported", ago(d), { itemId: "ENG-1", itemName: "Oval Ring", views: 40 + d, addedToCart: 6, purchased: 1, propertyId: "ga4:property:1" });
+  // Each row is dated by its property's day and kept at its latest version: a revised day, a second property's row for
+  // the same item and day (withheld in part to protect small groups), a Shopify Google channel id (its variant), a
+  // product id, and a revenue figure, for product performance.
+  const ga4 = (d: number, payload: Record<string, unknown>, receivedLater = 0) => {
+    const day = localDay(NOW_MS - d * DAY);
+    push("ga4", "analytics.product_views_reported", `${day}T00:00:00.000Z`, { propertyId: "ga4:property:1", day, ...payload }, new Date(Date.parse(`${day}T06:00:00.000Z`) + receivedLater * DAY).toISOString());
+  };
+  for (const d of [2, 3, 4]) ga4(d, { itemId: "ENG-1", itemName: "Oval Ring", views: 40 + d, addedToCart: 6, purchased: 1, revenueCents: 500_000 });
+  ga4(4, { itemId: "ENG-1", itemName: "Oval Ring", views: 60, addedToCart: 9, purchased: 1, revenueCents: 500_000 }, 1);
+  ga4(3, { propertyId: "ga4:property:2", itemId: "ENG-1", itemName: "Oval Ring", views: 7, addedToCart: 1, purchased: 0, revenueCents: 0, thresholded: true });
+  for (const d of [5, 9, 20, 40]) ga4(d, { itemId: "shopify_US_ring_4401", itemName: "Stacking Ring", views: 30, addedToCart: 4, purchased: 3, revenueCents: 90_000 });
+  for (const d of [6, 30]) ga4(d, { itemId: "classic", itemName: "Classic", views: 80, addedToCart: 2, purchased: 0, revenueCents: 0 });
+  ga4(8, { itemId: "BROOCH-9", itemName: "Vintage Brooch", views: 25, addedToCart: 0, purchased: 0, revenueCents: 0 });
 
   // CRM deals: one closing in a week, last touched 40 days ago; one won; one in euros.
   push("hubspot", "crm.deal_updated", ago(40), { dealId: "hubspot:deal:9", name: "Tennis bracelet for a client", stage: "contractsent", amountCents: 700_000, currency: "USD", closeDate: addDays(TODAY, 6), contactIds: ["hubspot:contact:kai"], ownerEmail: "owner@example.test" });

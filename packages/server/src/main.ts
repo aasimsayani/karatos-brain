@@ -34,6 +34,7 @@ import { createMoneyList, moneyListContext } from "./money-list.js";
 import { createCustomFunnel, customFunnelContext } from "./custom-funnel.js";
 import { createReviewDesk, reviewDeskContext } from "./review-desk.js";
 import { combinedContext, marketingReturnContext, readBriefMarketing, readMarketingReturn } from "./marketing-return.js";
+import { productPerformanceContext, productsForMoneyList, readBriefProducts, readProductPerformance } from "./product-performance.js";
 
 const startedAt = new Date();
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -91,6 +92,8 @@ const pipeline = createInstancePipeline({
   marketingReturn: { timeZone: config.STORE_TIME_ZONE, noSalesDays: config.MARKETING_NO_SALES_DAYS },
   // A 1 or 2 star review left unanswered for 2 days, and a fall of 0.3 or more in the average rating, are signalled and raised. See docs/review-desk.md.
   reviewDesk: { timeZone: config.STORE_TIME_ZONE },
+  // A strong seller with under PRODUCT_COVER_DAYS of cover is signalled once a day, unless the reorder rule raises it. See docs/product-performance.md.
+  productPerformance: { timeZone: config.STORE_TIME_ZONE, coverDays: config.PRODUCT_COVER_DAYS },
 });
 
 // Scheduled reasoning keeps findings fresh on its own: after each sync round that brings new events, before the
@@ -177,6 +180,9 @@ const reviewDesk = createReviewDesk({
   timeZone: config.STORE_TIME_ZONE,
   settings: { askDays: config.REVIEW_ASK_DAYS },
 });
+// Product performance: which pieces to push, fix and restock, from GA4's product rows, the store's own sales and stock,
+// worked out each time it is read. Read-only. See docs/product-performance.md.
+const productSources = { memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, coverDays: config.PRODUCT_COVER_DAYS };
 
 // The money list: the actions most likely to bring in revenue today, worked out from the lead desk, sales pace's
 // recoverable sales, repairs and custom orders ready, invoices, occasions, wish lists, appraisals and CRM deals each time
@@ -191,6 +197,7 @@ const moneyList = createMoneyList({
   leads: () => leadDesk.refresh(),
   customFunnel: () => customFunnel.forMoneyList(),
   reviewDesk: () => reviewDesk.forMoneyList(),
+  productPerformance: () => productsForMoneyList(productSources),
 });
 // Marketing return: spend, orders traced to each channel and campaign, and the platforms' own claims, read from what the
 // connectors already bring in, with the lead desk's leads by where they came in. Read-only. See docs/marketing-return.md.
@@ -294,13 +301,15 @@ const agentRuntime =
         ...(config.AGENT_RUNTIME_TEAM_RULES ? { teamRules: config.AGENT_RUNTIME_TEAM_RULES } : {}),
         // A request about leads gets the lead desk's summary beside it, read-only.
         // A request about ads, campaigns or marketing gets marketing return beside it, one about bringing in money the money list,
-        // one about custom deals or quotes the custom deal funnel, and one about reviews the review desk, read-only.
+        // one about custom deals or quotes the custom deal funnel, one about reviews the review desk, and one about which
+        // pieces to push or what sells online product performance, read-only.
         context: combinedContext(
           leadDeskContext(leadDesk),
           marketingReturnContext(() => readMarketingReturn(marketingSources)),
           moneyListContext(moneyList),
           customFunnelContext(customFunnel),
           reviewDeskContext(reviewDesk),
+          productPerformanceContext(() => readProductPerformance(productSources)),
         ),
       })
     : null;
@@ -388,10 +397,12 @@ const server = createServer(
     reviews: reviewDesk,
     // GET /v1/marketing/return, the brief's marketing section and marketing questions: MARKETING_NO_SALES_DAYS and the store's hours.
     marketing: { noSalesDays: config.MARKETING_NO_SALES_DAYS, storeHours },
+    // GET /v1/products/performance, the brief's Online products section and product questions: PRODUCT_COVER_DAYS.
+    products: { coverDays: config.PRODUCT_COVER_DAYS },
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
-    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS },
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS },
     // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has. Instance key only.
     readiness: {
       setup: readinessSetup(existsSync(manifestPath) ? parseManifest(JSON.parse(readFileSync(manifestPath, "utf8"))) : null, process.env, config.ENABLED_INTEGRATIONS, webhookRouteStatus(webhooks)),
@@ -479,7 +490,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief() }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources) }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

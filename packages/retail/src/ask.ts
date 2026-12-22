@@ -7,6 +7,7 @@ import { asksMoneyList, MONEY_SALE_TYPES, type MoneyList } from "./money-list.js
 import { asksCustomFollowUps, asksCustomFunnel, customFunnelLine, followUpsText, type CustomFunnel } from "./custom-funnel.js";
 import { asksReviewAsks, asksReviewDesk, asksReviewReplies, asksText, replyNeededText, reviewDeskLine, REVIEW_TYPES, type ReviewDesk } from "./review-desk.js";
 import { asksMarketingReturn, marketingAnswerText, marketingFacts, MARKETING_AD_TYPES, MARKETING_SALE_TYPES, type MarketingReturn } from "./marketing-return.js";
+import { asksProductPerformance, productAnswerText, productFacts, PRODUCT_ANALYTICS_TYPES, PRODUCT_SALE_TYPES, type ProductPerformance } from "./product-performance.js";
 import {
   addDays,
   BRIEF_OPEN_LOOKBACK_DAYS,
@@ -47,7 +48,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -73,6 +74,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "leads", example: "What leads are waiting?", answers: "new inquiries from forms, messages, missed calls and bookings: past due for a first reply, waiting, or gone quiet" },
   { intent: "lead_scorecard", example: "How are we doing on leads?", answers: "how well inquiries turn into sales: leads in, first reply times, answered within target, gone quiet, won and won revenue, by channel and kind, against the period before" },
   { intent: "marketing_return", example: "Is our advertising working?", answers: "which marketing brings in sales: ad spend, orders and revenue the store traced to each channel and campaign, return on ad spend and cost per order, beside what each platform reports, for the last 7 and 28 days against the period before" },
+  { intent: "product_performance", example: "Which products should we push?", answers: "how each piece does online over the last 7 and 28 days: views, add-to-cart and purchase rates, units and revenue beside Google Analytics' figure, stock and days of cover, by category and metal, and which pieces to push, which pages to fix, which strong sellers to restock and what is dead weight, each with an estimate and a next step" },
   { intent: "awaiting_reply", example: "Who is waiting on a reply?", answers: "customers who wrote or called and haven't heard back" },
   { intent: "open_recommendations", example: "What's waiting on me?", answers: "open recommendations, highest dollar impact first" },
   { intent: "sync_health", example: "Is everything syncing?", answers: "connectors that failed, went stale, haven't run or aren't syncing" },
@@ -96,6 +98,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   leads: ["forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked"],
   lead_scorecard: ["forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked"],
   marketing_return: [...MARKETING_AD_TYPES, ...MARKETING_SALE_TYPES],
+  product_performance: [...PRODUCT_ANALYTICS_TYPES, ...PRODUCT_SALE_TYPES],
   awaiting_reply: ["communication.message_logged", "communication.call_logged"],
   open_recommendations: [],
   sync_health: [],
@@ -119,6 +122,7 @@ export const ASK_FINDING_KINDS: Readonly<Partial<Record<AskIntent, readonly { id
   stock: [
     { idPrefix: "rec_inventory_reorder_", kind: "low" },
     { idPrefix: "rec_inventory_stock_", kind: "disagree" },
+    { idPrefix: "rec_inventory_selling_out_", kind: "selling_out" },
   ],
   awaiting_reply: [
     { idPrefix: "rec_clienteling_awaiting_reply_", kind: "awaiting_reply" },
@@ -219,6 +223,9 @@ function intentOf(text: string): AskIntent | null {
   const found = INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
   // "Which ads bring sales?" is about marketing return, unless it asks whether an ad connector is syncing.
   if (found !== "sync_health" && asksMarketingReturn(text)) return "marketing_return";
+  // "Which products should we push?" and "what's selling online?" are about product performance, before the words that
+  // name sales or to-dos; a stock question ("which pieces are low on stock?") names none of its words and stays stock.
+  if (found !== "sync_health" && asksProductPerformance(text)) return "product_performance";
   // "What should we do today to make money?" asks for the money list, before the words that name sales or to-dos.
   if (found !== "sync_health" && asksMoneyList(text)) return "money_list";
   return found;
@@ -395,6 +402,8 @@ export interface AskData {
   reviewDesk?: ReviewDesk;
   /** For marketing_return: the marketing return report as of now. */
   marketing?: MarketingReturn;
+  /** For product_performance: the product performance report as of now. */
+  products?: ProductPerformance;
 }
 
 /** One number in an answer, with the events and systems it was counted from. */
@@ -448,6 +457,8 @@ export interface AskAnswer {
   reviewDesk?: ReviewDesk;
   /** For marketing_return: the whole report the answer is drawn from. */
   marketing?: MarketingReturn;
+  /** For product_performance: the whole report the answer is drawn from. */
+  products?: ProductPerformance;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   notes: string[];
@@ -886,6 +897,23 @@ function answerMarketing(question: string, data: AskData, period: AskPeriod | un
   return { ...answer, marketing: report, facts: marketingFacts(report), text: [marketingAnswerText(report), ...answer.notes].join("\n") };
 }
 
+// Product performance ---------------------------------------------------------
+
+function answerProducts(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "product_performance", "answered"), ...(period ? { period } : {}) };
+  const report = data.products;
+  if (!report || report.status === "no_data") {
+    return {
+      ...answer,
+      status: "no_data",
+      ...(report ? { products: report } : {}),
+      text: "Nothing has synced for that yet: no Google Analytics product views, online orders or storefront catalog have come into this instance. Connect Google Analytics and an online store such as Shopify to see which pieces to push, fix and restock.",
+    };
+  }
+  if (period) answer.notes.push(`Product performance covers the last 7 and 28 whole days against the period before each; the period asked about (${period.label}) doesn't narrow it.`);
+  return { ...answer, products: report, facts: productFacts(report), text: [productAnswerText(report), ...answer.notes].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 /** Answers a routed question from the data the server read for it. Pure: the same input always gives the same answer. */
@@ -906,6 +934,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
   if (intent === "files") return answerFiles(question, data);
   if (intent === "lead_scorecard") return answerLeadScorecard(question, data, period);
   if (intent === "marketing_return") return answerMarketing(question, data, period);
+  if (intent === "product_performance") return answerProducts(question, data, period);
   if (intent === "leads") return { ...answerLeads(question, data, period), ...(period ? { period } : {}) };
   const answer = answerFindings(question, intent, data, period);
   return period ? { ...answer, period } : answer;

@@ -482,6 +482,9 @@ function emailCampaigns(events: readonly StoredEvent[], timeZone: string): { cam
 // ---------------------------------------------------------------------------
 // Figures
 
+/** What each platform's own report spent, for its return in the text, rounded once from the unrounded figure. */
+const PLATFORM_SPEND = new WeakMap<PlatformReported, number>();
+
 /** A ratio to two places, or null without a denominator. */
 const ratio = (top: number, bottom: number) => (bottom > 0 ? Math.round((top / bottom) * 100) / 100 : null);
 const perEach = (cents: number, count: number) => (count > 0 ? Math.round(cents / count) : null);
@@ -752,14 +755,16 @@ function period(data: Prepared, fromDay: string, toDay: string, label: string): 
       const conversions = Math.round((rows.reduce((n, r) => n + r.conversions, 0) + mails.reduce((n, c) => n + c.conversions, 0)) * 100) / 100;
       const valueCents = rows.reduce((n, r) => n + r.valueCents, 0) + mails.reduce((n, c) => n + c.valueCents, 0);
       const platformSpend = rows.reduce((n, r) => n + r.spendCents, 0);
-      platforms.push({
+      const platform: PlatformReported = {
         source,
         label: platformLabel(source),
         conversions,
         valueCents,
         roas: rows.length ? ratio(valueCents, platformSpend) : null,
         costPerConversionCents: rows.length && conversions > 0 ? Math.round(platformSpend / conversions) : null,
-      });
+      };
+      PLATFORM_SPEND.set(platform, platformSpend);
+      platforms.push(platform);
     }
     // Campaigns: ad campaigns by spend, then email campaigns by what their platform credits them.
     const campaigns: CampaignReturn[] = [];
@@ -874,8 +879,10 @@ export function marketingCallouts(last28: MarketingComparison): MarketingCallout
   const best = ranked.length >= 2 ? pick(ranked[0]) : null;
   const worst = ranked.length >= 2 ? pick(ranked.at(-1)) : null;
   if (best && worst) {
-    text.push(`Best return: ${best.label}, ${times(best.roas)} on ${dollars(best.spendCents)} (${plural(best.orders, "order")} the store traced to it).`);
-    text.push(`Lowest return: ${worst.label}, ${times(worst.roas)} on ${dollars(worst.spendCents)} (${plural(worst.orders, "order")}).`);
+    const top = ranked[0]!;
+    const low = ranked.at(-1)!;
+    text.push(`Best return: ${best.label}, ${times(top.store.revenueCents, top.spendCents!)} on ${dollars(best.spendCents)} (${plural(best.orders, "order")} the store traced to it).`);
+    text.push(`Lowest return: ${worst.label}, ${times(low.store.revenueCents, low.spendCents!)} on ${dollars(worst.spendCents)} (${plural(worst.orders, "order")}).`);
   } else if (now.channels.some((c) => c.spendCents !== null)) {
     text.push(
       ranked.length === 1
@@ -911,9 +918,10 @@ export function marketingCallouts(last28: MarketingComparison): MarketingCallout
     const before = last28.previous.channels.find((p) => p.channel === c.channel);
     if (!before || !judged(c) || !judged(before)) continue;
     const change = Math.round(((c.store.roas! - before.store.roas!) / before.store.roas!) * 100) / 100;
-    if (change <= -MARKETING_DROP_SHARE) sharpDrops.push({ channel: c.channel, label: c.label, roas: c.store.roas!, previousRoas: before.store.roas!, change });
+    if (change > -MARKETING_DROP_SHARE) continue;
+    sharpDrops.push({ channel: c.channel, label: c.label, roas: c.store.roas!, previousRoas: before.store.roas!, change });
+    text.push(`Return fell sharply: ${c.label}, ${times(c.store.revenueCents, c.spendCents!)} against ${times(before.store.revenueCents, before.spendCents!)} in the 28 days before (${Math.round(-change * 100)}% lower).`);
   }
-  for (const d of sharpDrops) text.push(`Return fell sharply: ${d.label}, ${times(d.roas)} against ${times(d.previousRoas)} in the 28 days before (${Math.round(-d.change * 100)}% lower).`);
 
   const claimed = now.platformClaims.reduce((n, c) => n + c.valueCents, 0);
   const claimsOverlap = now.platformClaims.length > 1 && claimed > now.totals.onlineRevenueCents;
@@ -994,20 +1002,24 @@ export function noSalesRunLengths(adEvents: readonly StoredEvent[], saleEvents: 
 
 const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 const num = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0$/, ""));
-const times = (roas: number) => `${roas.toFixed(1)}x`;
+/**
+ * A return as the text shows it, to one place, rounded once from revenue over spend. Never from a ROAS already
+ * rounded to two places: 2.054 is 2.05 there, and 2.05 rounded again (in binary, just under 2.05) shows 2.0x, not 2.1x.
+ */
+export const times = (revenueCents: number, spendCents: number) => `${(Math.round((revenueCents * 10) / spendCents) / 10).toFixed(1)}x`;
 
 function storeText(s: StoreObserved, spend: number | null): string {
   if (s.orders === 0) return spend ? "the store traced no orders to it" : "no orders";
   const base = `the store traced ${plural(s.orders, "order")} for ${dollars(s.revenueCents)}`;
   if (spend === null || s.roas === null) return base;
-  const figures = `${times(s.roas)}, ${dollars(s.costPerOrderCents!)} an order`;
+  const figures = `${times(s.revenueCents, spend)}, ${dollars(s.costPerOrderCents!)} an order`;
   return `${base} (${figures}${s.smallSample ? `; only ${plural(s.orders, "order")}, too few to judge` : ""})`;
 }
 
 function platformText(p: PlatformReported, spend: number | null): string {
   const what = p.source === "klaviyo" || p.source === "mailchimp" ? "credits" : "reports";
   const value = `${num(p.conversions)} ${p.conversions === 1 ? "conversion" : "conversions"} worth ${dollars(p.valueCents)}`;
-  return `${p.label} ${what} ${value}${spend !== null && p.roas !== null ? ` (${times(p.roas)})` : ""}`;
+  return `${p.label} ${what} ${value}${spend !== null && p.roas !== null ? ` (${times(p.valueCents, PLATFORM_SPEND.get(p) ?? spend)})` : ""}`;
 }
 
 function channelText(c: ChannelReturn): string {
@@ -1033,7 +1045,7 @@ function totalsText(p: MarketingPeriod): string {
   const lines: string[] = [];
   if (t.spendCents > 0) {
     const split = spend.length > 1 ? ` (${spend.map((c) => `${c.label} ${dollars(c.spendCents!)}`).join(", ")})` : ` on ${spend[0]!.label}`;
-    const traced = t.paidOrders ? `${plural(t.paidOrders, "order")} for ${dollars(t.paidRevenueCents)}, ${times(t.paidRoas!)} what was spent` : "none";
+    const traced = t.paidOrders ? `${plural(t.paidOrders, "order")} for ${dollars(t.paidRevenueCents)}, ${times(t.paidRevenueCents, t.spendCents)} what was spent` : "none";
     lines.push(`Ad spend ${dollars(t.spendCents)}${split}. Online orders the store traced to those ads: ${traced}.`);
   } else {
     lines.push("No ad spend reported.");
@@ -1051,7 +1063,7 @@ export function marketingLine(r: MarketingReturn): string {
   const t = r.last7.current.totals;
   const runs = r.noSales.map((n) => ` ${n.label} has spent ${dollars(n.spendCents)} over ${plural(n.days, "day")} with no order traced to it.`).join("");
   if (t.spendCents === 0) return `Marketing, last 7 days: no ad spend reported; ${plural(t.onlineOrders, "online order")}, ${t.recordedOrders} with the visit recorded.${runs}`;
-  const traced = t.paidOrders ? `${plural(t.paidOrders, "order")} traced to them for ${dollars(t.paidRevenueCents)} (${times(t.paidRoas!)})` : "no orders traced to them";
+  const traced = t.paidOrders ? `${plural(t.paidOrders, "order")} traced to them for ${dollars(t.paidRevenueCents)} (${times(t.paidRevenueCents, t.spendCents)})` : "no orders traced to them";
   return `Marketing, last 7 days: ${dollars(t.spendCents)} on ads, ${traced}.${runs}`;
 }
 
@@ -1082,7 +1094,7 @@ function reportText(r: Omit<MarketingReturn, "text">): string {
     .filter((c) => c.store.roas !== null)
     .flatMap((c) => {
       const b = before.channels.find((x) => x.channel === c.channel);
-      return b && b.store.roas !== null ? [`${c.label} ${times(c.store.roas!)} from ${times(b.store.roas)}`] : [];
+      return b && b.store.roas !== null ? [`${c.label} ${times(c.store.revenueCents, c.spendCents!)} from ${times(b.store.revenueCents, b.spendCents!)}`] : [];
     });
   if (compared.length) lines.push(`Against the 28 days before, return the store traced: ${compared.join("; ")}.`);
   if (p.leadSources) lines.push(leadsText(p.leadSources));

@@ -50,6 +50,8 @@ export const VIEW_EXAMPLES = [
 const MEASURE_WORDS: readonly [string, RegExp][] = [
   ["ad_reported_sales", /\b(?:ad|ads|advertising) (?:reported )?(?:sales|revenue|conversions?|conversion value)\b|\bconversion value\b/],
   ["ad_spend", /\b(?:ad|ads|advertising|marketing) (?:spend|spending|costs?)\b|\bspend on (?:ads|advertising)\b|\bad budget\b/],
+  ["product_adds_to_cart", /\b(?:adds?|added) to (?:carts?|bags?|baskets?)\b|\badd to cart\b/],
+  ["product_views", /\b(?:product|item|piece|page) views\b|\bviews\b/],
   ["average_sale", /\baverage (?:sale|order|ticket|transaction)s?(?: (?:value|size))?\b|\baov\b/],
   ["net_sales", /\bnet (?:sales|revenue|takings)\b|\bnet\b/],
   ["units_received", /\b(?:units|items|pieces|stock|inventory) received\b|\breceiving\b|\breceipts?\b/],

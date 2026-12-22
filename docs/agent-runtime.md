@@ -15,6 +15,8 @@ A request that mentions leads or inquiries ("what leads are waiting?") gets the 
 
 A request about ads, advertising, marketing, campaigns, ROAS or ad spend ("is our advertising working?", "which campaigns are paying off?") gets [marketing return](marketing-return.md) after any lead desk context: the line on the last 7 days and the whole report, with the store's own figures beside each platform's claims. If it can't be read, the request goes ahead without it.
 
+A request about which pieces to push, fix or restock, or how pieces sell online ("which products should we push?", "what's selling online?"), gets [product performance](product-performance.md) after those: the line on the last 28 days and the whole report, with Google Analytics' views and purchases beside the store's own sales. If it can't be read, the request goes ahead without it.
+
 `GET /v1/agents/conversations` and `GET /v1/agents/conversations/:id` (instance key) show every request, its steps, their status and pending approvals.
 
 Run `STAGING_DB_URL=postgresql://… npm run agent-runtime:staging` after `npm run build` to see all of it against a real Postgres, with stand-ins for Slack and the model providers: it kills the instance mid-request, restarts it, and checks the request still finishes with nothing posted twice.
