@@ -40,6 +40,9 @@ export interface AgentModelSettings {
   fetch?: typeof fetch;
 }
 
+/** Completion tokens an OpenAI reasoning model may spend thinking, on top of the answer's own budget. Only what it uses is billed. */
+export const OPENAI_REASONING_ROOM = 8_000;
+
 const DEFAULT_BASE: Record<AgentModelProvider, string> = {
   openai: "https://api.openai.com/v1",
   xai: "https://api.x.ai/v1",
@@ -101,7 +104,8 @@ export function agentModel(settings: AgentModelSettings): AgentModel {
       {
         model: settings.model,
         // OpenAI's current models take max_completion_tokens and refuse max_tokens; xAI's API takes max_tokens.
-        ...(settings.provider === "openai" ? { max_completion_tokens: req.maxOutputTokens } : { max_tokens: req.maxOutputTokens }),
+        // OpenAI's reasoning models spend completion tokens thinking before they write, so the cap leaves room for that.
+        ...(settings.provider === "openai" ? { max_completion_tokens: req.maxOutputTokens + OPENAI_REASONING_ROOM } : { max_tokens: req.maxOutputTokens }),
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: req.system },
@@ -109,9 +113,10 @@ export function agentModel(settings: AgentModelSettings): AgentModel {
         ],
       },
       req.timeoutMs,
-    )) as { choices?: { message?: { content?: string } }[] };
+    )) as { choices?: { message?: { content?: string }; finish_reason?: string }[] };
     const text = answer.choices?.[0]?.message?.content ?? "";
-    if (!text.trim()) throw new AgentModelError("empty answer");
+    if (!text.trim())
+      throw new AgentModelError(answer.choices?.[0]?.finish_reason === "length" ? "empty answer: it ran out of tokens before writing one" : "empty answer");
     return text;
   };
 }

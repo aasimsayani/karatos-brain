@@ -696,19 +696,20 @@ describe("agent runtime: who and what may start a request", () => {
   it("lets one agent start work with another from its top-level post, such as KaratOS's morning check-in", async () => {
     const t = await start();
     const checkIn = { type: "message", user: BOT.karatos, bot_id: "B0KARATOS", channel: CHANNEL, ts: "1765899999.000700", text: `<@${BOT.gpt}> Morning check-in: bring in <@${BOT.grok}> and <@${BOT.ops}>.` };
-    // KaratOS's own app delivers its own post; the mentions of Grok and Claude are GPT's to hand out, so only GPT... and they also wake.
+    // KaratOS's own app delivers its own post. Only GPT, named first, wakes: Grok and Claude are GPT's to bring in, so
+    // one conversation runs instead of three that each report themselves done.
     expect(await t.deliver("karatos", checkIn)).toBe(200);
     await t.runtime.idle();
     const conversations = await t.store.listConversations(ORG, {}, 10);
     const byLead = conversations.map((c) => [c.leadAgent, c.requestedBy, c.isFounderRequest]).sort();
-    expect(byLead).toEqual([["gpt", BOT.karatos, false], ["grok", BOT.karatos, false], ["ops", BOT.karatos, false]]);
+    expect(byLead).toEqual([["gpt", BOT.karatos, false]]);
     const gpt = conversations.find((c) => c.leadAgent === "gpt")!;
     expect((await t.store.getConversation(ORG, gpt.id))!.status).toBe("completed");
     // Every answer is a reply in a request's thread, so none of the agents' own posts starts another request.
     const replies = t.slack.messages.filter((m) => m.thread_ts !== m.ts);
     for (const r of replies) await t.deliver("karatos", { type: "message", user: r.user, bot_id: r.botId, channel: CHANNEL, ts: r.ts, thread_ts: r.thread_ts, text: r.text });
     await t.runtime.idle();
-    expect((await t.store.listConversations(ORG, {}, 20)).length).toBe(3);
+    expect((await t.store.listConversations(ORG, {}, 20)).length).toBe(1);
   });
 
   it("caps agent-started requests per day silently, and starts none with the cap at 0 or the listener's wake off", async () => {

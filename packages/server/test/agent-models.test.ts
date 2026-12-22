@@ -23,13 +23,20 @@ describe("agent models", () => {
     expect((r.calls[0]!.init.headers as Record<string, string>).authorization).toBe(`Bearer ${KEY}`);
     expect(JSON.parse(r.calls[0]!.init.body as string)).toEqual({
       model: "gpt-test",
-      max_completion_tokens: 100,
+      max_completion_tokens: 8_100,
       response_format: { type: "json_object" },
       messages: [
         { role: "system", content: "sys" },
         { role: "user", content: "hello" },
       ],
     });
+  });
+
+  it("says when an OpenAI reasoning model ran out of tokens before writing an answer", async () => {
+    const r = recorder({ choices: [{ message: { content: "" }, finish_reason: "length" }] });
+    expect(String(await agentModel({ provider: "openai", model: "m", apiKey: KEY, fetch: r.f })(REQ).catch((e: Error) => e))).toContain("ran out of tokens");
+    const blank = recorder({ choices: [{ message: { content: " " }, finish_reason: "stop" }] });
+    expect(String(await agentModel({ provider: "openai", model: "m", apiKey: KEY, fetch: blank.f })(REQ).catch((e: Error) => e))).toMatch(/empty answer$/);
   });
 
   it("calls xAI's API for the Grok agent, and a stand-in's base URL when given", async () => {

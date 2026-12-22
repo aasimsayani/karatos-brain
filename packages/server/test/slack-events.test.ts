@@ -403,6 +403,10 @@ describe("the agent API", () => {
     const [task] = [...s.store.tasks.values()];
     expect([task!.agent, task!.author, task!.isFounderApproval]).toEqual(["ops", "U0KARATOS1", false]);
     expect(s.store.audit.filter((e) => e.action === "queued").map((e) => e.reason)).toEqual(["agent"]);
+    // A check-in naming several agents wakes only the first it names, to lead and bring the others in.
+    const three = await start({ wakeFromAgents: true, agents: AGENTS.map((a) => (a.agent === "gpt" ? { ...a, botUserId: "U0GPTBOT01" } : a)) });
+    await three.deliver("karatos", post({ text: "<@U0GPTBOT01> check-in: bring in <@U0OPSBOT01> and <@U0KARATOS1>" }));
+    expect([...three.store.tasks.values()].map((t) => t.agent)).toEqual(["gpt"]);
   });
 
   it("passes every reply in a thread to onThreadMessage, a bot's and an app's included, and nothing else", async () => {

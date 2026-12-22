@@ -376,7 +376,7 @@ try {
 
   // ---- Phase 3: the agents start work themselves. A daily check-in by KaratOS wakes GPT, Grok and Claude Admin. ----
   const hour = new Date().getUTCHours();
-  const checkInEnv = { ...env, AGENT_RUNTIME_TEAM_RULES: "Put the task number (KO-8) in any post about that task.", STORE_TIME_ZONE: "UTC", AGENT_RUNTIME_CHECKIN_HOUR: String(hour), AGENT_RUNTIME_GAPS_WEEKDAY: "off", AGENT_RUNTIME_CHANNELS: CHANNEL, AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: "3", MIGRATE_ON_START: "false" };
+  const checkInEnv = { ...env, AGENT_RUNTIME_TEAM_RULES: "Put the task number (KO-8) in any post about that task.", STORE_TIME_ZONE: "UTC", AGENT_RUNTIME_CHECKIN_HOUR: String(hour), AGENT_RUNTIME_GAPS_WEEKDAY: "off", AGENT_RUNTIME_CHANNELS: CHANNEL, AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: "1", MIGRATE_ON_START: "false" };
   const bootWith = (e: Record<string, string>, label: string) =>
     new Promise<ChildProcess>((resolve, reject) => {
       const child = spawn(process.execPath, [MAIN], { env: e, stdio: ["ignore", "pipe", "pipe"] });
@@ -407,10 +407,10 @@ try {
   const checkInConvs = async () => (await db.query<{ status: string; lead: string }>("select status, lead_agent as lead from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, checkIn.ts])).rows;
   const woke = await until("the check-in's work to finish", async () => {
     const rows = await checkInConvs();
-    return rows.length === 3 && rows.every((r) => r.status === "completed");
+    return rows.length >= 1 && rows.every((r) => r.status === "completed");
   }, 60_000);
   const rows = await checkInConvs();
-  check(woke && rows.map((r) => r.lead).sort().join() === "gpt,grok,ops", "the check-in woke GPT, Grok and Claude Admin, once each, and all three finished on their own");
+  check(woke && rows.map((r) => r.lead).join() === "gpt", "the check-in woke GPT alone to lead it (not three separate requests), and it finished on its own");
   const checkInThread = posted.filter((p) => p.thread_ts === checkIn.ts);
   check(systemPrompts.slice(-3).every((p) => p.includes("(KO-8)")) && !systemPrompts[0]!.includes("house rules"), "with AGENT_RUNTIME_TEAM_RULES set, every agent got the house rules; without it, none");
   check(checkInThread.some((p) => p.name === "GPT Agent") && checkInThread.some((p) => p.name === "Grok") && checkInThread.some((p) => p.name === "Claude Admin"), "GPT, Grok and Claude Admin all answered in the check-in's thread");
@@ -433,7 +433,7 @@ try {
   check(own.status === 200 && ownBody.agent === "ops" && ownPost?.name === "Claude Admin" && !ownPost.text.includes("<!channel>"), "Claude Admin posted under its own bot through its own key, and a channel-wide ping was defused");
   const elsewhere = await fetch(`http://127.0.0.1:${PORT}/v1/slack/agent/messages`, { method: "POST", headers: { authorization: `Bearer ${ops.apiKey}`, "content-type": "application/json" }, body: JSON.stringify({ channel: "C0ELSEWHERE", text: "hi" }) });
   check(elsewhere.status === 403, "it can't post in a channel the instance doesn't allow");
-  // That top-level post mentions GPT, so it wakes GPT; the daily cap (3, already used by the check-in) holds it back silently.
+  // That top-level post mentions GPT, so it wakes GPT; the daily cap (1, already used by the check-in) holds it back silently.
   await deliver(karatos, { type: "message", user: ops.bot, bot_id: "B0OPSBOT01", channel: CHANNEL, ts: ownPost!.ts, text: ownPost!.text });
   await sleep(3_000);
   const capped = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, ownPost!.ts])).rows[0]!.n;

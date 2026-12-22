@@ -437,16 +437,13 @@ export function slackAgentHandlers(
       TS.test(str(event.ts)) &&
       (event.thread_ts === undefined || str(event.thread_ts) === str(event.ts))
     ) {
+      // Only the first agent the post names wakes, and it leads: the others named are for it to bring in, so a
+      // check-in that names all three starts one conversation, not three that each call themselves done.
       const text = str(event.text);
-      for (const other of options.agents) {
-        if (
-          !other.botUserId ||
-          other.botUserId === str(event.user) ||
-          !text.includes(`<@${other.botUserId}>`)
-        )
-          continue;
-        await queue(other, `${eventId}A${other.agent}`, "message", "agent");
-      }
+      const lead = options.agents
+        .filter((other) => other.botUserId && other.botUserId !== str(event.user) && text.includes(`<@${other.botUserId}>`))
+        .sort((a, b) => text.indexOf(`<@${a.botUserId}>`) - text.indexOf(`<@${b.botUserId}>`))[0];
+      if (lead) await queue(lead, `${eventId}A${lead.agent}`, "message", "agent");
     }
     // Every reply in a thread, whoever wrote it, goes to the runtime, which looks for replies to its handoffs.
     if (
