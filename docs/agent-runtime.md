@@ -63,6 +63,19 @@ The agents don't have to wait for a founder:
 - **Posting as the agent.** `POST /v1/slack/agent/messages` with an agent's own API key and `{ "channel", "text", "threadTs"? }` posts as that agent's bot, only in `AGENT_RUNTIME_CHANNELS`, with broadcasts defused. A tool working for the business uses this to post as its agent's bot instead of as a founder's account.
 - **House rules.** `AGENT_RUNTIME_TEAM_RULES` (up to 4,000 characters) is added to every agent's instructions, below the approval rule, which it can't override. Use it for how the team works together, such as tagging every post about a task with its number on the business's task board.
 
+## Agents with their own runtimes
+
+Some agents already run elsewhere with live tools (Shopify, HubSpot, GA4, Search Console, ad platforms, phone) and post in Slack themselves, through their own bot or through a Slack connector under a person's account. The runtime must never answer as them with a model that has none of those tools: that reply would collide with the real agent, and "I have no access" would read as an answer.
+
+List those agents in `AGENT_RUNTIME_EXTERNAL_AGENTS` (such as `grok,ops`). For each of them the runtime:
+
+- **never calls a model or posts as that agent.** A founder's mention of it starts no conversation here; it stays in that agent's queue for its own runtime.
+- **hands it work in the thread.** The handoff mentions it there, as before. The other agents are told it has live tools, so they hand it live checks and actions instead of saying they can't, and never report a number they haven't seen in the thread.
+- **waits for its reply in the same thread.** KaratOS's app receives every message in its channels. A thread reply from the agent's bot user, or from an app (such as a connector posting under a founder's account) carrying one of `SLACK_AGENT_<SLOT>_REPLY_LABELS` (such as `[CL-FA,[CL-GS`), completes its step, and the lead reads that reply from the thread when it sums up. A person typing the label by hand doesn't count.
+- **carries on without it** after `AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES` (120 by default) with no reply, and KaratOS reports the request as not done yet, with that agent's part still open.
+
+The agent's own runtime has to read mentions of its bot in threads and answer in that thread. Nothing changes on api.slack.com: KaratOS's app already receives channel messages (`message.channels`).
+
 ## Turning it off
 
 - Stop it: `AGENT_RUNTIME_ENABLED=false` and redeploy. Mentions are still queued, for agents' own runs.

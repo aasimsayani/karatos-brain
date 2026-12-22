@@ -98,6 +98,12 @@ export interface BrainSlackAgentsOptions {
   log?: (fields: Record<string, unknown>) => void;
   /** Called once a task is saved, so the agent runtime can start on it at once instead of waiting for a poll. Must not throw. */
   onQueued?: (task: SlackAgentTask) => void;
+  /**
+   * Called with every reply in a thread that a verified delivery carries, a bot's or an app's included, so the agent
+   * runtime can see an agent that works in its own runtime answer a handoff. It may be called more than once for one
+   * message (Slack delivers it to each app). Its result is not awaited by Slack's acknowledgement; it must not throw.
+   */
+  onThreadMessage?: (message: { channel: string; threadTs: string; ts: string; user: string | null; appId: string | null; text: string }) => void;
 }
 
 export const SLACK_EVENTS_PATH = "/v1/slack/events";
@@ -441,6 +447,27 @@ export function slackAgentHandlers(
           continue;
         await queue(other, `${eventId}A${other.agent}`, "message", "agent");
       }
+    }
+    // Every reply in a thread, whoever wrote it, goes to the runtime, which looks for replies to its handoffs.
+    if (
+      options.onThreadMessage &&
+      event.type === "message" &&
+      (event.subtype === undefined || event.subtype === "bot_message" || PERSON_SUBTYPES.has(str(event.subtype))) &&
+      event.hidden !== true &&
+      CHANNEL_ID.test(str(event.channel)) &&
+      TS.test(str(event.ts)) &&
+      TS.test(str(event.thread_ts)) &&
+      str(event.thread_ts) !== str(event.ts)
+    ) {
+      const user = str(event.user);
+      options.onThreadMessage({
+        channel: str(event.channel),
+        threadTs: str(event.thread_ts),
+        ts: str(event.ts),
+        user: USER_ID.test(user) ? user : null,
+        appId: APP_ID.test(str(event.app_id)) ? str(event.app_id) : null,
+        text: str(event.text).slice(0, 40_000),
+      });
     }
     if (reason) return ignore(reason);
     await queue(

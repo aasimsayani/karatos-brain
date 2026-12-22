@@ -92,7 +92,7 @@ const API_KEY = z.string().min(32, "use at least 32 random characters, e.g. from
 
 /** The env prefix of an agent's Slack listener settings: SLACK_AGENT_KARATOS_, SLACK_AGENT_OPS_ and so on. */
 export const slackAgentPrefix = (agent: SlackAgent) => `SLACK_AGENT_${agent.toUpperCase()}_`;
-export const SLACK_AGENT_SETTINGS = ["APP_ID", "SIGNING_SECRET", "API_KEY", "BOT_TOKEN", "BOT_USER_ID", "MODEL_PROVIDER", "MODEL", "MODEL_API_KEY", "MODEL_BASE_URL", "NAME", "PERSONA"] as const;
+export const SLACK_AGENT_SETTINGS = ["APP_ID", "SIGNING_SECRET", "API_KEY", "BOT_TOKEN", "BOT_USER_ID", "MODEL_PROVIDER", "MODEL", "MODEL_API_KEY", "MODEL_BASE_URL", "NAME", "PERSONA", "REPLY_LABELS"] as const;
 const SLACK_AGENT_REQUIRED = ["APP_ID", "SIGNING_SECRET", "API_KEY"] as const;
 
 /**
@@ -115,6 +115,7 @@ const slackAgentShape = Object.fromEntries(
       [`${p}MODEL_BASE_URL`, z.string().url().refine((v) => v.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1)(:|\/)/.test(v), "https, or http on localhost for a staging stand-in").optional()],
       [`${p}NAME`, z.string().trim().min(1).max(60).optional()],
       [`${p}PERSONA`, z.string().trim().min(1).max(2000).optional()],
+      [`${p}REPLY_LABELS`, z.string().trim().min(1).max(300).optional()],
     ];
   }),
 ) as Record<`SLACK_AGENT_${string}`, z.ZodOptional<z.ZodString>>;
@@ -353,6 +354,22 @@ export const InstanceConfigSchema = z
   /** Requests the agent runtime starts in any hour, across all agents: a ceiling on model spend. */
   AGENT_RUNTIME_MAX_REQUESTS_PER_HOUR: z.coerce.number().int().min(1).max(1000).default(30),
   AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: z.coerce.number().int().min(0).max(200).default(12),
+  /**
+   * Agents that work in their own runtime with live tools (a Claude project, Grok's own app) and answer in Slack
+   * themselves. The KaratOS runtime never answers as them; it hands them work with a mention in the thread and waits
+   * for their reply there.
+   */
+  AGENT_RUNTIME_EXTERNAL_AGENTS: z
+    .string()
+    .default("")
+    .transform((v, ctx) => {
+      const list = [...new Set(v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean))];
+      const bad = list.filter((a) => !(SLACK_AGENTS as readonly string[]).includes(a) || a === "karatos");
+      if (bad.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `not an agent that can work on its own: ${bad.join(", ")} (use gpt, grok or ops)` });
+      return list as SlackAgent[];
+    }),
+  /** Minutes a handoff to such an agent waits for its reply in the thread before the lead carries on without it. */
+  AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES: z.coerce.number().int().min(5).max(1440).default(120),
   /** House rules added to every agent's instructions, e.g. how to tag work on the business's task board. */
   AGENT_RUNTIME_TEAM_RULES: z.string().trim().min(1).max(4000).optional(),
   AGENT_RUNTIME_CHECKIN_HOUR: z.coerce.number().int().min(0).max(23).optional(),
@@ -453,6 +470,9 @@ export function instanceRuntimeAgents(config: InstanceConfig, options: { fetch?:
     const apiKey = env[`${p}MODEL_API_KEY`];
     const baseUrl = env[`${p}MODEL_BASE_URL`];
     const persona = env[`${p}PERSONA`];
+    // An agent that works in its own runtime is never answered for here, so its model, if set, isn't used.
+    const external = config.AGENT_RUNTIME_EXTERNAL_AGENTS.includes(a.agent);
+    const labels = (env[`${p}REPLY_LABELS`] ?? "").split(",").map((l) => l.trim()).filter((l) => l.length >= 3);
     return {
       agent: a.agent,
       name: env[`${p}NAME`] ?? AGENT_SLOT_PROFILES[a.agent].name,
@@ -460,7 +480,9 @@ export function instanceRuntimeAgents(config: InstanceConfig, options: { fetch?:
       ...(persona ? { persona } : {}),
       ...(a.botToken ? { botToken: a.botToken } : {}),
       ...(a.botUserId ? { botUserId: a.botUserId } : {}),
-      ...(provider && model && apiKey ? { model: agentModel({ provider, model, apiKey, ...(baseUrl ? { baseUrl } : {}), ...(options.fetch ? { fetch: options.fetch } : {}) }) } : {}),
+      ...(external ? { external: true } : {}),
+      ...(labels.length ? { replyLabels: labels } : {}),
+      ...(!external && provider && model && apiKey ? { model: agentModel({ provider, model, apiKey, ...(baseUrl ? { baseUrl } : {}), ...(options.fetch ? { fetch: options.fetch } : {}) }) } : {}),
     };
   });
 }
