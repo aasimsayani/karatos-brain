@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { BrainPipeline, InMemoryReviewAskStore, InMemoryCustomDealStore, InMemoryLeadStore, InMemoryMoneyListStore, InMemoryStore, type EventEnvelope, type WebhookHealthRecord } from "@karatos/core";
-import { combineDepartments, RETAIL_DEPARTMENTS, type InstanceCoverage } from "@karatos/retail";
+import { combineDepartments, instanceCoverage, RETAIL_DEPARTMENTS, type CoverageFacts, type InstanceCoverage } from "@karatos/retail";
 import {
   combinedContext,
   COVERAGE_ZERO_TEXT,
@@ -22,6 +22,7 @@ import {
   HISTORICAL_COMPLETE,
   leadDeskContext,
   moneyListContext,
+  readAnswer,
   readDailyBrief,
   StaticDocumentationSource,
   type SyncStatus,
@@ -136,6 +137,56 @@ describe("the coverage reader", () => {
     expect(coverReport(report, undefined)).toBe(report);
     const list = { sources: [{ source: "lead_reply", opportunities: 0, valueCents: 0 }], text: "t" };
     expect(coverMoneySources(list, undefined)).toBe(list);
+  });
+});
+
+describe("the money list's sources", () => {
+  // Shopify synced; no point of sale, lead form, phone, review site or anything else.
+  const facts: CoverageFacts = { now: NOW.toISOString(), enabled: ["shopify"], scheduled: ["shopify"], skipped: [], webhooks: [], runs: [{ id: "shopify", outcome: "succeeded", finishedAt: iso(10) }], imported: {} };
+  const coverage = instanceCoverage(facts).feeds.money_list;
+  const row = (source: string, opportunities: number) => ({ source, opportunities, valueCents: opportunities * 100 });
+
+  it("are null, with what isn't connected, only when none of their systems is connected and they found nothing", () => {
+    const list = { sources: [row("lapsed_customer", 0), row("review_reply", 0), row("lead_reply", 0), row("occasion", 0), row("review_ask", 0)], text: "t" };
+    const out = coverMoneySources(list, coverage).sources as Record<string, unknown>[];
+    // The store feeds lapsed customers and review asks, so their 0 is real, though no point of sale is connected.
+    expect(out[0]).toEqual(row("lapsed_customer", 0));
+    expect(out[4]).toEqual(row("review_ask", 0));
+    expect(out[1]).toEqual({ source: "review_reply", opportunities: null, valueCents: null, notConnected: ["review sites"] });
+    expect(out[2]).toEqual({ source: "lead_reply", opportunities: null, valueCents: null, notConnected: ["lead forms", "Quo", "booking", "messages"] });
+    // Fed by records sent to the instance: as worked out.
+    expect(out[3]).toEqual(row("occasion", 0));
+  });
+
+  it("stand when they found something, whatever is connected", () => {
+    const list = { sources: [row("review_reply", 2)], text: "t" };
+    expect(coverMoneySources(list, coverage).sources[0]).toEqual(row("review_reply", 2));
+  });
+
+  it("are left to the whole list when nothing it reads is shown", () => {
+    const none = instanceCoverage({ ...facts, enabled: [], scheduled: [], runs: [] }).feeds.money_list;
+    expect(none.shown).toBe(false);
+    const list = { sources: [row("review_reply", 0)], text: "t" };
+    expect(coverMoneySources(list, none)).toBe(list);
+  });
+});
+
+describe("ask, not connected", () => {
+  it("answers from coverage alone, without reading the store's records", async () => {
+    const memory = new InMemoryStore();
+    const read: string[] = [];
+    for (const name of ["eventsBetween", "latestEventBefore", "getEvent"] as const) {
+      const real = memory[name].bind(memory) as (...args: unknown[]) => unknown;
+      (memory as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        read.push(name);
+        return real(...args);
+      };
+    }
+    const coverage = async () => instanceCoverage({ now: NOW.toISOString(), enabled: [], scheduled: [], skipped: [], webhooks: [], runs: [], imported: {} });
+    const answer = await readAnswer({ memory, organizationId: ORG, timeZone: TZ, now: () => NOW, coverage }, "How many sales yesterday?");
+    expect(answer.status).toBe("not_connected");
+    expect(answer.text).toContain("not connected: Shopify, point of sale");
+    expect(read).toEqual([]);
   });
 });
 

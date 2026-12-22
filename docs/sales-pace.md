@@ -135,6 +135,10 @@ Raw vendor payloads are cleared after `RAW_RETENTION_DAYS` (30 by default), and 
 - **Calibration uses whole days.** The alert judges part of a day, which swings more, so the suggested percent can be stricter than the live alert needs.
 - **Lapsed best customers aren't checked for consent here.** The suggestion says to reach out only if they agreed to hear from the store.
 
+## Not connected
+
+`GET /v1/sales/pace` works out from the store and point of sale which systems feed it ([Not connected, never 0](coverage.md)). With neither connected, `status` is `not_connected`, every figure is `null` and the text says "Orders and sales: not connected: Shopify, point of sale". With one connected that hasn't finished a sync, `status` is `not_synced`. Once one has synced, a quiet week is a real 0 and the text names the systems it came from. The route returns the feed's `coverage`.
+
 ## Code
 
 - [`packages/retail/src/sales-pace.ts`](../packages/retail/src/sales-pace.ts) holds `buildSalesPace`, a pure function from events to the report, `paceAnswer` for the brief and answers, and `dailyPaceShares` for calibration.

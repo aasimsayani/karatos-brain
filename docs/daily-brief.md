@@ -42,6 +42,8 @@ A connector is called stale when its last finished sync is more than 24 hours ol
 - **A quiet day.** If sales have synced before, a day with none shows "no sales; no refunds". The brief also cites the latest earlier sale (its event id, system and time), so the zero is backed by the record that shows sales were syncing.
 - **Data it couldn't read.** Retention keeps the fields the brief reads when it clears a sale or a return ([durable history](architecture/data-retention.md#durable-history)), so a brief for an old day is counted in full. An event whose payload was cleared with nothing kept (before durable history), or that can't be read, isn't counted. Its id is listed under `uncounted`, and that day's figures are marked `partial`. The same applies to a day with more than 10,000 sale events: only the first 10,000 are read.
 - **Sync results unknown.** If the brief is built without sync results, it says so instead of reporting that no connector had a problem.
+- **Nothing connected that would count it.** Each section is worked out from the systems that feed it ([Not connected, never 0](coverage.md)). When none is connected, the section is `null` and says so in words, for example "Leads: not connected: lead forms, Quo, booking, messages", never 0 leads. A system that is connected but hasn't finished a sync says "connected, not synced yet". One whose last sync failed or is stale has its figures shown with that said. The sales section is `not_connected` or `not_synced` the same way. The brief ends with a "What is connected" list and carries each feed's `coverage`.
+
 
 ## Days and time zones
 

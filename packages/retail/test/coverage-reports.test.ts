@@ -242,6 +242,6 @@ describe("ask by coverage", () => {
     expect(a.coverage).toBeUndefined();
     expect(ask("what leads are waiting?", null, "synced", reports).status).toBe("no_data");
     // A desk that isn't set up stays "isn't set up", not a 0.
-    expect(ask("what leads are waiting?", "leads", "synced", { ...reports, leads: undefined } as Partial<AskData>).text).toContain("isn't set up");
+    expect(ask("what leads are waiting?", "leads", "synced", (({ leads: _leads, ...rest }) => rest)(reports)).text).toContain("isn't set up");
   });
 });

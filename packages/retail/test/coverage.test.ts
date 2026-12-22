@@ -68,6 +68,9 @@ describe("one system's state", () => {
   it("is not connected when not turned on, or turned on but neither syncing nor taking webhooks", () => {
     expect(sourceStatus("shopify", facts())).toBeNull();
     expect(sourceStatus("shopify", facts({ enabled: ["shopify"], skipped: [{ id: "shopify", reason: "missing SHOPIFY_SHOP_DOMAIN" }] }))).toBeNull();
+    // Turned off wins: a sync run or webhook left over from before it was turned off doesn't make it connected.
+    expect(sourceStatus("shopify", facts({ scheduled: ["shopify"], runs: [{ id: "shopify", outcome: "succeeded", finishedAt: NOW }] }))).toBeNull();
+    expect(sourceStatus("custom_forms", facts({ webhooks: ["custom_forms"] }))).toBeNull();
   });
 
   it("is not synced while scheduled with no finished run and no import", () => {

@@ -64,6 +64,9 @@ The report reads what synced and never estimates a missing figure. `status` is `
 
 Each ad platform revises a day's figures after the fact; the latest row the connector read for a campaign and day is the one counted. Days are the store's days in `STORE_TIME_ZONE`, and an ad row is counted on the account's own day.
 
+When no ad platform, storefront, Google Analytics or email tool is connected, or none has synced, `status` is `not_connected` or `not_synced` and every figure is `null` ([Not connected, never 0](coverage.md)). Otherwise what is not connected goes first in `missing`, in the same words as the rest of the instance. The route returns the feed's `coverage`.
+
+
 ## Where it shows
 
 | Where | What |

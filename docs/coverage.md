@@ -1,0 +1,58 @@
+# Not connected, never 0
+
+A count of 0 means a system that would count it is connected, has synced, and nothing happened. A count that no connected system could make is never shown as 0. It is shown as **not connected**, with the kinds of system that would count it named, for example "Leads: not connected: lead forms, Quo, booking, messages."
+
+This matters because a 0 that only means "nothing is connected" reads as a real problem. An instance with no store, lead form or phone connector once reported 0 orders and 0 leads. The Slack agents then went looking for a lead problem, while the store had taken 9 online orders that week. Now that instance says "Orders and sales: not connected: Shopify, point of sale" and "Leads: not connected: lead forms, Quo, booking, messages", and the agents are told that a figure that is not connected is unknown.
+
+Working it out is read-only. It reads the instance's settings, its sync runs, its webhook health and the latest event of each kind. No vendor is called and no scope changes.
+
+## What feeds what
+
+Each set of figures (a **feed**) is fed by kinds of system. Each kind lists the connectors that count for it.
+
+| Feed | Kinds of system that feed it |
+| --- | --- |
+| Orders and sales | Shopify (any storefront: Shopify, WooCommerce, BigCommerce, Wix, Squarespace, Etsy, Amazon, eBay, Whatnot, WatchTraderHub), point of sale (Square, Clover, Lightspeed, inventory and POS exports, Cin7, Acumatica JewelShop) |
+| Leads | lead forms (custom forms), Quo (OpenPhone, RingCentral, Twilio), booking (Calendly, Acuity), messages (Meta, Gmail, IMAP, Outlook, Gorgias, Attentive) |
+| Money list | every kind its sources read: the store and point of sale, lead forms, Quo, booking, messages, the books, CRM, repair tickets, quotes and custom orders, review sites, Google Analytics |
+| Marketing return | ad platforms, Shopify, Google Analytics, email marketing |
+| Custom deals | the lead kinds above, and quotes and custom orders (custom forms, DocuSign, QuickBooks, Xero, HubSpot) |
+| Reviews | review sites (Google Business Profile, Judge.me, Yotpo, Trustpilot, Birdeye, Yext) |
+| Online products | Google Analytics, Shopify |
+
+The labels use the store's own names where there is one: "Shopify" stands for any storefront, and "Quo" for any phone system. The lists live in `packages/retail/src/coverage.ts` (`SOURCE_GROUPS` and `FEEDS`), and a test checks that every connector named there exists and that each feed's event kinds are the ones its report reads.
+
+## The states
+
+Each connector that feeds a figure is in one of these states. A feed takes the best state among its connectors.
+
+| State | Means | Shown as |
+| --- | --- | --- |
+| `not_connected` | Nothing that feeds it is turned on in `ENABLED_INTEGRATIONS` and syncing or taking webhooks, and no record of its kind has come in another way (such as `POST /v1/events`). | "not connected: …". No figure, not 0. |
+| `not_synced` | A connector is connected, but it hasn't finished a sync, or no webhook delivery from it has been accepted. | "connected, not synced yet: …". No figure, not 0. |
+| `sync_failed` | The connector's last sync failed. | "connected, last sync failed: …". The figures are shown if it has synced before, with that said. Otherwise none. |
+| `stale` | The connector's last sync finished more than 24 hours ago, or twice the sync interval if that is longer. For a webhook connector, no delivery has been accepted in 7 days. These are the same rules as [readiness](deployment/instances.md#going-live). | "connected, sync stale: …". The figures are shown, with that said. |
+| `synced` | It synced recently. | "connected and synced (Shopify), so a 0 is a real 0." |
+
+A connector that finished its first sync before a restart still counts as synced, because the instance keeps its import checkpoint. Kinds that are still not connected are named too ("Also not connected: point of sale."), so a 0 from the store alone is not read as 0 in-store sales.
+
+## How each report shows it
+
+When a feed is `not_connected`, or `not_synced` with nothing synced before, every figure in its report is `null`. Its `status` is `not_connected` or `not_synced`, and its `text` is the coverage line. Settings stay as they are. Otherwise the report is served as worked out, and the coverage sentences go first in its `missing` list. This is the same pattern [marketing return](marketing-return.md) and [product performance](product-performance.md) already used. A report with `status: no_data` from a connected, synced feed says it is a real 0 ("Review desk: 0 reviews in the last year.").
+
+Each route also returns the feed's `coverage`: its state, the connected systems with their state and last time, the kinds not connected, the `missing` sentences and the text.
+
+- `GET /v1/sales/pace`: the pace, fed by orders and sales.
+- `GET /v1/leads` (its `summary`) and `GET /v1/leads/scorecard`: fed by leads.
+- `GET /v1/money-list`: each source whose kinds are all not connected shows `opportunities: null` and `valueCents: null` and lists them under `notConnected`, so the list doesn't claim no lapsed customers when nothing could find one.
+- `GET /v1/marketing/return`, `GET /v1/custom/funnel`, `GET /v1/reviews` and `GET /v1/products/performance`.
+- The [daily brief](daily-brief.md): each section is `null` and prints its coverage line, and the brief ends with "What is connected".
+- [Ask](ask.md): a question whose feed is not connected is answered `not_connected` or `not_synced` with the coverage line, and no 0.
+- The [agent runtime](agent-runtime.md): every request starts with the coverage snapshot, and a report whose feed isn't shown is replaced by its coverage line.
+
+If coverage can't be read, each report is served as it was before, with no coverage.
+
+## Code
+
+- `packages/retail/src/coverage.ts`: the groups, feeds and states, `instanceCoverage`, `coverageSnapshot`, `coverageMissing` and `withhold`.
+- `packages/server/src/coverage.ts`: `createCoverageReader` (settings, sync runs, checkpoints, webhook health and latest events), `coverReport`, `coverMoneySources`, and the agent context.

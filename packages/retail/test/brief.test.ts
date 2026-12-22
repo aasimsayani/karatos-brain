@@ -150,7 +150,7 @@ describe("buildDailyBrief: sales", () => {
     const brief = buildDailyBrief(input({ day: { events: day, truncated: false }, lastWeek: { events: lastWeek, truncated: false } }));
     expect(brief.hasData).toBe(true);
     const s = brief.sales;
-    if (s.status === "no_data") throw new Error("expected sales");
+    if ("note" in s) throw new Error("expected sales");
     expect(s.status).toBe("ok");
     expect(s.day.date).toBe(DATE);
     expect(s.day.from).toBe("2026-11-18T05:00:00.000Z");
@@ -189,7 +189,7 @@ describe("buildDailyBrief: sales", () => {
     const brief = buildDailyBrief(input({ day: { events: [sale("e1", "square", "2026-11-18T16:00:00Z", 1_000)], truncated: false }, lastWeek: { events: many, truncated: false } }));
     expect(brief.text).toContain("Change: -4 sales, -$490.00 gross, 0 refunds, -$490.00 net.");
     expect(brief.text).toContain("[events w0, w1, w2 and 2 more; square]");
-    if (brief.sales.status === "no_data") throw new Error("expected sales");
+    if ("note" in brief.sales) throw new Error("expected sales");
     expect(brief.sales.lastWeek.totals.saleEvents.eventIds).toHaveLength(5);
   });
 
@@ -227,7 +227,7 @@ describe("buildDailyBrief: sales", () => {
     const brief = buildDailyBrief(input({ lastSaleBefore: before }));
     expect(brief.hasData).toBe(true);
     const s = brief.sales;
-    if (s.status === "no_data") throw new Error("expected sales");
+    if ("note" in s) throw new Error("expected sales");
     expect(s.day.totals.sales).toBe(0);
     expect(s.lastSaleBefore).toEqual({ eventId: "old1", system: "shopify", occurredAt: "2026-11-02T15:00:00Z" });
     expect(s.notes).toEqual([
@@ -239,7 +239,7 @@ describe("buildDailyBrief: sales", () => {
 
   it("notes a quiet day without an earlier sale to cite when only the other day had sales", () => {
     const brief = buildDailyBrief(input({ lastWeek: { events: [sale("w1", "square", "2026-11-11T16:00:00Z", 100)], truncated: false } }));
-    if (brief.sales.status === "no_data") throw new Error("expected sales");
+    if ("note" in brief.sales) throw new Error("expected sales");
     expect(brief.sales.status).toBe("ok");
     expect(brief.sales.notes).toEqual(["No sales or refunds dated 2026-11-18 have synced."]);
   });
@@ -252,7 +252,7 @@ describe("buildDailyBrief: sales", () => {
       input({ day: { events: [sale("e1", "square", "2026-11-18T16:00:00Z", 100)], truncated: true }, lastWeek: { events: [cleared, unreadable], truncated: false } }),
     );
     const s = brief.sales;
-    if (s.status === "no_data") throw new Error("expected sales");
+    if ("note" in s) throw new Error("expected sales");
     expect(s.status).toBe("partial");
     expect(s.lastWeek.uncounted).toEqual({ eventIds: ["c1", "c2"], systems: ["shopify", "square"] });
     expect(s.lastWeek.totals.sales).toBe(0);
@@ -278,11 +278,11 @@ describe("buildDailyBrief: sales", () => {
   it("cites the latest earlier sale when only last week was quiet", () => {
     const before = sale("old1", "shopify", "2026-11-17T15:00:00Z", 9_000);
     const brief = buildDailyBrief(input({ day: { events: [sale("e1", "square", "2026-11-18T16:00:00Z", 100)], truncated: false }, lastSaleBefore: before }));
-    if (brief.sales.status === "no_data") throw new Error("expected sales");
+    if ("note" in brief.sales) throw new Error("expected sales");
     expect(brief.sales.lastSaleBefore).toEqual({ eventId: "old1", system: "shopify", occurredAt: "2026-11-17T15:00:00Z" });
     expect(brief.sales.notes).toEqual(["No sales or refunds dated 2026-11-11 have synced. The latest sale before 2026-11-18 is event old1 from shopify at 2026-11-17T15:00:00Z."]);
     const both = buildDailyBrief(input({ day: { events: [sale("e1", "square", "2026-11-18T16:00:00Z", 100)], truncated: false }, lastWeek: { events: [sale("w1", "square", "2026-11-11T16:00:00Z", 100)], truncated: false }, lastSaleBefore: before }));
-    if (both.sales.status === "no_data") throw new Error("expected sales");
+    if ("note" in both.sales) throw new Error("expected sales");
     expect(both.sales.lastSaleBefore).toBeUndefined();
   });
 
@@ -290,7 +290,7 @@ describe("buildDailyBrief: sales", () => {
     const cleared = stored("c1", "shopify", "sale.returned", "2026-11-18T16:00:00Z", {}, true);
     const brief = buildDailyBrief(input({ day: { events: [cleared], truncated: false } }));
     expect(brief.sales.status).toBe("partial");
-    if (brief.sales.status === "no_data") throw new Error("expected sales");
+    if ("note" in brief.sales) throw new Error("expected sales");
     expect(brief.sales.notes[0]).toBe("1 sale event on 2026-11-18 could not be counted (raw data cleared or unreadable), so that day's figures are a floor: [event c1; shopify].");
   });
 

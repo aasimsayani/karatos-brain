@@ -134,6 +134,10 @@ The list reads the settings its sources already have; it adds none of its own.
 - **Reads are capped** at 50,000 events of each kind and 100,000 sale signals; a note says so when a read was cut.
 - **Worked out each time it is read.** A list with many sources reads the kept sale signals and three years of products each time; it isn't cached.
 
+## Not connected
+
+The list is worked out from the systems its sources read ([Not connected, never 0](coverage.md)). When none of them is connected, or none has synced, the list's figures are `null` and its text says what is not connected, not "no opportunities". Otherwise each source whose kinds of system are all not connected shows `opportunities: null` and `valueCents: null` and lists them under `notConnected`, so, for example, no review site connected doesn't read as no reviews to reply to. `GET /v1/money-list` returns the feed's `coverage`.
+
 ## Code
 
 - [`packages/core/src/money-list.ts`](../packages/core/src/money-list.ts): the marks, `MoneyListStore` and `InMemoryMoneyListStore`.

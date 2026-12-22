@@ -56,7 +56,7 @@ function brain(now = "2026-11-19T12:00:00.000Z") {
 }
 
 const salesOf = (brief: DailyBrief) => {
-  if (brief.sales.status === "no_data") throw new Error("expected sales figures");
+  if ("note" in brief.sales) throw new Error("expected sales figures");
   return brief.sales;
 };
 
