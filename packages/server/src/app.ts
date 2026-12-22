@@ -11,6 +11,7 @@ import { SIGNAL_KIND, VerifyBody } from "./inputs.js";
 export { VERIFY_MAX_TOLERANCE_CENTS } from "./inputs.js";
 import { readDailyBrief, yesterdayIn } from "./brief.js";
 import { readBriefMarketing, readMarketingReturn, type MarketingSources } from "./marketing-return.js";
+import { readBriefProducts, readProductPerformance, type ProductSources } from "./product-performance.js";
 import { paceDay, readSalesPace } from "./sales-pace.js";
 import { reasonNow, type ReasonPass } from "./reasoning.js";
 import { VerifyBusyError, type Verifier } from "./verify.js";
@@ -144,6 +145,12 @@ export interface BrainAppOptions {
    * Instance key only. See docs/marketing-return.md.
    */
   marketing?: { noSalesDays?: number; storeHours?: StoreHours };
+  /**
+   * Product performance's settings, for GET /v1/products/performance, the brief's Online products section and product
+   * questions to /v1/ask: PRODUCT_COVER_DAYS. The report needs only the store's own events, so it answers without this,
+   * with the defaults. Read-only. Instance key only. See docs/product-performance.md.
+   */
+  products?: { coverDays?: number };
 }
 
 export interface BrainBriefOptions {
@@ -565,6 +572,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ],
     // Instance key only: it is worked out from the store's own orders, ad spend and leads.
     ["GET", /^\/v1\/marketing\/return$/, async () => [200, await ops.marketingReturn()]],
+    // Instance key only: it is worked out from the store's own analytics, orders and stock.
+    ["GET", /^\/v1\/products\/performance$/, async () => [200, await ops.productPerformance()]],
     // Before /v1/leads/:id, which the same path would match. Instance key only: it is worked out from the store's own leads.
     [
       "GET",
@@ -681,6 +690,13 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.marketing?.noSalesDays !== undefined ? { noSalesDays: options.marketing.noSalesDays } : {}),
     ...(options.leads ? { leads: () => options.leads!.refresh() } : {}),
   });
+  const productSources = (at?: Date): ProductSources => ({
+    memory: options.memory,
+    organizationId: options.organizationId,
+    timeZone: timeZone(),
+    ...(at ? { now: () => at } : options.brief?.now ? { now: options.brief.now } : {}),
+    ...(options.products?.coverDays !== undefined ? { coverDays: options.products.coverDays } : {}),
+  });
   const askSources = (): AskSources => ({
     memory: options.memory,
     organizationId: options.organizationId,
@@ -694,6 +710,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.moneyList ? { moneyListReport: () => options.moneyList!.list(10) } : {}),
     ...(options.customFunnel ? { customFunnelReport: () => options.customFunnel!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
+    productReport: () => readProductPerformance(productSources()),
   });
   return {
     async reason(): Promise<Required<ReasonPass>> {
@@ -742,6 +759,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.moneyList ? { moneyList: () => options.moneyList!.brief() } : {}),
           ...(options.customFunnel ? { customFunnel: () => options.customFunnel!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
+          products: () => readBriefProducts(productSources(at)),
         },
         date,
       );
@@ -767,6 +785,12 @@ export function brainOperations(options: BrainAppOptions) {
      * platform is changed.
      */
     marketingReturn: async () => ({ marketing: await readMarketingReturn(marketingSources(now())) }),
+    /**
+     * Which pieces to push, fix and restock: per piece, the last 7 and 28 days' views, add-to-cart and purchase rates,
+     * units and revenue beside GA4's, stock, days of cover and days since the last sale, with rollups and callouts.
+     * Read-only: nothing at a storefront is changed.
+     */
+    productPerformance: async () => ({ products: await readProductPerformance(productSources(now())) }),
     ask: async (question: unknown) => ({ answer: await readAnswer(askSources(), questionFrom(question)) }),
     /** The lead desk's leads, latest first seen first, optionally of some statuses, with its summary and settings. Read-only toward customers. */
     async leads(rawStatus: string | null, rawLimit: string | null) {

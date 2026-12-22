@@ -29,11 +29,15 @@ import {
   PACE_BASELINE_WEEKS,
   PACE_FOCUS_CHANNEL,
   PACE_SALE_TYPES,
+  PRODUCT_CATALOG_DAYS,
+  PRODUCT_COVER_DAYS,
+  PRODUCT_COVER_DAYS_RANGE,
   REPAIR_PICKUP_REMINDER_DAYS,
   REPAIR_UNCLAIMED_DAYS,
   REPLY_BUSINESS_HOURS,
   REPLY_LOOKBACK_DAYS,
   readQuotes,
+  stockOutSpells,
   value,
   VIP_LAPSED_DAYS,
   VIP_LIFETIME_CENTS,
@@ -65,6 +69,7 @@ export const CALIBRATED_SETTINGS = [
   "LEAD_REPLY_TARGET_HOURS",
   "MARKETING_NO_SALES_DAYS",
   "CUSTOM_QUOTE_FOLLOWUP_DAYS",
+  "PRODUCT_COVER_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -117,6 +122,8 @@ export interface ThresholdSettings {
   leadReplyTargetHours?: number;
   /** MARKETING_NO_SALES_DAYS. Absent: 7. */
   marketingNoSalesDays?: number;
+  /** PRODUCT_COVER_DAYS. Absent: 14. */
+  productCoverDays?: number;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -677,6 +684,8 @@ export interface ThresholdInput {
   adEvents?: readonly StoredEvent[];
   /** CUSTOM_QUOTE_SIGNAL_KINDS, for CUSTOM_QUOTE_FOLLOWUP_DAYS. Absent: none. */
   quoteSignals?: Signal[];
+  /** Stock readings (product.updated and inventory.counted) from a year before the period to now, for PRODUCT_COVER_DAYS. Absent: none. */
+  stockEvents?: readonly StoredEvent[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -955,6 +964,25 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // How long the store's pieces stayed sold out before they were back: a reorder placed with less cover than that
+  // arrives after the piece has sold out.
+  const outs = stockOutSpells(input.stockEvents ?? [], from, to);
+  suggestions.push(
+    suggestion({
+      setting: "PRODUCT_COVER_DAYS",
+      unit: "days",
+      current: settings.productCoverDays ?? PRODUCT_COVER_DAYS,
+      sample: outs.filter((o) => o.ended).map((o) => o.days),
+      judged: outs.map((o) => o.days),
+      raises: (days, limit) => days > limit,
+      suggest: (p90) => clamp(Math.ceil(p90), PRODUCT_COVER_DAYS_RANGE),
+      shown: (n) => n,
+      what: "times a piece sold out and stayed out longer than the cover limit",
+      basis: `Whole days a piece stayed sold out, from a stock reading at or under zero to the next one above it, for pieces that sold out in the period and came back; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from ${PRODUCT_COVER_DAYS_RANGE.min} to ${PRODUCT_COVER_DAYS_RANGE.max} days, so a strong seller is raised with as many days of cover as nine in ten of the store's restocks took.`,
+      tooFew: "pieces that sold out and came back in stock",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -986,14 +1014,16 @@ export async function readThresholdSuggestions(
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
   const timeZone = settings.storeHours.timeZone;
-  const [sales, first, ads] = memory.eventsBetween
+  const [sales, first, ads, stock] = memory.eventsBetween
     ? await Promise.all([
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, dayBounds(addDays(period.startDay, -7 * PACE_BASELINE_WEEKS), timeZone).from, period.to, THRESHOLD_SIGNAL_LIMIT),
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, new Date(0).toISOString(), period.to, 1),
         // Ad rows are dated at midnight UTC of their account's day: a day either side is read, and the days kept are the period's.
         memory.eventsBetween(organizationId, MARKETING_AD_TYPES, new Date(Date.parse(period.from) - DAY_MS).toISOString(), new Date(Date.parse(period.to) + DAY_MS).toISOString(), THRESHOLD_SIGNAL_LIMIT),
+        // Stock readings from a year before the period, so a piece already out when the period starts isn't counted as newly out.
+        memory.eventsBetween(organizationId, ["product.updated", "inventory.counted"], new Date(Date.parse(period.from) - PRODUCT_CATALOG_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
       ])
-    : [[], [], []];
+    : [[], [], [], []];
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
@@ -1005,11 +1035,12 @@ export async function readThresholdSuggestions(
     leadSignals: own(leadSignals),
     quoteSignals: own(quoteSignals),
     adEvents: ads.filter((e) => e.organizationId === organizationId),
+    stockEvents: stock.filter((e) => e.organizationId === organizationId),
     saleEvents: sales.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, stock].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

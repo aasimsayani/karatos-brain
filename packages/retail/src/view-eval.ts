@@ -135,6 +135,14 @@ const READERS: Readonly<Record<string, Reader>> = {
     if (nonNegInt(e.payload.costCents) === undefined) return null;
     return one(base, nonNegInt(e.payload.conversionValueCents) ?? 0);
   },
+  product_views: (e, base) => {
+    const item = str(e.payload.itemId);
+    return item ? one(base, nonNegInt(e.payload.views) ?? 0, { sku: item }) : null;
+  },
+  product_adds_to_cart: (e, base) => {
+    const item = str(e.payload.itemId);
+    return item ? one(base, nonNegInt(e.payload.addedToCart) ?? 0, { sku: item }) : null;
+  },
   missed_calls: (e, base) => {
     if (!str(e.payload.callId)) return null;
     return e.payload.missed === true ? one(base, 1, { direction: str(e.payload.direction) ?? "unknown" }) : [];
@@ -149,11 +157,16 @@ const LATEST_BY: Readonly<Record<string, (e: StoredEvent) => string | undefined>
   abandoned_checkout_value: (e) => str(e.payload.checkoutId),
 };
 
-/** A daily row's own key: its account, campaign and day, so a revised day replaces the version before it. */
+/**
+ * A daily row's own key: its account, campaign and day (an ad row), or its property, item and day (a GA4 product row),
+ * so a revised day replaces the version before it.
+ */
 const dailyKey = (e: StoredEvent) => {
   const day = str(e.payload.day);
   const campaign = str(e.payload.campaignId);
-  return day && campaign ? `${str(e.payload.accountId) ?? str(e.payload.customerId) ?? ""}\u0000${campaign}\u0000${day}` : undefined;
+  if (day && campaign) return `${str(e.payload.accountId) ?? str(e.payload.customerId) ?? ""}\u0000${campaign}\u0000${day}`;
+  const item = str(e.payload.itemId);
+  return day && item ? `${str(e.payload.propertyId) ?? ""}\u0000item:${item}\u0000${day}` : undefined;
 };
 
 /** For a daily measure: each record's latest version, the one received last, and the store day it counts in. */

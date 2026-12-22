@@ -15,6 +15,8 @@ On an instance with the [custom deal funnel](custom-funnel.md), a **Custom deals
 
 On an instance with an ad connector (Google Ads, Meta Ads, TikTok Ads) or an email tool (Klaviyo, Mailchimp) synced, [marketing return](marketing-return.md) follows (`brief.marketing`): on the store's first open day of the week a **Marketing return, weekly** section with the last 7 days against the 7 before, the last 28 days by channel with the store's own figures beside each platform's claim, and the callouts (best and lowest return, spend with no sales, return fallen sharply); on other days one line on the last 7 days. It is left out when nothing has synced for it or it can't be worked out, and the instance logs why.
 
+On an instance with Google Analytics product rows or online sales, an **Online products** section follows ([product performance](product-performance.md), `brief.products`): the last 28 days in one line (product views, add-to-cart and purchase rates, units and revenue beside what Google Analytics reports, and how many pieces there are to push, fix, restock and clear), then the five callouts with the most at stake, each with why, the next step and its estimate. It is worked out as of when the brief is built, and left out when neither Google Analytics nor an online storefront has data, so a store without them isn't told so every day. A strong seller the selling-out rule raised (`inventory.selling-out`) is listed under what is waiting on you.
+
 The brief only reports what was synced. It never estimates a missing figure. When the instance has no data, the brief says so in words and shows no zeros.
 
 ## Where it comes from

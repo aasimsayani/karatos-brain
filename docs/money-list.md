@@ -27,6 +27,8 @@ Only sources backed by data the instance already reads are listed. A source with
 | `quote_expiring` | A custom quote with no answer that runs out within 7 days | The same | The same |
 | `deposit_due` | A custom quote accepted, or a custom order taken, with no deposit yet | The funnel: quotes, `custom_order.created` and `custom_order.payment_received` | The same |
 | `custom_lead_no_quote` | A custom design inquiry the store answered 3 to 60 days ago that has had no quote | The funnel, from the lead desk's custom design leads and the quotes | Forms, Meta and the lead desk's other sources, with quotes posted to `/v1/events` |
+| `product_push` | A piece that converts well online but few shoppers see: a purchase rate 1.5 times the store's or more, on enough views and purchases to judge, with fewer views than the median piece. Keyed by the piece and the month, so marking it done hides it for that month | [Product performance](product-performance.md#callouts): `analytics.product_views_reported`, `sale.completed` and the catalog | Google Analytics, with Shopify or another storefront |
+| `product_restock` | A strong seller (5 or more sold in 28 days) with under `PRODUCT_COVER_DAYS` (14) days of cover at that pace. Due when its cover runs out, so one already sold out is overdue. Keyed by the piece and the week | The same | The same |
 
 **Consent.** An occasion is listed only for a customer whose latest profile says they agreed to hear from the store, as clienteling's occasion rule requires. A purchase anniversary is left out for a customer whose profile says they didn't; when no profile says either way, its next step says to reach out only if they agreed. A lapsed best customer's next step says the same. HubSpot profiles never say a contact may be contacted, so a HubSpot customer's occasions aren't listed.
 
@@ -62,6 +64,8 @@ Each opportunity has:
 | `quote_follow_up`, `quote_expiring` | The quote | 35% (`quoteClose`), or the store's own once 10 quoted deals have settled |
 | `deposit_due` | The custom order's amount, else the accepted quote | 80% (`depositCollect`), or the store's own once 10 accepted deals have settled |
 | `custom_lead_no_quote` | The store's average custom quote over the last year, else its average custom order, else $3,000 | 35% (`quoteClose`) |
+| `product_push` | Its online sales over the last 28 days, else Google Analytics' item revenue | 25% (`productPush`) |
+| `product_restock` | A month of sales at the last 28 days' pace: units times its price | 50% (`productRestock`) |
 
 The rates other than the lead win rate and the custom funnel's are planning figures (`rateFrom: "default"`), the same ones the department rules use where they overlap, until the store's own results can replace them. Every rate is in the response's `rates`, with its words. An opportunity worth nothing (a repair with no estimate, a custom order paid in full) isn't listed.
 

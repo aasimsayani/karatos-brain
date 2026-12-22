@@ -2,6 +2,7 @@ import type { KeepPolicy, KeptField } from "@karatos/core";
 import { BRIEF_SALE_TYPES } from "./brief.js";
 import { MARKETING_AD_TYPES, MARKETING_ANALYTICS_TYPES, MARKETING_EMAIL_TYPES, MARKETING_SALE_TYPES } from "./marketing-return.js";
 import { MONEY_DEAL_TYPES, MONEY_PRODUCT_TYPES } from "./money-list.js";
+import { PRODUCT_ANALYTICS_TYPES, PRODUCT_CATALOG_TYPES, PRODUCT_SALE_TYPES } from "./product-performance.js";
 import { PACE_CHECKOUT_TYPES, PACE_INTENT_TYPES, PACE_ORDER_TYPES, PACE_SALE_TYPES, PACE_STOCK_TYPES } from "./sales-pace.js";
 import { VIEW_MEASURES } from "./views.js";
 
@@ -11,7 +12,8 @@ import { VIEW_MEASURES } from "./views.js";
  * give the same answer for an old event as for a new one. Sales pace reads
  * three years of sales and a year of stock, the money list a year of pieces
  * and deals, marketing return eight weeks of ad rows, sales and analytics,
- * and views, ask and the brief any period asked for.
+ * product performance eight weeks of GA4 product rows and a year of sales
+ * and the catalog, and views, ask and the brief any period asked for.
  *
  * For each event type one of them reads, only the fields it reads are kept:
  * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
@@ -32,10 +34,12 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "sale.completed": ["saleId", "customerId", "channel", "totalCents", SALE_LINE, ATTRIBUTION],
   // The brief, ask and views: what each return refunded.
   "sale.returned": [{ field: "lines", fields: ["refundCents"] }],
-  // Sales pace's stock, the money list's pieces (bridal anniversaries, back in stock): catalog facts and stock readings.
-  "product.updated": ["title", "productType", "tags", { field: "variants", fields: ["sku", "priceCents", "inventoryQuantity"] }],
+  // Sales pace's stock, the money list's pieces (bridal anniversaries, back in stock), product performance's catalog
+  // (which product and variant a GA4 item is, whether a storefront still lists it, its category and metal): catalog
+  // facts and stock readings.
+  "product.updated": ["productId", "title", "status", "productType", "tags", { field: "variants", fields: ["sku", "variantId", "priceCents", "inventoryQuantity"] }],
   "inventory.counted": ["sku", "title", "onHand"],
-  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "category"],
+  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "category", "metal"],
   "inventory.adjusted": ["sku", "delta", "reason"],
   // Sales pace's recoverable sales, for an instance whose window is shorter than the two weeks they look back.
   "order.updated": [
@@ -59,7 +63,8 @@ export const DURABLE_FIELDS: KeepPolicy = {
     "cancelledAt",
   ],
   "checkout.abandoned": ["checkoutId", "createdAt", "completedAt", "customerId", "totalCents", { field: "lines", fields: ["sku", "quantity"] }],
-  "analytics.product_views_reported": ["itemId", "itemName", "views", "addedToCart", "purchased"],
+  // Sales pace's pieces added to carts, product performance and views: each item's day on its property, at its latest version.
+  "analytics.product_views_reported": ["propertyId", "day", "itemId", "itemName", "views", "addedToCart", "purchased", "revenueCents", "thresholded"],
   // The money list's CRM deals.
   "crm.deal_updated": ["dealId", "amountCents", "currency", "stage", "closeDate", "contactIds"],
   // Marketing return, views and thresholds: ad rows, analytics rows and email campaigns.
@@ -89,6 +94,9 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...PACE_ORDER_TYPES,
     ...PACE_CHECKOUT_TYPES,
     ...PACE_INTENT_TYPES,
+    ...PRODUCT_ANALYTICS_TYPES,
+    ...PRODUCT_SALE_TYPES,
+    ...PRODUCT_CATALOG_TYPES,
     ...MONEY_PRODUCT_TYPES,
     ...MONEY_DEAL_TYPES,
     ...MARKETING_AD_TYPES,

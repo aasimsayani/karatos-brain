@@ -3,11 +3,14 @@ import { clearedPayload, keptFor, sha256Json, type KeepPolicy, type StoredEvent 
 import {
   buildMarketingReturn,
   buildMoneyList,
+  buildProductPerformance,
   buildSalesPace,
   dailyPaceShares,
   DURABLE_FIELDS,
   DURABLE_REPORT_TYPES,
   evaluateView,
+  PRODUCT_ANALYTICS_TYPES,
+  PRODUCT_CATALOG_TYPES,
   noSalesRunLengths,
   resolveViewPeriod,
   salesDay,
@@ -92,6 +95,9 @@ function answers(events: readonly StoredEvent[]): Record<string, string> {
       analytics: of(events, ["analytics.traffic_reported"]),
       email: of(events, ["marketing.campaign_metrics_reported", "campaign.sent"]),
     }),
+  );
+  out["product performance"] = JSON.stringify(
+    buildProductPerformance({ organizationId: ORG, timeZone: TZ, generatedAt: NOW, analytics: of(events, PRODUCT_ANALYTICS_TYPES), sales, catalog: of(events, PRODUCT_CATALOG_TYPES), calloutsShown: 1000 }),
   );
   out["no-sales runs"] = JSON.stringify(noSalesRunLengths(of(events, ["ads.campaign_reported"]).events, sales.events, TZ, "2026-10-20", "2026-12-17"));
   out["daily pace shares"] = JSON.stringify(dailyPaceShares(sales.events, TZ, "2026-10-01", "2026-12-17", "2026-08-10"));
@@ -208,7 +214,7 @@ describe("the long-window readers after retention", () => {
   it("shrink when nothing was kept, as before durable history", () => {
     const after = answers(retained(raw));
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "pace 2026-11-12", "money list", "marketing", "no-sales runs", "daily pace shares", "sales day 2026-10-15", "view gross_sales ", "view stock_on_hand sku", "view ad_spend "]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "pace 2026-11-12", "money list", "marketing", "product performance", "no-sales runs", "daily pace shares", "sales day 2026-10-15", "view gross_sales ", "view stock_on_hand sku", "view ad_spend "]) expect(changed, key).toContain(key);
     expect(changed.length).toBeGreaterThan(Object.keys(before).length / 2);
   });
 });
