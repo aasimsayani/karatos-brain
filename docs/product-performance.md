@@ -75,6 +75,9 @@ Authorization: Bearer <instance key>
 
 `status` is `no_data` with no GA4 product rows, no online sales and no storefront catalog at all, and `partial` when a read hit its cap (50,000 events of a kind). `missing` says in words what is absent: no GA4 product views, no online sales, no storefront catalog, items that matched no SKU, a store with too few views or purchases to judge, rows GA4 withheld to protect small groups of visitors (its figures are then a floor), and rows that couldn't be read.
 
+When neither Google Analytics nor a storefront is connected, or neither has synced, `status` is `not_connected` or `not_synced` and every figure is `null` ([Not connected, never 0](coverage.md)). Otherwise what is not connected goes first in `missing`. The route returns the feed's `coverage`.
+
+
 ## Limits
 
 - GA4's purchases and item revenue are its own: they miss shoppers who block analytics and count on GA4's day. Units and revenue are the store's own orders, shown beside them, never mixed.

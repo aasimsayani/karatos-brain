@@ -128,6 +128,10 @@ Leads are worked out from the signals each time they are read, and after each sy
 - A purchase wins a lead only when it names the customer (a Shopify order with a customer, a Stripe charge with a linked customer). A cash sale with no customer can't, so close that lead by hand.
 - The desk doesn't map HubSpot deals to its leads, so a quote synced from HubSpot (or QuickBooks Online or Xero) reaches a lead only through its customer: when some record links the system's customer reference to the references the lead came in with.
 
+## Not connected
+
+When no lead form, phone system, booking tool or message inbox is connected, `GET /v1/leads` returns its `summary` and `GET /v1/leads/scorecard` its scorecard with every count `null` and the text "Leads: not connected: lead forms, Quo, booking, messages", not 0 leads. A connected one that hasn't finished a sync says "connected, not synced yet". Once one has synced, the figures are real, a 0 included, and any kind still not connected goes first in `missing`. Both routes return the feed's `coverage`. See [Not connected, never 0](coverage.md).
+
 ## Code
 
 `packages/retail/src/lead-desk.ts` (the signals, the rules and the summary), `packages/retail/src/lead-scorecard.ts` (the scorecard), `packages/core/src/lead-desk.ts` (the lead and the store), `packages/store-postgres/src/lead-desk.ts` and `supabase/migrations/20261218000003_lead_desk.sql` (Postgres), and `packages/server/src/lead-desk.ts` (the running desk).

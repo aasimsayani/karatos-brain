@@ -71,6 +71,8 @@ Payouts, stock, customers waiting, recommendations and sync health are answered 
 - **Data it couldn't read.** Retention keeps the fields a sales answer reads when it clears a sale or a return ([durable history](architecture/data-retention.md#durable-history)), so an old period is counted in full. An event whose payload was cleared with nothing kept (before durable history), or that can't be read, isn't counted. Its id is listed under `uncounted` and the answer says the figures are a floor. The same applies past 20,000 sale events in one period: only the first 20,000 are read.
 - **A system it couldn't look up.** To cite a finding's systems, the instance looks up the events in the finding's provenance, at most 500 per answer. Any event it couldn't find is shown as "system unknown", and its id is still listed. A dollar figure whose events have no known system isn't stated as a cited fact.
 - **Sync results unknown.** If the instance has no sync results, the sync answer says it can't tell rather than reporting that nothing failed.
+- **Nothing connected that would count it.** Before a question about sales, pace, leads, the scorecard, customers waiting, the money list, marketing, custom deals, reviews or online products is worked out, the instance checks what feeds it ([Not connected, never 0](coverage.md)). With nothing that feeds it connected, the answer is `not_connected` and names the kinds of system ("Orders and sales: not connected: Shopify, point of sale"). With a connected system that hasn't synced yet, it is `not_synced`. Neither gives a 0. When the feed is synced and nothing happened, the answer says it is a real 0 and cites the connected systems. The answer carries the feed's `coverage`.
+
 
 ## Asking
 

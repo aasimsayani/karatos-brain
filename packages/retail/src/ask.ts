@@ -1,5 +1,6 @@
 import type { DocSearchHit, Feedback, FileSearchHit, Recommendation, StoredEvent } from "@karatos/core";
 import { dollars } from "./department.js";
+import { withheldStatus, type FeedCoverage, type FeedId } from "./coverage.js";
 import { PACE_SALE_TYPES, paceAnswer, type SalesPaceReport } from "./sales-pace.js";
 import type { LeadDeskSummary, LeadLine } from "./lead-desk.js";
 import { asksLeadScorecard, type LeadScorecard } from "./lead-scorecard.js";
@@ -404,6 +405,12 @@ export interface AskData {
   marketing?: MarketingReturn;
   /** For product_performance: the product performance report as of now. */
   products?: ProductPerformance;
+  /**
+   * Which systems feed the intent's figures and how their syncs stand (see coverage.ts). Absent: answered from the
+   * data alone, as before. Not shown: the answer gives no figure and names what isn't connected. Connected and synced:
+   * nothing synced is a real 0.
+   */
+  coverage?: FeedCoverage;
 }
 
 /** One number in an answer, with the events and systems it was counted from. */
@@ -421,7 +428,11 @@ export interface AskFinding extends BriefFinding {
   systems: string[];
 }
 
-export type AskStatus = "answered" | "no_data" | "unsupported" | "unclear_period";
+/**
+ * answered; no_data: nothing to answer from; not_connected: nothing that would feed the answer is connected, so it
+ * gives no figure (never 0); not_synced: it is connected but nothing connected has finished a sync yet.
+ */
+export type AskStatus = "answered" | "no_data" | "not_connected" | "not_synced" | "unsupported" | "unclear_period";
 
 export interface AskAnswer {
   question: string;
@@ -461,6 +472,8 @@ export interface AskAnswer {
   products?: ProductPerformance;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
+  /** Which systems feed this answer's figures, when the server worked it out: not connected, not synced, or synced. */
+  coverage?: FeedCoverage;
   notes: string[];
   /** When the question wasn't understood: what can be asked. */
   canAnswer?: typeof ASK_QUESTIONS;
@@ -916,6 +929,71 @@ function answerProducts(question: string, data: AskData, period: AskPeriod | und
 
 // ---------------------------------------------------------------------------
 
+// Coverage ----------------------------------------------------------------------
+
+/** The set of figures each intent answers from, for its coverage. Intents not listed don't count anything a connector feeds. */
+export const ASK_INTENT_FEEDS: Readonly<Partial<Record<AskIntent, FeedId>>> = {
+  sales: "sales",
+  pace: "sales",
+  leads: "leads",
+  lead_scorecard: "leads",
+  awaiting_reply: "leads",
+  money_list: "money_list",
+  marketing_return: "marketing",
+  custom_funnel: "custom_deals",
+  review_desk: "reviews",
+  product_performance: "products",
+};
+
+/** What a connected, synced instance with nothing in it says, in place of "nothing has synced". */
+const ZERO_WORDS: Readonly<Partial<Record<AskIntent, string>>> = {
+  pace: "0 sales so far, so there is no normal day to compare with yet.",
+  leads: "0 leads: no new inquiries have come in.",
+  lead_scorecard: "0 leads in the last 28 days, so there is nothing to score yet.",
+  awaiting_reply: "0 customers waiting on a reply: no messages or calls have come in.",
+  money_list: "0 actions on the money list: nothing to chase right now.",
+  marketing_return: "0 ad spend, 0 traced online orders and 0 email campaigns in the last 56 days.",
+  custom_funnel: "0 custom inquiries, quotes or custom orders in the last 90 days.",
+  review_desk: "0 reviews in the last year.",
+  product_performance: "0 product views and 0 online sales in the last 28 days.",
+};
+
+/** The answer when nothing that feeds it is connected, or nothing connected has synced: no figure, never 0. */
+function withheldAnswer(question: string, data: AskData, intent: AskIntent, period: AskPeriod | undefined, coverage: FeedCoverage): AskAnswer {
+  return { ...base(question, data, intent, withheldStatus(coverage)), ...(period ? { period } : {}), coverage, text: coverage.text };
+}
+
+/**
+ * The answer with its coverage: an answer that found nothing ever synced, from systems that are connected and
+ * synced, is a real 0 and says so; any connected system not synced, failed or stale is named in a note.
+ */
+function coveredAnswer(answer: AskAnswer, data: AskData, coverage: FeedCoverage): AskAnswer {
+  const intent = answer.intent!;
+  const systems = coverage.connected.map((s) => s.id).sort();
+  // Whether the answer found nothing ever synced (not a period before the store's history, not a desk that isn't set up).
+  const empty: Partial<Record<AskIntent, boolean>> = {
+    sales: !data.lastSaleBefore && !data.latestSynced,
+    pace: data.pace !== undefined,
+    leads: data.leads !== undefined,
+    lead_scorecard: data.leadScorecard !== undefined,
+    money_list: data.moneyList !== undefined,
+    custom_funnel: data.customFunnel !== undefined,
+    review_desk: data.reviewDesk !== undefined,
+    marketing_return: data.marketing !== undefined,
+    product_performance: data.products !== undefined,
+    awaiting_reply: !data.latestSynced,
+  };
+  const nothingEver = answer.status === "no_data" && empty[intent] === true;
+  if (nothingEver) {
+    const zero = (label: string): AskFact => ({ label, value: 0, unit: "count", citation: { eventIds: [], systems } });
+    const words = intent === "sales" ? `${capital(answer.period?.label ?? "the period")}: 0 sales and 0 refunds.` : ZERO_WORDS[intent]!;
+    const facts = intent === "sales" ? [zero("sales"), zero("refunds")] : intent === "leads" ? [zero("leads")] : intent === "lead_scorecard" ? [zero("leads in, last 28 days")] : [];
+    return { ...answer, status: "answered", facts, coverage, text: [words, coverage.text, ...answer.notes].join("\n") };
+  }
+  const worth = coverage.state !== "synced" || coverage.connected.some((s) => s.state !== "synced");
+  return { ...answer, coverage, ...(worth ? { notes: [...answer.notes, coverage.text], text: `${answer.text}\n${coverage.text}` } : {}) };
+}
+
 /** Answers a routed question from the data the server read for it. Pure: the same input always gives the same answer. */
 export function answerQuestion(question: string, route: AskRoute, data: AskData): AskAnswer {
   if (!isTimeZone(data.timeZone)) throw new RangeError("timeZone must be an IANA time zone, such as America/New_York");
@@ -923,6 +1001,13 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
   if (route.kind === "unclear_period") {
     return { ...base(question, data, null, "unclear_period"), text: `I couldn't read the period in that question: ${route.problem}. Try "today", "yesterday", "this week", "last week", "last 7 days", "this month", "last month", or dates such as 2026-11-01 to 2026-11-15.` };
   }
+  const coverage = ASK_INTENT_FEEDS[route.intent] ? data.coverage : undefined;
+  if (coverage && !coverage.shown) return withheldAnswer(question, data, route.intent, route.period, coverage);
+  const answer = answerIntent(question, route, data);
+  return coverage ? coveredAnswer(answer, data, coverage) : answer;
+}
+
+function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent" }>, data: AskData): AskAnswer {
   const { intent, period } = route;
   if (intent === "custom_funnel") return answerCustomFunnel(question, data, period);
   if (intent === "review_desk") return answerReviewDesk(question, data, period);

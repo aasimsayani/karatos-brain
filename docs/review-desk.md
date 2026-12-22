@@ -113,6 +113,10 @@ Both are off on an instance without the marketing department.
 - **Reads are capped** at 50,000 events of each kind (`truncated` says when more were found).
 - **Planning figures.** The review's worth and both rates are named estimates, not the store's own.
 
+## Not connected
+
+With no review site connected (Google Business Profile, Judge.me, Yotpo, Trustpilot, Birdeye or Yext), `GET /v1/reviews` shows every figure as `null`, `status` is `not_connected` and the text says "Reviews: not connected: review sites", not 0 reviews ([Not connected, never 0](coverage.md)). The brief's Reviews section and "how are our reviews?" say the same. A connected one that hasn't finished a sync says "connected, not synced yet". Once one has synced, "0 reviews in the last year" is a real 0. The route returns the feed's `coverage`.
+
 ## Code
 
 - [`packages/retail/src/review-desk.ts`](../packages/retail/src/review-desk.ts): `readReviews`, `readHandovers`, `buildReviewDesk`, `lowUnanswered`, `ratingDrops`, `briefReviewDesk`, `asksReviewDesk` and `reviewAskGaps`, pure functions from what was read.

@@ -127,6 +127,10 @@ The custom orders department's rule **`custom-orders.quote-follow-up`** raises a
 - **Reads are capped** at 50,000 funnel signals; a deal saved before the oldest signal read stays as saved.
 - **One cold signal per deal.** A second quote on the same deal going cold is followed up and raised by the rule, but no second signal is kept.
 
+## Not connected
+
+When nothing that feeds the funnel is connected (lead forms, a phone system, booking, messages, or a system with quotes and custom orders: custom forms, DocuSign, QuickBooks, Xero or HubSpot), and no quote or custom order was recorded by hand, `GET /v1/custom/funnel` shows every figure as `null` and says "Custom deals: not connected" with what would feed it, not 0 quotes ([Not connected, never 0](coverage.md)). A connected one that hasn't finished a sync says "connected, not synced yet". The route returns the feed's `coverage`.
+
 ## Code
 
 - [`packages/retail/src/departments/custom-orders.ts`](../packages/retail/src/departments/custom-orders.ts): the quote events, `readQuotes`, `foldMirroredQuotes` and the quote follow-up rule.
