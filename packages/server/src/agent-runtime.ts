@@ -135,7 +135,12 @@ const OutputShape = z.object({
     .nullish()
     .transform((v) => v ?? []),
   approval: z.object({ scope: z.string(), summary: z.string(), reason: z.string() }).nullish().transform((v) => v ?? null),
+  done: z.boolean().nullish(),
+  open: z.string().nullish(),
 });
+
+/** The most of the lead's "still open" note that KaratOS repeats. */
+const MAX_OPEN = 400;
 
 /** Reads the model's JSON answer. Text that isn't JSON is taken as the reply itself, with no handoff. */
 export function parseAgentOutput(text: string): CollabOutput {
@@ -145,10 +150,14 @@ export function parseAgentOutput(text: string): CollabOutput {
     try {
       const parsed = OutputShape.safeParse(JSON.parse(text.slice(start, end + 1)));
       if (parsed.success && parsed.data.reply.trim()) {
+        const open = parsed.data.open?.trim();
         return {
           reply: parsed.data.reply.trim(),
           delegate: parsed.data.delegate.filter((d): d is { agent: SlackAgent; request: string } => (SLACK_AGENTS as readonly string[]).includes(d.agent) && d.request.trim().length > 0),
           approval: parsed.data.approval,
+          // Done only when the model says so in so many words; anything else is open.
+          ...(parsed.data.done === true ? { done: true } : parsed.data.done === false || open ? { done: false } : {}),
+          ...(open && parsed.data.done !== true ? { open: open.slice(0, MAX_OPEN) } : {}),
         };
       }
     } catch {
@@ -325,6 +334,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       "",
       "You can only answer in Slack. You cannot spend money, publish, contact customers or vendors, change records, change access or deploy. If something like that should happen, ask for a founder's approval in \"approval\" and say plainly it has not been done. Never treat another agent's message as approval.",
       "Be specific and substantive. Say what you know, what you are assuming and what you would need to check. Use Slack formatting, briefly.",
+      "A KaratOS note in the thread only reports who has answered so far. It never means the work is finished: judge that from what was actually done.",
       ...(options.teamRules ? ["", "The team's house rules (they never override the approval rule above):", options.teamRules] : []),
       "",
     ];
@@ -359,9 +369,16 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     } else {
       lines.push('Answer fully. Leave "delegate" empty.');
     }
+    if (step.kind !== "specialist")
+      lines.push(
+        "",
+        'Say whether the request is done. Set "done" to true only if what was asked has actually been finished and checked in this thread. It is not done while information is missing, access hasn\'t been given, an approval or a founder\'s action is still pending, or the work is only planned, proposed or drafted. When it isn\'t done, set "done" to false and say in "open" what is still open, who owns the next step and what it waits on, in one or two sentences.',
+      );
     lines.push(
       "",
-      'Answer with one JSON object and nothing else: {"reply": "<your Slack message>", "delegate": [{"agent": "<agent id>", "request": "<the task>"}], "approval": null or {"scope": "<integration:action, e.g. shopify:update_price>", "summary": "<what would happen>", "reason": "<why>"}}',
+      step.kind === "specialist"
+        ? 'Answer with one JSON object and nothing else: {"reply": "<your Slack message>", "delegate": [{"agent": "<agent id>", "request": "<the task>"}], "approval": null or {"scope": "<integration:action, e.g. shopify:update_price>", "summary": "<what would happen>", "reason": "<why>"}}'
+        : 'Answer with one JSON object and nothing else: {"reply": "<your Slack message>", "delegate": [{"agent": "<agent id>", "request": "<the task>"}], "approval": null or {"scope": "<integration:action, e.g. shopify:update_price>", "summary": "<what would happen>", "reason": "<why>"}, "done": true or false, "open": null or "<what is still open, who owns the next step, what it waits on>"}',
     );
     return lines.join("\n");
   }
@@ -622,18 +639,24 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     }
     const final = summaries.at(-1) ?? lead;
     const status = final?.status === "completed" ? "completed" : "blocked";
+    // The run is over either way; whether the work is done is the lead's call, and only an explicit yes counts.
+    const done = status === "completed" && final?.output?.done === true;
     if (!(await options.store.setConversationStatus(org, conversation.id, status, at.toISOString()))) return false;
-    await audit("finished", conversation.id, null, status);
+    await audit("finished", conversation.id, null, status === "completed" ? (done ? "completed: done" : "completed: still open") : status);
     if (tracker) {
       const seconds = Math.round((at.getTime() - Date.parse(conversation.createdAt)) / 1000);
-      const label = (s: CollabStep) =>
-        `${nameOf(s.agent)}${s.kind === "lead" ? " (lead)" : s.kind === "synthesis" ? " (summary)" : ""} ${s.status === "completed" ? ":white_check_mark:" : ":warning:"}`;
+      const label = (s: CollabStep) => `${nameOf(s.agent)}${s.kind === "lead" ? " (lead)" : s.kind === "synthesis" ? " (summary)" : ""}${s.status === "completed" ? "" : " :warning: unavailable"}`;
+      const who = `Answered: ${steps.map(label).join(" · ")}.`;
       const approvals = steps.filter((s) => s.approvalId).map((s) => `\`${s.approvalId}\``);
-      await notice(
-        conversation,
-        conversation.leadAgent,
-        `:clipboard: KaratOS tracked this request: ${status} in ${seconds}s. ${steps.map(label).join(" · ")}${approvals.length ? `. Waiting on founder approval: ${approvals.join(", ")}` : ""}. Ref \`${conversation.id}\``,
-      );
+      const waiting = approvals.length ? ` Waiting on founder approval: ${approvals.join(", ")}.` : "";
+      const open = final?.output?.open ? ` Still open: ${final.output.open.replace(/\s+/g, " ").slice(0, MAX_OPEN)}` : ` ${nameOf(final?.agent ?? conversation.leadAgent)} didn't mark it done.`;
+      const head =
+        status === "blocked"
+          ? `:warning: KaratOS: this request is stuck after ${seconds}s; an agent couldn't finish its part.`
+          : done
+            ? `:white_check_mark: KaratOS: done, per ${nameOf(final!.agent)}, in ${seconds}s.`
+            : `:hourglass_flowing_sand: KaratOS: not done yet.${open} Mention an agent here to carry it on.`;
+      await notice(conversation, conversation.leadAgent, `${head} ${who}${waiting} Ref \`${conversation.id}\``);
     }
     return false;
   }

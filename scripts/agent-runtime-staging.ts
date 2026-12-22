@@ -120,6 +120,8 @@ const answers: Record<string, Record<string, unknown>> = {
     reply: "Restock the 4 mm tennis bracelet first (12 orders, none on hand, 9 days' lead), then the 3 mm. Placing the order is a purchase, so I've asked for your approval; nothing has been ordered.",
     delegate: [],
     approval: { scope: "vendor_order:create", summary: "Order 6 units of the 4 mm tennis bracelet (about $4,800 at cost)", reason: "Top seller with no stock and a 9-day lead time" },
+    done: false,
+    open: "The 4 mm restock order waits on a founder's approval; then Claude Admin places it.",
   },
 };
 const models = createServer(async (req, res) => {
@@ -296,6 +298,11 @@ try {
   check(order[0] === "GPT Agent" && order.includes("Grok") && order.includes("Claude Admin"), "GPT answered under its own identity, then Grok and Claude Admin answered under theirs");
   check(posted.find((p) => p.name === "GPT Agent")!.text.includes("<@U0GROKBOT1>") && posted[0]!.text.includes("<@U0OPSBOT01>"), "GPT's handoff names Grok and Claude Admin in the thread");
   check(order.filter((n) => n === "GPT Agent").length === 2 && order.at(-1) === "KaratOS", "GPT summed up and KaratOS reported the tracked result");
+  const report = posted.at(-1)!.text;
+  check(
+    report.startsWith(":hourglass_flowing_sand: KaratOS: not done yet. Still open: The 4 mm restock order waits on a founder's approval") && !/completed|white_check_mark/.test(report),
+    "KaratOS reported the request as still open (the order waits on approval), not as complete",
+  );
   check(detail.steps.map((s: any) => `${s.kind}:${s.agent}:${s.status}`).join(" ") === "lead:gpt:completed specialist:grok:completed specialist:ops:completed synthesis:gpt:completed", "KaratOS tracked every step to completed");
   check(detail.steps.find((s: any) => s.agent === "grok").attempts === 2, "Grok's step was taken over after the crash (attempt 2)");
   check(order.filter((n) => n === "Grok").length === 1 && order.filter((n) => n === "Claude Admin").length === 1, "nobody posted twice, crash and restart included");

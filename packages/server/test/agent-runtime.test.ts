@@ -212,7 +212,60 @@ describe("parseAgentOutput", () => {
   });
 });
 
+describe("parseAgentOutput: whether the work is done", () => {
+  it("takes done only from an explicit true, and keeps what's still open otherwise", () => {
+    expect(parseAgentOutput('{"reply":"Shipped.","done":true,"open":"ignored"}')).toEqual({ reply: "Shipped.", delegate: [], approval: null, done: true });
+    expect(parseAgentOutput('{"reply":"Need GA4.","done":false,"open":"  GA4 access from a founder  "}')).toEqual({ reply: "Need GA4.", delegate: [], approval: null, done: false, open: "GA4 access from a founder" });
+    expect(parseAgentOutput('{"reply":"Need GA4.","open":"GA4 access"}')).toMatchObject({ done: false, open: "GA4 access" });
+    expect(parseAgentOutput('{"reply":"hm","done":"yes"}')).toEqual({ reply: '{"reply":"hm","done":"yes"}', delegate: [], approval: null });
+    expect(parseAgentOutput('{"reply":"hm"}')).toEqual({ reply: "hm", delegate: [], approval: null });
+    expect(parseAgentOutput(`{"reply":"x","done":false,"open":"${"y".repeat(900)}"}`).open).toHaveLength(400);
+  });
+});
+
 describe("agent runtime", () => {
+  it("reports done only when the lead says the work is actually finished, and otherwise what's still open", async () => {
+    const say = (o: Record<string, unknown>) => JSON.stringify({ delegate: [], approval: null, ...o });
+    // The GA4 case from Slack: everyone answered, but nothing was checked yet.
+    const open = await start({
+      script: {
+        gpt: (_req, kind) =>
+          kind === "lead"
+            ? say({ reply: "Asking Grok.", delegate: [{ agent: "grok", request: "Check GA4." }] })
+            : say({ reply: "We can't check GA4 yet.", done: false, open: "GA4 access: a founder shares the property ID or viewer access; then Grok audits the events." }),
+        grok: () => say({ reply: "No GA4 access here." }),
+      },
+    });
+    await open.mentionGpt("is GA4 set up?");
+    await open.runtime.idle();
+    const note = open.slack.by("karatos").at(-1)!.text;
+    expect(note).toMatch(/^:hourglass_flowing_sand: KaratOS: not done yet\. Still open: GA4 access: a founder shares the property ID or viewer access; then Grok audits the events\. Mention an agent here to carry it on\. Answered: GPT Agent \(lead\) · Grok · GPT Agent \(summary\)\. Ref `conv_/);
+    expect(open.logs.some((l) => l.action === "finished" && l.reason === "completed: still open")).toBe(true);
+    // Every agent is told a KaratOS note is no sign of completion; the lead and summary are told what counts as done.
+    for (const c of open.calls) expect(c.req.system).toContain("A KaratOS note in the thread only reports who has answered so far. It never means the work is finished");
+    const summary = open.calls.find((c) => c.kind === "synthesis")!;
+    expect(summary.req.system).toContain('Set "done" to true only if what was asked has actually been finished and checked');
+    expect(summary.req.system).toContain('"open": null or');
+    expect(open.calls.find((c) => c.kind === "specialist")!.req.system).not.toContain('"done"');
+
+    // Finished and checked: KaratOS says done.
+    const done = await start({ script: { gpt: () => say({ reply: "Banner swapped and checked on mobile.", done: true }) } });
+    await done.mentionGpt("swap the banner copy");
+    await done.runtime.idle();
+    expect(done.slack.by("karatos").at(-1)!.text).toMatch(/^:white_check_mark: KaratOS: done, per GPT Agent, in \d+s\. Answered: GPT Agent \(lead\)\. Ref/);
+
+    // A lead that hands off can't close the request on its own say-so: the summary decides.
+    const early = await start({
+      script: {
+        gpt: (_req, kind) => (kind === "lead" ? say({ reply: "Done!", done: true, delegate: [{ agent: "grok", request: "Check." }] }) : say({ reply: "Grok found a gap.", done: false, open: "Grok's fix." })),
+        grok: () => say({ reply: "Gap found." }),
+      },
+    });
+    await early.mentionGpt();
+    await early.runtime.idle();
+    expect(early.slack.by("karatos").at(-1)!.text).toContain("not done yet. Still open: Grok's fix.");
+  });
+
   it("puts what the instance knows beside a request, such as the lead desk for a question about leads, and leaves out context that fails", async () => {
     const asked: string[] = [];
     const t = await start({
@@ -270,7 +323,9 @@ describe("agent runtime", () => {
     expect(t.slack.by("grok")[0]!.text).toContain("4 mm tennis 12 orders");
     expect(t.slack.by("ops")[0]!.text).toContain("Vendor lead time 9");
     expect(thread[3]!.text).toContain("Summary: restock the 4 mm");
-    expect(thread[4]!.text).toMatch(/KaratOS tracked this request: completed in \d+s\. GPT Agent \(lead\) :white_check_mark: · .* · GPT Agent \(summary\) :white_check_mark:/);
+    // The summary didn't say the work is done, so KaratOS doesn't either.
+    expect(thread[4]!.text).toMatch(/^:hourglass_flowing_sand: KaratOS: not done yet\. GPT Agent didn't mark it done\. Mention an agent here to carry it on\. Answered: GPT Agent \(lead\) · .* · GPT Agent \(summary\)\./);
+    expect(thread[4]!.text).not.toMatch(/completed|white_check_mark/);
 
     // The specialists were each asked once, with GPT's task and the thread; the summary saw both answers.
     expect(t.calls.map((c) => `${c.agent}:${c.kind}`).sort()).toEqual(["gpt:lead", "gpt:synthesis", "grok:specialist", "ops:specialist"]);
@@ -359,7 +414,7 @@ describe("agent runtime", () => {
     expect((await t.store.listConversations(ORG, {}, 1))[0]!.status).toBe("blocked");
     expect(t.slack.messages.map((m) => m.text)).toEqual([
       ":warning: GPT Agent is unavailable for this request: its model didn't answer (empty answer).",
-      expect.stringContaining("KaratOS tracked this request: blocked"),
+      expect.stringContaining(":warning: KaratOS: this request is stuck"),
     ]);
   });
 
