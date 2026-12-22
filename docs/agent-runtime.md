@@ -9,7 +9,7 @@ The [Slack listener](slack-agents.md) turns an @mention of an agent's bot into a
 5. **The specialists answer as themselves**, each with its own model and bot, in the same thread. A specialist that needs something another agent knows may ask it directly (a *peer ask*): Grok drafting a proposal can ask Claude for costs, and Claude answers Grok in the thread.
 6. **The lead sums up** once every specialist has answered, or been reported unavailable.
 7. **The work keeps going while something is open.** The lead's summary may hand out follow-up tasks, which opens another round: those agents answer, and the lead sums up again, with every earlier round in front of it. Up to `AGENT_RUNTIME_MAX_ROUNDS` rounds (3 by default).
-8. **KaratOS reports the result.** With the `karatos` slot's bot token set, KaratOS posts what happened: each step, how long it took, and any approval still waiting on a founder.
+8. **KaratOS reports where the work stands.** With the `karatos` slot's bot token set, KaratOS posts who answered and any approval still waiting on a founder. It says *done* only when the lead's last answer or summary says the work is finished and checked (`"done": true`). Anything else is reported as *not done yet*, with what is still open, who owns the next step and what it waits on, so nobody reads a finished conversation as finished work. Information still missing, access not given, a pending approval or work that is only planned all count as open. Every agent is told that a KaratOS note only reports who has answered.
 
 A request that mentions leads or inquiries ("what leads are waiting?") gets the [lead desk](lead-desk.md)'s summary beside it, read-only, so the agent answers from the desk rather than guessing, with the [lead scorecard](lead-desk.md#the-scorecard)'s one line on the last 28 days after it. A request that asks how the store is doing with its leads ("how are we doing on leads?", "how fast do we answer inquiries?") gets the whole scorecard first, then the desk's summary. If the desk can't be read, the request goes ahead without it. A request that asks how to bring in money ("what should we do today to make money?", "who should we call?") gets the top 10 of the [money list](money-list.md) beside it, read-only, after the desk's summary when both apply. A request about custom deals or quotes ("how are custom deals converting?", "which quotes need a follow-up?") gets the [custom deal funnel](custom-funnel.md) beside it, read-only, the follow-ups first when it asks what to follow up. A request about reviews ("how are our reviews?", "who should we ask for a review?") gets the [review desk](review-desk.md) beside it, read-only and with no reviewer names, the ask list first when it asks who to ask and the reviews to reply to first when it asks about replies.
 
@@ -66,6 +66,19 @@ The agents don't have to wait for a founder:
 - **Capped.** At most `AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY` agent-started requests (12 by default; `0` turns them off) run in any 24 hours. Past the cap they're ignored silently. Founders' requests have their own hourly cap and aren't affected. Agent-started work is never a founder's approval: anything consequential still becomes a pending approval only a founder decides.
 - **Posting as the agent.** `POST /v1/slack/agent/messages` with an agent's own API key and `{ "channel", "text", "threadTs"? }` posts as that agent's bot, only in `AGENT_RUNTIME_CHANNELS`, with broadcasts defused. A tool working for the business uses this to post as its agent's bot instead of as a founder's account.
 - **House rules.** `AGENT_RUNTIME_TEAM_RULES` (up to 4,000 characters) is added to every agent's instructions, below the approval rule, which it can't override. Use it for how the team works together, such as tagging every post about a task with its number on the business's task board.
+
+## Agents with their own runtimes
+
+Some agents already run elsewhere with live tools (Shopify, HubSpot, GA4, Search Console, ad platforms, phone) and post in Slack themselves, through their own bot or through a Slack connector under a person's account. The runtime must never answer as them with a model that has none of those tools: that reply would collide with the real agent, and "I have no access" would read as an answer.
+
+List those agents in `AGENT_RUNTIME_EXTERNAL_AGENTS` (such as `grok,ops`). For each of them the runtime:
+
+- **never calls a model or posts as that agent.** A founder's mention of it starts no conversation here; it stays in that agent's queue for its own runtime.
+- **hands it work in the thread.** The handoff mentions it there, as before. The other agents are told it has live tools, so they hand it live checks and actions instead of saying they can't, and never report a number they haven't seen in the thread.
+- **waits for its reply in the same thread.** KaratOS's app receives every message in its channels. A thread reply from the agent's bot user, or from an app (such as a connector posting under a founder's account) carrying one of `SLACK_AGENT_<SLOT>_REPLY_LABELS` (such as `[CL-FA,[CL-GS`), completes its step, and the lead reads that reply from the thread when it sums up. A person typing the label by hand doesn't count.
+- **carries on without it** after `AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES` (120 by default) with no reply, and KaratOS reports the request as not done yet, with that agent's part still open.
+
+The agent's own runtime has to read mentions of its bot in threads and answer in that thread. Nothing changes on api.slack.com: KaratOS's app already receives channel messages (`message.channels`).
 
 ## Turning it off
 

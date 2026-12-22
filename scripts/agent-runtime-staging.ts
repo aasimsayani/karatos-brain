@@ -68,8 +68,9 @@ async function body(req: IncomingMessage): Promise<string> {
 const listen = (server: Server) => new Promise<number>((r) => server.listen(0, "127.0.0.1", () => r((server.address() as AddressInfo).port)));
 
 // ---- Slack's Web API, standing in. ----
-interface Posted { ts: string; thread_ts?: string | undefined; channel?: string; user: string; name: string; text: string }
+interface Posted { ts: string; thread_ts?: string | undefined; channel?: string; user: string; name: string; text: string; appId?: string }
 const posted: Posted[] = [];
+const threads = new Map<string, { ts: string; user: string; text: string }>();
 const reactions: string[] = [];
 let tsN = 0;
 const slack = createServer(async (req, res) => {
@@ -92,6 +93,9 @@ const slack = createServer(async (req, res) => {
     return send({ ok: true });
   }
   if (url.pathname.endsWith("/conversations.replies")) {
+    // Phase 5's thread has its own root, and only its own replies.
+    const own = threads.get(url.searchParams.get("ts") ?? "");
+    if (own) return send({ ok: true, messages: [own, ...posted.filter((p) => p.thread_ts === own.ts).map((p) => ({ ts: p.ts, user: p.user, ...(p.appId ? { app_id: p.appId } : { bot_id: `B${p.user}` }), text: p.text }))] });
     const root = { ts: "1765899999.000100", user: FOUNDER, text: `<@U0GPTBOT01> ${REQUEST}` };
     return send({ ok: true, messages: [root, ...posted.map((p) => ({ ts: p.ts, user: p.user, bot_id: `B${p.user}`, text: p.text }))] });
   }
@@ -104,6 +108,7 @@ const modelCalls: string[] = [];
 /** The token-limit field each OpenAI request carried: OpenAI's current models refuse max_tokens with a 400. */
 const openaiLimitFields = new Set<string>();
 const systemPrompts: string[] = [];
+const userPrompts: string[] = [];
 let grokStarted = false;
 const answers: Record<string, Record<string, unknown>> = {
   "gpt:lead": {
@@ -120,6 +125,8 @@ const answers: Record<string, Record<string, unknown>> = {
     reply: "Restock the 4 mm tennis bracelet first (12 orders, none on hand, 9 days' lead), then the 3 mm. Placing the order is a purchase, so I've asked for your approval; nothing has been ordered.",
     delegate: [],
     approval: { scope: "vendor_order:create", summary: "Order 6 units of the 4 mm tennis bracelet (about $4,800 at cost)", reason: "Top seller with no stock and a 9-day lead time" },
+    done: false,
+    open: "The 4 mm restock order waits on a founder's approval; then Claude Admin places it.",
   },
 };
 const models = createServer(async (req, res) => {
@@ -141,6 +148,16 @@ const models = createServer(async (req, res) => {
     await sleep(4_000); // Slow enough for the instance to be killed while Grok works.
   }
   const user = raw.messages.find((m) => m.role === "user")?.content ?? "";
+  userPrompts.push(user);
+  if (user.includes("LIVE-")) {
+    // Phase 5: Grok and Claude Admin answer from their own runtimes, so only GPT ever thinks here.
+    const script =
+      kind === "lead"
+        ? { reply: "Grok, pull last week's UTM sessions and carts; Claude Admin, check live stock on the 4 mm.", delegate: [{ agent: "grok", request: "Last 7 days of UTM sessions and carts from GA4." }, { agent: "ops", request: "Live Shopify stock on the 4 mm tennis bracelet." }], approval: null }
+        : { reply: "Per Grok's GA4 pull and Claude Admin's Shopify check: traffic is landing but not carting, and the 4 mm is out of stock. Restock it before more spend.", delegate: [], approval: null, done: true, open: null };
+    const text = JSON.stringify(script);
+    return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ choices: [{ message: { content: text } }] }));
+  }
   if (user.includes("ROUNDS-")) {
     // Phase 4's scripted back-and-forth: a peer ask in round 1, then a second round the lead opens.
     const say = (reply: string, delegate: { agent: string; request: string }[] = []) => ({ reply, delegate, approval: null });
@@ -296,6 +313,11 @@ try {
   check(order[0] === "GPT Agent" && order.includes("Grok") && order.includes("Claude Admin"), "GPT answered under its own identity, then Grok and Claude Admin answered under theirs");
   check(posted.find((p) => p.name === "GPT Agent")!.text.includes("<@U0GROKBOT1>") && posted[0]!.text.includes("<@U0OPSBOT01>"), "GPT's handoff names Grok and Claude Admin in the thread");
   check(order.filter((n) => n === "GPT Agent").length === 2 && order.at(-1) === "KaratOS", "GPT summed up and KaratOS reported the tracked result");
+  const report = posted.at(-1)!.text;
+  check(
+    report.startsWith(":hourglass_flowing_sand: KaratOS: not done yet. Still open: The 4 mm restock order waits on a founder's approval") && !/completed|white_check_mark/.test(report),
+    "KaratOS reported the request as still open (the order waits on approval), not as complete",
+  );
   check(detail.steps.map((s: any) => `${s.kind}:${s.agent}:${s.status}`).join(" ") === "lead:gpt:completed specialist:grok:completed specialist:ops:completed synthesis:gpt:completed", "KaratOS tracked every step to completed");
   check(detail.steps.find((s: any) => s.agent === "grok").attempts === 2, "Grok's step was taken over after the crash (attempt 2)");
   check(order.filter((n) => n === "Grok").length === 1 && order.filter((n) => n === "Claude Admin").length === 1, "nobody posted twice, crash and restart included");
@@ -354,7 +376,7 @@ try {
 
   // ---- Phase 3: the agents start work themselves. A daily check-in by KaratOS wakes GPT, Grok and Claude Admin. ----
   const hour = new Date().getUTCHours();
-  const checkInEnv = { ...env, AGENT_RUNTIME_TEAM_RULES: "Put the task number (KO-8) in any post about that task.", STORE_TIME_ZONE: "UTC", AGENT_RUNTIME_CHECKIN_HOUR: String(hour), AGENT_RUNTIME_GAPS_WEEKDAY: "off", AGENT_RUNTIME_CHANNELS: CHANNEL, AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: "3", MIGRATE_ON_START: "false" };
+  const checkInEnv = { ...env, AGENT_RUNTIME_TEAM_RULES: "Put the task number (KO-8) in any post about that task.", STORE_TIME_ZONE: "UTC", AGENT_RUNTIME_CHECKIN_HOUR: String(hour), AGENT_RUNTIME_GAPS_WEEKDAY: "off", AGENT_RUNTIME_CHANNELS: CHANNEL, AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY: "1", MIGRATE_ON_START: "false" };
   const bootWith = (e: Record<string, string>, label: string) =>
     new Promise<ChildProcess>((resolve, reject) => {
       const child = spawn(process.execPath, [MAIN], { env: e, stdio: ["ignore", "pipe", "pipe"] });
@@ -385,10 +407,10 @@ try {
   const checkInConvs = async () => (await db.query<{ status: string; lead: string }>("select status, lead_agent as lead from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, checkIn.ts])).rows;
   const woke = await until("the check-in's work to finish", async () => {
     const rows = await checkInConvs();
-    return rows.length === 3 && rows.every((r) => r.status === "completed");
+    return rows.length >= 1 && rows.every((r) => r.status === "completed");
   }, 60_000);
   const rows = await checkInConvs();
-  check(woke && rows.map((r) => r.lead).sort().join() === "gpt,grok,ops", "the check-in woke GPT, Grok and Claude Admin, once each, and all three finished on their own");
+  check(woke && rows.map((r) => r.lead).join() === "gpt", "the check-in woke GPT alone to lead it (not three separate requests), and it finished on its own");
   const checkInThread = posted.filter((p) => p.thread_ts === checkIn.ts);
   check(systemPrompts.slice(-3).every((p) => p.includes("(KO-8)")) && !systemPrompts[0]!.includes("house rules"), "with AGENT_RUNTIME_TEAM_RULES set, every agent got the house rules; without it, none");
   check(checkInThread.some((p) => p.name === "GPT Agent") && checkInThread.some((p) => p.name === "Grok") && checkInThread.some((p) => p.name === "Claude Admin"), "GPT, Grok and Claude Admin all answered in the check-in's thread");
@@ -411,7 +433,7 @@ try {
   check(own.status === 200 && ownBody.agent === "ops" && ownPost?.name === "Claude Admin" && !ownPost.text.includes("<!channel>"), "Claude Admin posted under its own bot through its own key, and a channel-wide ping was defused");
   const elsewhere = await fetch(`http://127.0.0.1:${PORT}/v1/slack/agent/messages`, { method: "POST", headers: { authorization: `Bearer ${ops.apiKey}`, "content-type": "application/json" }, body: JSON.stringify({ channel: "C0ELSEWHERE", text: "hi" }) });
   check(elsewhere.status === 403, "it can't post in a channel the instance doesn't allow");
-  // That top-level post mentions GPT, so it wakes GPT; the daily cap (3, already used by the check-in) holds it back silently.
+  // That top-level post mentions GPT, so it wakes GPT; the daily cap (1, already used by the check-in) holds it back silently.
   await deliver(karatos, { type: "message", user: ops.bot, bot_id: "B0OPSBOT01", channel: CHANNEL, ts: ownPost!.ts, text: ownPost!.text });
   await sleep(3_000);
   const capped = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, ownPost!.ts])).rows[0]!.n;
@@ -432,9 +454,65 @@ try {
   await sleep(2_000);
   check(posted.length === roundPosts, "replaying the whole back-and-forth to every app woke nobody");
 
-  const convAfter = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1", [ORG])).rows[0]!.n;
-  say(`CHECK-IN  conversations started by the agents themselves: ${convAfter - convBefore}`);
+  // ---- Phase 5: Grok and Claude Admin answer from their own runtimes, with live tools. The runtime hands them work and waits; it never answers as them. ----
   checker.kill("SIGTERM");
+  await new Promise((r) => checker.once("exit", r));
+  const liveEnv = { ...env, MIGRATE_ON_START: "false", AGENT_RUNTIME_CHANNELS: CHANNEL, AGENT_RUNTIME_EXTERNAL_AGENTS: "grok,ops", SLACK_AGENT_OPS_REPLY_LABELS: "[CL-FA,[CL-GS" };
+  const live = await bootWith(liveEnv, "RUN 5");
+  const LIVE_TS = "1765899996.000100";
+  const liveAsk = `<@${AGENTS[0]!.bot}> LIVE- Why aren't the UTM visits turning into carts?`;
+  threads.set(LIVE_TS, { ts: LIVE_TS, user: FOUNDER, text: liveAsk });
+  const liveCallsBefore = modelCalls.length;
+  const grokA = AGENTS.find((a) => a.agent === "grok")!;
+  say("LIVE  founder: @GPT Agent LIVE- Why aren't the UTM visits turning into carts?");
+  await deliver(AGENTS[0]!, { type: "app_mention", user: FOUNDER, channel: CHANNEL, ts: LIVE_TS, text: liveAsk }, "Ev0LIVE1");
+  const liveConv = async () => (await db.query<{ id: string; status: string }>("select id, status from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, LIVE_TS])).rows[0];
+  const liveSteps = async () => {
+    const c = await liveConv();
+    return c ? (await db.query<{ id: string; status: string }>("select id, status from agent_steps where organization_id = $1 and conversation_id = $2 order by id", [ORG, c.id])).rows.map((r) => `${r.id.slice(c.id.length + 1)}:${r.status}`) : [];
+  };
+  await until("GPT's handoff to the agents with live tools", async () => (await liveSteps()).join() === "grok:pending,lead:completed,ops:pending", 30_000);
+  await sleep(2_000);
+  const liveThread = () => posted.filter((p) => p.thread_ts === LIVE_TS);
+  check(liveThread().map((p) => p.name).join() === "GPT Agent" && (await liveConv())!.status !== "completed", "GPT handed the live checks to Grok and Claude Admin, and the request waits for them instead of being called done");
+  check(modelCalls.slice(liveCallsBefore).join() === "gpt:lead", `no model answered as Grok or Claude Admin (model calls: ${modelCalls.slice(liveCallsBefore).join(", ")})`);
+  const leadPrompt = systemPrompts[systemPrompts.length - 1]!;
+  check(leadPrompt.includes("has live tools in its own runtime") && leadPrompt.includes("You have no live tools"), "GPT was told who has live tools, and to hand them live checks");
+  // A founder mentioning Grok directly leaves it to Grok's own runtime: nothing starts here.
+  const DIRECT_TS = "1765899996.000200";
+  await deliver(grokA, { type: "app_mention", user: FOUNDER, channel: CHANNEL, ts: DIRECT_TS, text: `<@${grokA.bot}> pull GA4 for me` }, "Ev0LIVEDIRECT");
+  await sleep(2_000);
+  const direct = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1 and thread_ts = $2", [ORG, DIRECT_TS])).rows[0]!.n;
+  check(direct === 0 && !posted.some((p) => p.thread_ts === DIRECT_TS), "a founder's mention of Grok started nothing here and nobody posted as Grok");
+  // The real Grok answers in the thread with its own bot; Slack delivers it to KaratOS's app (and replays it).
+  // Real replies carry Slack's clock, after the handoff they answer.
+  const nowTs = (n: number) => `${Math.floor(Date.now() / 1000)}.${String(n).padStart(6, "0")}`;
+  const grokReply = { ts: nowTs(300), thread_ts: LIVE_TS, channel: CHANNEL, user: grokA.bot, name: "Grok (own runtime)", text: "GA4, last 7 days: 212 UTM sessions, 3 add-to-carts, 0 checkouts. Mobile bounce 81%." };
+  posted.push(grokReply);
+  for (let i = 0; i < 2; i++) await deliver(karatos, { type: "message", user: grokA.bot, bot_id: "B0GROK", channel: CHANNEL, ts: grokReply.ts, thread_ts: LIVE_TS, text: grokReply.text }, `Ev0LIVEGROK${i}`);
+  await until("Grok's step to complete from its reply", async () => (await liveSteps()).includes("grok:completed"), 15_000);
+  // A founder typing the label by hand is not Claude; the connector's post under the founder's account is.
+  await deliver(karatos, { type: "message", user: FOUNDER, channel: CHANNEL, ts: nowTs(400), thread_ts: LIVE_TS, text: "[CL-FA is this done?" }, "Ev0LIVEHAND");
+  await sleep(1_500);
+  check((await liveSteps()).includes("ops:pending"), "a founder typing Claude's label by hand didn't count as Claude's answer");
+  const clReply = { ts: nowTs(500), thread_ts: LIVE_TS, channel: CHANNEL, user: FOUNDER, appId: "A0CONNECTOR", name: "Claude (own runtime)", text: "_[CL-FA · Claude Fuse Admin]_ Shopify live: 4 mm tennis bracelet, 0 on hand, 2 open orders." };
+  posted.push(clReply);
+  await deliver(karatos, { type: "message", user: FOUNDER, app_id: "A0CONNECTOR", channel: CHANNEL, ts: clReply.ts, thread_ts: LIVE_TS, text: clReply.text }, "Ev0LIVECL");
+  const liveDone = await until("the live request to finish", async () => (await liveConv())?.status === "completed", 30_000);
+  check(liveDone && (await liveSteps()).join() === "grok:completed,lead:completed,ops:completed,synthesis:completed", `both agents' own replies completed their steps and GPT summed up (${(await liveSteps()).join(", ")})`);
+  const synthPrompt = userPrompts[userPrompts.length - 1]!;
+  check(synthPrompt.includes("212 UTM sessions") && synthPrompt.includes("0 on hand"), "GPT's summary read Grok's and Claude's live answers from the thread");
+  const liveNames = liveThread().map((p) => p.name);
+  check(liveNames.join(" > ") === "GPT Agent > Grok (own runtime) > Claude (own runtime) > GPT Agent > KaratOS", `the runtime posted only as GPT and KaratOS; Grok and Claude spoke from their own runtimes (${liveNames.join(" > ")})`);
+  const liveNote = liveThread().find((p) => p.name === "KaratOS")?.text ?? "";
+  say(`SLACK  KaratOS: ${liveNote.slice(0, 200)}`);
+  check(liveNote.startsWith(":white_check_mark: KaratOS: done"), "KaratOS reported it done only after the live answers came in and GPT said it was finished");
+  check(modelCalls.slice(liveCallsBefore).every((c) => c.startsWith("gpt:")), "across the whole request, only GPT's model was called");
+  live.kill("SIGTERM");
+  await new Promise((r) => live.once("exit", r));
+
+  const convAfter = (await db.query<{ n: number }>("select count(*)::int as n from agent_conversations where organization_id = $1", [ORG])).rows[0]!.n;
+  say(`CHECK-IN  conversations started since the check-in: ${convAfter - convBefore}`);
 } finally {
   await db.end();
   slack.close();

@@ -403,6 +403,32 @@ describe("the agent API", () => {
     const [task] = [...s.store.tasks.values()];
     expect([task!.agent, task!.author, task!.isFounderApproval]).toEqual(["ops", "U0KARATOS1", false]);
     expect(s.store.audit.filter((e) => e.action === "queued").map((e) => e.reason)).toEqual(["agent"]);
+    // A check-in naming several agents wakes only the first it names, to lead and bring the others in.
+    const three = await start({ wakeFromAgents: true, agents: AGENTS.map((a) => (a.agent === "gpt" ? { ...a, botUserId: "U0GPTBOT01" } : a)) });
+    await three.deliver("karatos", post({ text: "<@U0GPTBOT01> check-in: bring in <@U0OPSBOT01> and <@U0KARATOS1>" }));
+    expect([...three.store.tasks.values()].map((t) => t.agent)).toEqual(["gpt"]);
+  });
+
+  it("passes every reply in a thread to onThreadMessage, a bot's and an app's included, and nothing else", async () => {
+    const seen: unknown[] = [];
+    const s = await start({ onThreadMessage: (m) => void seen.push(m) });
+    const base = { type: "message", channel: "C0OPS0001", thread_ts: "1765815000.000100" };
+    await s.deliver("karatos", { ...base, user: "U0GROKBOT1", bot_id: "B0GROK", ts: "1765815000.000200", text: "live numbers" });
+    await s.deliver("karatos", { ...base, user: "U0FOUNDER1", app_id: "A0CONNECT1", ts: "1765815000.000300", text: "[CL-FA stock" });
+    await s.deliver("karatos", { ...base, subtype: "bot_message", bot_id: "B0OTHER", ts: "1765815000.000400", text: "no user" });
+    // Not replies: a top-level post, a thread's root, an edit, a hidden message, a bad ts.
+    await s.deliver("karatos", { type: "message", channel: "C0OPS0001", user: "U0FOUNDER1", ts: "1765815000.000500", text: "top" });
+    await s.deliver("karatos", { ...base, user: "U0FOUNDER1", ts: "1765815000.000100", text: "root" });
+    await s.deliver("karatos", { ...base, subtype: "message_changed", user: "U0FOUNDER1", ts: "1765815000.000600", text: "edit" });
+    await s.deliver("karatos", { ...base, hidden: true, user: "U0FOUNDER1", ts: "1765815000.000700", text: "hidden" });
+    await s.deliver("karatos", { ...base, thread_ts: "nope", user: "U0FOUNDER1", ts: "1765815000.000800", text: "bad" });
+    expect(seen).toEqual([
+      { channel: "C0OPS0001", threadTs: "1765815000.000100", ts: "1765815000.000200", user: "U0GROKBOT1", appId: null, text: "live numbers" },
+      { channel: "C0OPS0001", threadTs: "1765815000.000100", ts: "1765815000.000300", user: "U0FOUNDER1", appId: "A0CONNECT1", text: "[CL-FA stock" },
+      { channel: "C0OPS0001", threadTs: "1765815000.000100", ts: "1765815000.000400", user: null, appId: null, text: "no user" },
+    ]);
+    // Seeing a reply queues nothing.
+    expect(s.store.tasks.size).toBe(0);
   });
 
   it("lets each agent see and touch only its own queue", async () => {

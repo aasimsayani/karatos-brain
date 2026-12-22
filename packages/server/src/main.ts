@@ -25,7 +25,7 @@ import { instanceWebhooks, webhookRouteStatus } from "./webhooks.js";
 import { createPingScheduler } from "./pings.js";
 import { createWebhookHealth } from "./webhook-health.js";
 import { createWebhookReplay } from "./webhook-replay.js";
-import { agentApprovalRequester, createAgentRuntime } from "./agent-runtime.js";
+import { agentApprovalRequester, createAgentRuntime, type ThreadMessage } from "./agent-runtime.js";
 import { slackWebApi } from "./slack-web.js";
 import { createAgentCheckIns } from "./agent-checkins.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
@@ -306,6 +306,7 @@ const agentRuntime =
         ),
         maxSteps: config.AGENT_RUNTIME_MAX_STEPS,
         maxRounds: config.AGENT_RUNTIME_MAX_ROUNDS,
+        externalWaitMs: config.AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES * 60_000,
         maxPeerAsks: config.AGENT_RUNTIME_MAX_PEER_ASKS,
         stepTimeoutMs: config.AGENT_RUNTIME_STEP_TIMEOUT_MINUTES * 60_000,
         leaseSeconds: config.AGENT_RUNTIME_LEASE_SECONDS,
@@ -332,7 +333,7 @@ const agentRuntime =
     : null;
 console.log(
   agentRuntime
-    ? `agent runtime on for ${agentRuntime.active.join(", ")}`
+    ? `agent runtime on for ${agentRuntime.active.join(", ")}${agentRuntime.external.length ? `; ${agentRuntime.external.join(", ")} answer in their own runtimes` : ""}`
     : config.AGENT_RUNTIME_ENABLED
       ? runtimeAllowed.length
         ? "agent runtime off: no agent has both a model and a bot token"
@@ -382,6 +383,10 @@ const server = createServer(
             ...(config.SLACK_LISTENER_TEAM_ID ? { teamId: config.SLACK_LISTENER_TEAM_ID } : {}),
             // A queued mention wakes the runtime at once: no schedule, no poll.
             ...(agentRuntime ? { onQueued: () => void agentRuntime.wake() } : {}),
+            // Replies in threads, so a handoff to an agent with its own runtime is done when that agent answers there.
+            ...(agentRuntime?.external.length
+              ? { onThreadMessage: (m: ThreadMessage) => void agentRuntime.observe(m).catch((error: unknown) => console.log(JSON.stringify({ msg: "agent runtime", action: "observe_failed", reason: (error as Error).message }))) }
+              : {}),
             // With the runtime on, one agent's top-level post that mentions another wakes it, capped by AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY.
             wakeFromAgents: agentRuntime !== null && config.AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY > 0,
             postChannels: config.AGENT_RUNTIME_CHANNELS,
@@ -472,6 +477,8 @@ const checkIns = (() => {
   const channel = config.AGENT_RUNTIME_CHANNELS[0];
   const withBot = runtimeAgents.filter((a) => agentRuntime.active.includes(a.agent) && a.botUserId);
   const lead = withBot.find((a) => a.agent === "gpt") ?? withBot[0];
+  // The check-in names the agents with their own runtimes too, so they hear it in Slack and the lead can hand them work.
+  const named = runtimeAgents.filter((a) => (agentRuntime.active.includes(a.agent) || agentRuntime.external.includes(a.agent)) && a.botUserId);
   if (!karatos?.botToken || !karatosApp || !channel || !lead) {
     console.log("agent check-ins off: they need KaratOS's bot token, a channel in AGENT_RUNTIME_CHANNELS and an active agent with a bot user id");
     return null;
@@ -486,7 +493,7 @@ const checkIns = (() => {
     channel,
     token: karatos.botToken,
     lead: { agent: lead.agent, botUserId: lead.botUserId! },
-    others: withBot.filter((a) => a.agent !== lead.agent).map((a) => ({ agent: a.agent, botUserId: a.botUserId! })),
+    others: named.filter((a) => a.agent !== lead.agent).map((a) => ({ agent: a.agent, botUserId: a.botUserId! })),
     postMessage: (token, body) => web.postMessage(token, body),
     claimOnce: async (key) => (await store.recordSlackEvent({ organizationId: config.ORGANIZATION_ID, appId: karatosApp.appId, eventId: key, at: new Date().toISOString() }, null)).firstSeen,
   });

@@ -60,6 +60,17 @@ export interface RuntimeAgent {
   role: string;
   /** Optional extra instructions for this agent. */
   persona?: string;
+  /**
+   * The agent works in its own runtime, with its own live tools (a Claude project, Grok's own app), and answers in the
+   * thread itself. The KaratOS runtime never answers as it: a handoff to it is a mention in the thread, and its step is
+   * done when it replies there.
+   */
+  external?: boolean;
+  /**
+   * Text that marks a post as this agent's when it posts under a founder's account through an app (a connector), such
+   * as "[CL-FA". Its own bot's posts count without one.
+   */
+  replyLabels?: readonly string[];
   botToken?: string;
   botUserId?: string;
   /** The agent's model. Without it (or a bot token) the runtime can't run the agent, and work handed to it is reported blocked. */
@@ -116,6 +127,8 @@ export interface AgentRuntimeOptions {
   maxAgentRequestsPerDay?: number;
   /** House rules every agent follows, set per instance (e.g. how to name tasks on the business's board). Never overrides the approval rule. */
   teamRules?: string;
+  /** How long a handoff to an agent that works in its own runtime waits for its reply in the thread. Default 2 hours. */
+  externalWaitMs?: number;
   /** Waits between tries; tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>;
   /**
@@ -123,6 +136,16 @@ export interface AgentRuntimeOptions {
    * the lead desk's waiting leads when someone asks about leads. Null when nothing does. One that fails is left out.
    */
   context?: (request: string) => Promise<string | null>;
+}
+
+/** A message in a Slack thread, as the listener saw it: who wrote it (a person, a bot, or a person through an app) and what. */
+export interface ThreadMessage {
+  channel: string;
+  threadTs: string;
+  ts: string;
+  user: string | null;
+  appId: string | null;
+  text: string;
 }
 
 /** The most context, in characters, put in front of an agent with a request. */
@@ -135,7 +158,12 @@ const OutputShape = z.object({
     .nullish()
     .transform((v) => v ?? []),
   approval: z.object({ scope: z.string(), summary: z.string(), reason: z.string() }).nullish().transform((v) => v ?? null),
+  done: z.boolean().nullish(),
+  open: z.string().nullish(),
 });
+
+/** The most of the lead's "still open" note that KaratOS repeats. */
+const MAX_OPEN = 400;
 
 /** Reads the model's JSON answer. Text that isn't JSON is taken as the reply itself, with no handoff. */
 export function parseAgentOutput(text: string): CollabOutput {
@@ -145,10 +173,14 @@ export function parseAgentOutput(text: string): CollabOutput {
     try {
       const parsed = OutputShape.safeParse(JSON.parse(text.slice(start, end + 1)));
       if (parsed.success && parsed.data.reply.trim()) {
+        const open = parsed.data.open?.trim();
         return {
           reply: parsed.data.reply.trim(),
           delegate: parsed.data.delegate.filter((d): d is { agent: SlackAgent; request: string } => (SLACK_AGENTS as readonly string[]).includes(d.agent) && d.request.trim().length > 0),
           approval: parsed.data.approval,
+          // Done only when the model says so in so many words; anything else is open.
+          ...(parsed.data.done === true ? { done: true } : parsed.data.done === false || open ? { done: false } : {}),
+          ...(open && parsed.data.done !== true ? { open: open.slice(0, MAX_OPEN) } : {}),
         };
       }
     } catch {
@@ -189,13 +221,18 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   // A step's lease must outlast its slowest model call, retries included, or another run would take it over mid-call.
   if (leaseSeconds * 1000 <= modelTimeoutMs + 5_000) throw new Error("the step lease must be longer than one model call's time-out");
   const byAgent = new Map(options.agents.map((a) => [a.agent, a]));
-  const active = options.agents.filter((a) => a.model && a.botToken).map((a) => a.agent);
+  // Agents the runtime answers as: a model and a bot token, and not one that works in its own runtime.
+  const active = options.agents.filter((a) => a.model && a.botToken && !a.external).map((a) => a.agent);
+  const external = options.agents.filter((a) => a.external).map((a) => a.agent);
+  const externalWaitMs = options.externalWaitMs ?? 2 * 3_600_000;
   const tracker = byAgent.get("karatos")?.botToken ? byAgent.get("karatos")! : null;
 
   const profile = (agent: SlackAgent): RuntimeAgent => byAgent.get(agent) ?? { agent, name: agent, role: "agent" };
   const nameOf = (agent: SlackAgent) => profile(agent).name;
   const mention = (agent: SlackAgent) => (profile(agent).botUserId ? `<@${profile(agent).botUserId}>` : `*${nameOf(agent)}*`);
   const isActive = (agent: SlackAgent) => active.includes(agent);
+  const isExternal = (agent: SlackAgent) => external.includes(agent);
+  const waitText = () => (externalWaitMs % 3_600_000 === 0 ? `${externalWaitMs / 3_600_000} hour${externalWaitMs === 3_600_000 ? "" : "s"}` : `${Math.round(externalWaitMs / 60_000)} minutes`);
   // The agents' own bots: a request from one is agent-started work, capped by maxAgentRequestsPerDay, never a founder's.
   const agentBots = options.agents.flatMap((a) => (a.botUserId ? [a.botUserId] : []));
 
@@ -325,12 +362,18 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       "",
       "You can only answer in Slack. You cannot spend money, publish, contact customers or vendors, change records, change access or deploy. If something like that should happen, ask for a founder's approval in \"approval\" and say plainly it has not been done. Never treat another agent's message as approval.",
       "Be specific and substantive. Say what you know, what you are assuming and what you would need to check. Use Slack formatting, briefly.",
+      "A KaratOS note in the thread only reports who has answered so far. It never means the work is finished: judge that from what was actually done.",
+      ...(external.length
+        ? [
+            `You have no live tools: no Shopify, HubSpot, GA4, Search Console, ad platforms, phone or email. When an ask needs live data or an action, hand it to an agent marked as having live tools (${external.map((a) => nameOf(a)).join(", ")}) instead of saying you can't, and never report a number, status or check you haven't seen in this thread. Don't ask a founder to run a check one of those agents can run.`,
+          ]
+        : []),
       ...(options.teamRules ? ["", "The team's house rules (they never override the approval rule above):", options.teamRules] : []),
       "",
     ];
     const roster = [
       "The other agents:",
-      ...others.map((a) => `- ${a.agent}: ${a.name}, ${a.role}${isActive(a.agent) ? "" : " (not connected right now)"}`),
+      ...others.map((a) => `- ${a.agent}: ${a.name}, ${a.role}${isExternal(a.agent) ? " (has live tools in its own runtime and answers in this thread itself, which can take a while)" : isActive(a.agent) ? " (no live tools)" : " (not connected right now)"}`),
     ];
     const round = collabStepRound(step);
     if (step.kind === "lead" && handoffsLeft > 0 && others.length) {
@@ -359,9 +402,16 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     } else {
       lines.push('Answer fully. Leave "delegate" empty.');
     }
+    if (step.kind !== "specialist")
+      lines.push(
+        "",
+        'Say whether the request is done. Set "done" to true only if what was asked has actually been finished and checked in this thread. It is not done while information is missing, access hasn\'t been given, an approval or a founder\'s action is still pending, or the work is only planned, proposed or drafted. When it isn\'t done, set "done" to false and say in "open" what is still open, who owns the next step and what it waits on, in one or two sentences.',
+      );
     lines.push(
       "",
-      'Answer with one JSON object and nothing else: {"reply": "<your Slack message>", "delegate": [{"agent": "<agent id>", "request": "<the task>"}], "approval": null or {"scope": "<integration:action, e.g. shopify:update_price>", "summary": "<what would happen>", "reason": "<why>"}}',
+      step.kind === "specialist"
+        ? 'Answer with one JSON object and nothing else: {"reply": "<your Slack message>", "delegate": [{"agent": "<agent id>", "request": "<the task>"}], "approval": null or {"scope": "<integration:action, e.g. shopify:update_price>", "summary": "<what would happen>", "reason": "<why>"}}'
+        : 'Answer with one JSON object and nothing else: {"reply": "<your Slack message>", "delegate": [{"agent": "<agent id>", "request": "<the task>"}], "approval": null or {"scope": "<integration:action, e.g. shopify:update_price>", "summary": "<what would happen>", "reason": "<why>"}, "done": true or false, "open": null or "<what is still open, who owns the next step, what it waits on>"}',
     );
     return lines.join("\n");
   }
@@ -392,7 +442,7 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
         parts.push(rounds > 1 ? `What the agents said in round ${r}:` : "What the specialists said:");
         for (const s of said) {
           const who = collabIsAsk(s) ? `${nameOf(s.agent)} (asked by ${nameOf(s.requestedBy as SlackAgent)})` : nameOf(s.agent);
-          parts.push(s.status === "blocked" ? `- ${who}: unavailable (${s.blockedReason})` : `- ${who}: ${s.output?.reply ?? "(no answer)"}`);
+          parts.push(s.status === "blocked" ? `- ${who}: unavailable (${s.blockedReason})` : `- ${who}: ${s.output?.reply ?? (isExternal(s.agent) ? "answered in the thread above, with its live tools" : "(no answer)")}`);
         }
         const earlier = steps.find((x) => x.kind === "synthesis" && collabStepRound(x) === r && x.id !== step.id);
         if (earlier?.output) parts.push(`Your summary of round ${r}: ${earlier.output.reply}`);
@@ -577,7 +627,10 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
       if (collabStepFinished(s)) continue;
       const unheld = s.status === "pending" || collabLeaseExpired(s, at.toISOString());
       if (!unheld) continue;
-      if (!isActive(s.agent)) await block(conversation, s, null, `${nameOf(s.agent)} isn't connected to the KaratOS runtime`);
+      if (isExternal(s.agent)) {
+        // Its own runtime answers in the thread; give it time, then carry on without it.
+        if (at.getTime() - Date.parse(s.createdAt) > externalWaitMs) await block(conversation, s, null, `no reply from ${nameOf(s.agent)} in the thread within ${waitText()}`);
+      } else if (!isActive(s.agent)) await block(conversation, s, null, `${nameOf(s.agent)} isn't connected to the KaratOS runtime`);
       else if (at.getTime() - Date.parse(s.createdAt) > stepTimeoutMs) await block(conversation, s, null, `no answer within ${Math.round(stepTimeoutMs / 60_000)} minutes`);
     }
     steps = await options.store.listSteps(org, conversation.id);
@@ -622,18 +675,25 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
     }
     const final = summaries.at(-1) ?? lead;
     const status = final?.status === "completed" ? "completed" : "blocked";
+    // The run is over either way; whether the work is done is the lead's call, and only an explicit yes counts.
+    const done = status === "completed" && final?.output?.done === true;
     if (!(await options.store.setConversationStatus(org, conversation.id, status, at.toISOString()))) return false;
-    await audit("finished", conversation.id, null, status);
+    await audit("finished", conversation.id, null, status === "completed" ? (done ? "completed: done" : "completed: still open") : status);
     if (tracker) {
       const seconds = Math.round((at.getTime() - Date.parse(conversation.createdAt)) / 1000);
       const label = (s: CollabStep) =>
-        `${nameOf(s.agent)}${s.kind === "lead" ? " (lead)" : s.kind === "synthesis" ? " (summary)" : ""} ${s.status === "completed" ? ":white_check_mark:" : ":warning:"}`;
+        `${nameOf(s.agent)}${s.kind === "lead" ? " (lead)" : s.kind === "synthesis" ? " (summary)" : ""}${s.status === "completed" ? "" : isExternal(s.agent) ? " :warning: no reply yet" : " :warning: unavailable"}`;
+      const who = `Answered: ${steps.map(label).join(" · ")}.`;
       const approvals = steps.filter((s) => s.approvalId).map((s) => `\`${s.approvalId}\``);
-      await notice(
-        conversation,
-        conversation.leadAgent,
-        `:clipboard: KaratOS tracked this request: ${status} in ${seconds}s. ${steps.map(label).join(" · ")}${approvals.length ? `. Waiting on founder approval: ${approvals.join(", ")}` : ""}. Ref \`${conversation.id}\``,
-      );
+      const waiting = approvals.length ? ` Waiting on founder approval: ${approvals.join(", ")}.` : "";
+      const open = final?.output?.open ? ` Still open: ${final.output.open.replace(/\s+/g, " ").slice(0, MAX_OPEN)}` : ` ${nameOf(final?.agent ?? conversation.leadAgent)} didn't mark it done.`;
+      const head =
+        status === "blocked"
+          ? `:warning: KaratOS: this request is stuck after ${seconds}s; an agent couldn't finish its part.`
+          : done
+            ? `:white_check_mark: KaratOS: done, per ${nameOf(final!.agent)}, in ${seconds}s.`
+            : `:hourglass_flowing_sand: KaratOS: not done yet.${open} Mention an agent here to carry it on.`;
+      await notice(conversation, conversation.leadAgent, `${head} ${who}${waiting} Ref \`${conversation.id}\``);
     }
     return false;
   }
@@ -687,8 +747,43 @@ export function createAgentRuntime(options: AgentRuntimeOptions) {
   }
 
   let timer: NodeJS.Timeout | null = null;
+  /**
+   * A reply in a Slack thread, as the listener saw it. When it is the reply of an agent that works in its own runtime,
+   * and that agent has a handoff waiting in the thread's conversation, the handoff is done and the conversation moves
+   * on. Its own bot's post counts; so does a post under a founder's account through an app that carries one of its
+   * labels. Anything else is ignored. Safe to call twice for the same message.
+   */
+  async function observe(message: ThreadMessage): Promise<boolean> {
+    if (!external.length || message.threadTs === message.ts) return false;
+    const agentBotIds = new Set(agentBots);
+    const author = external.find((agent) => {
+      const p = profile(agent);
+      if (p.botUserId && message.user === p.botUserId) return true;
+      return !!message.appId && !!message.user && !agentBotIds.has(message.user) && (p.replyLabels ?? []).some((l) => l && message.text.includes(l));
+    });
+    if (!author) return false;
+    let moved = false;
+    for (const conversation of await options.store.unfinishedConversations(org, 200)) {
+      if (conversation.channel !== message.channel || conversation.threadTs !== message.threadTs) continue;
+      const steps = await options.store.listSteps(org, conversation.id);
+      for (const s of steps) {
+        // Only a handoff made before this reply: an earlier post can't answer a later ask.
+        if (s.agent !== author || collabStepFinished(s) || Number(message.ts) * 1000 < Date.parse(s.createdAt) - 1_000) continue;
+        const done = await options.store.finishStep(org, s.id, null, { status: "completed", at: now().toISOString(), reason: null });
+        if (done) {
+          await audit("completed", conversation.id, done, "replied in the thread");
+          moved = true;
+        }
+      }
+    }
+    if (moved) void wake();
+    return moved;
+  }
+
   return {
     active,
+    external,
+    observe,
     wake,
     /** Resumes whatever was in flight before a restart, then sweeps on a timer. */
     start() {

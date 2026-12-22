@@ -610,6 +610,12 @@ describe("loadInstanceConfig: the agent runtime", () => {
     expect([sched.AGENT_RUNTIME_MAX_AGENT_REQUESTS_PER_DAY, sched.AGENT_RUNTIME_CHECKIN_HOUR, sched.AGENT_RUNTIME_GAPS_WEEKDAY]).toEqual([0, 9, "off"]);
     expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_CHECKIN_HOUR: "24" })).toThrow(/AGENT_RUNTIME_CHECKIN_HOUR/);
     expect(off.AGENT_RUNTIME_TEAM_RULES).toBeUndefined();
+    expect([off.AGENT_RUNTIME_EXTERNAL_AGENTS, off.AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES]).toEqual([[], 120]);
+    const ext = loadInstanceConfig({ ...base, AGENT_RUNTIME_EXTERNAL_AGENTS: " Grok, ops ,grok", AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES: "60" });
+    expect([ext.AGENT_RUNTIME_EXTERNAL_AGENTS, ext.AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES]).toEqual([["grok", "ops"], 60]);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_EXTERNAL_AGENTS: "grok,karatos" })).toThrow(/AGENT_RUNTIME_EXTERNAL_AGENTS/);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_EXTERNAL_AGENTS: "claude" })).toThrow(/use gpt, grok or ops/);
+    expect(() => loadInstanceConfig({ ...base, AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES: "2" })).toThrow(/AGENT_RUNTIME_EXTERNAL_WAIT_MINUTES/);
     expect([off.AGENT_RUNTIME_MAX_ROUNDS, off.AGENT_RUNTIME_MAX_PEER_ASKS]).toEqual([3, 2]);
     const talk = loadInstanceConfig({ ...base, AGENT_RUNTIME_MAX_ROUNDS: "1", AGENT_RUNTIME_MAX_PEER_ASKS: "0" });
     expect([talk.AGENT_RUNTIME_MAX_ROUNDS, talk.AGENT_RUNTIME_MAX_PEER_ASKS]).toEqual([1, 0]);
@@ -649,6 +655,14 @@ describe("loadInstanceConfig: the agent runtime", () => {
     expect(await agents[0]!.model!({ system: "s", user: "u", maxOutputTokens: 10, timeoutMs: 1000 })).toBe("ok");
     expect(calls).toEqual(["http://localhost:9999/v1/chat/completions"]);
     expect(on.AGENT_RUNTIME_MAX_STEPS).toBe(5);
+  });
+
+  it("marks agents that work in their own runtime, drops their model, and reads their reply labels", () => {
+    const on = loadInstanceConfig({ ...base, ...gpt, ...model, ...grok, AGENT_RUNTIME_ENABLED: "true", AGENT_RUNTIME_EXTERNAL_AGENTS: "gpt", SLACK_AGENT_GPT_REPLY_LABELS: "[CL-GPT, x ,Sent using ChatGPT" });
+    const [g] = instanceRuntimeAgents(on);
+    expect(g).toMatchObject({ agent: "gpt", external: true, replyLabels: ["[CL-GPT", "Sent using ChatGPT"] });
+    expect(g!.model).toBeUndefined();
+    expect(instanceRuntimeAgents(loadInstanceConfig({ ...base, ...gpt, ...model, AGENT_RUNTIME_ENABLED: "true" }))[0]).not.toHaveProperty("external");
   });
 
   it("refuses a half-set model, a model with no bot token, and a plain-http provider elsewhere than localhost", () => {

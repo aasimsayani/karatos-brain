@@ -52,6 +52,13 @@ export interface CollabOutput {
   delegate: { agent: SlackAgent; request: string }[];
   /** A consequential action the agent wants a founder to approve. It is only ever requested, never done. */
   approval: { scope: string; summary: string; reason: string } | null;
+  /**
+   * The lead's judgement, on a lead answer or a summary: true only when what was asked is actually finished. Anything
+   * else (false, or left out by the model) means the work is still open, and KaratOS reports it so.
+   */
+  done?: boolean;
+  /** When not done: what is still open, who owns the next step and what it waits on. */
+  open?: string | null;
 }
 
 export interface CollabConversation {

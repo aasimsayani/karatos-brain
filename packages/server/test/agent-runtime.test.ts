@@ -173,7 +173,7 @@ async function start(setup: Setup = {}) {
     memory,
     organizationId: ORG,
     apiKey: INSTANCE_KEY,
-    slackAgents: { agents: SETTINGS, store: slackTasks, founders: [FOUNDER], now: () => clock.now, onQueued: () => void runtime.wake(), wakeFromAgents: setup.wakeFromAgents ?? true },
+    slackAgents: { agents: SETTINGS, store: slackTasks, founders: [FOUNDER], now: () => clock.now, onQueued: () => void runtime.wake(), onThreadMessage: (m) => void runtime.observe(m), wakeFromAgents: setup.wakeFromAgents ?? true },
     agentConversations: store,
   });
   const server = createServer(app);
@@ -212,7 +212,60 @@ describe("parseAgentOutput", () => {
   });
 });
 
+describe("parseAgentOutput: whether the work is done", () => {
+  it("takes done only from an explicit true, and keeps what's still open otherwise", () => {
+    expect(parseAgentOutput('{"reply":"Shipped.","done":true,"open":"ignored"}')).toEqual({ reply: "Shipped.", delegate: [], approval: null, done: true });
+    expect(parseAgentOutput('{"reply":"Need GA4.","done":false,"open":"  GA4 access from a founder  "}')).toEqual({ reply: "Need GA4.", delegate: [], approval: null, done: false, open: "GA4 access from a founder" });
+    expect(parseAgentOutput('{"reply":"Need GA4.","open":"GA4 access"}')).toMatchObject({ done: false, open: "GA4 access" });
+    expect(parseAgentOutput('{"reply":"hm","done":"yes"}')).toEqual({ reply: '{"reply":"hm","done":"yes"}', delegate: [], approval: null });
+    expect(parseAgentOutput('{"reply":"hm"}')).toEqual({ reply: "hm", delegate: [], approval: null });
+    expect(parseAgentOutput(`{"reply":"x","done":false,"open":"${"y".repeat(900)}"}`).open).toHaveLength(400);
+  });
+});
+
 describe("agent runtime", () => {
+  it("reports done only when the lead says the work is actually finished, and otherwise what's still open", async () => {
+    const say = (o: Record<string, unknown>) => JSON.stringify({ delegate: [], approval: null, ...o });
+    // The GA4 case from Slack: everyone answered, but nothing was checked yet.
+    const open = await start({
+      script: {
+        gpt: (_req, kind) =>
+          kind === "lead"
+            ? say({ reply: "Asking Grok.", delegate: [{ agent: "grok", request: "Check GA4." }] })
+            : say({ reply: "We can't check GA4 yet.", done: false, open: "GA4 access: a founder shares the property ID or viewer access; then Grok audits the events." }),
+        grok: () => say({ reply: "No GA4 access here." }),
+      },
+    });
+    await open.mentionGpt("is GA4 set up?");
+    await open.runtime.idle();
+    const note = open.slack.by("karatos").at(-1)!.text;
+    expect(note).toMatch(/^:hourglass_flowing_sand: KaratOS: not done yet\. Still open: GA4 access: a founder shares the property ID or viewer access; then Grok audits the events\. Mention an agent here to carry it on\. Answered: GPT Agent \(lead\) · Grok · GPT Agent \(summary\)\. Ref `conv_/);
+    expect(open.logs.some((l) => l.action === "finished" && l.reason === "completed: still open")).toBe(true);
+    // Every agent is told a KaratOS note is no sign of completion; the lead and summary are told what counts as done.
+    for (const c of open.calls) expect(c.req.system).toContain("A KaratOS note in the thread only reports who has answered so far. It never means the work is finished");
+    const summary = open.calls.find((c) => c.kind === "synthesis")!;
+    expect(summary.req.system).toContain('Set "done" to true only if what was asked has actually been finished and checked');
+    expect(summary.req.system).toContain('"open": null or');
+    expect(open.calls.find((c) => c.kind === "specialist")!.req.system).not.toContain('"done"');
+
+    // Finished and checked: KaratOS says done.
+    const done = await start({ script: { gpt: () => say({ reply: "Banner swapped and checked on mobile.", done: true }) } });
+    await done.mentionGpt("swap the banner copy");
+    await done.runtime.idle();
+    expect(done.slack.by("karatos").at(-1)!.text).toMatch(/^:white_check_mark: KaratOS: done, per GPT Agent, in \d+s\. Answered: GPT Agent \(lead\)\. Ref/);
+
+    // A lead that hands off can't close the request on its own say-so: the summary decides.
+    const early = await start({
+      script: {
+        gpt: (_req, kind) => (kind === "lead" ? say({ reply: "Done!", done: true, delegate: [{ agent: "grok", request: "Check." }] }) : say({ reply: "Grok found a gap.", done: false, open: "Grok's fix." })),
+        grok: () => say({ reply: "Gap found." }),
+      },
+    });
+    await early.mentionGpt();
+    await early.runtime.idle();
+    expect(early.slack.by("karatos").at(-1)!.text).toContain("not done yet. Still open: Grok's fix.");
+  });
+
   it("puts what the instance knows beside a request, such as the lead desk for a question about leads, and leaves out context that fails", async () => {
     const asked: string[] = [];
     const t = await start({
@@ -270,7 +323,9 @@ describe("agent runtime", () => {
     expect(t.slack.by("grok")[0]!.text).toContain("4 mm tennis 12 orders");
     expect(t.slack.by("ops")[0]!.text).toContain("Vendor lead time 9");
     expect(thread[3]!.text).toContain("Summary: restock the 4 mm");
-    expect(thread[4]!.text).toMatch(/KaratOS tracked this request: completed in \d+s\. GPT Agent \(lead\) :white_check_mark: · .* · GPT Agent \(summary\) :white_check_mark:/);
+    // The summary didn't say the work is done, so KaratOS doesn't either.
+    expect(thread[4]!.text).toMatch(/^:hourglass_flowing_sand: KaratOS: not done yet\. GPT Agent didn't mark it done\. Mention an agent here to carry it on\. Answered: GPT Agent \(lead\) · .* · GPT Agent \(summary\)\./);
+    expect(thread[4]!.text).not.toMatch(/completed|white_check_mark/);
 
     // The specialists were each asked once, with GPT's task and the thread; the summary saw both answers.
     expect(t.calls.map((c) => `${c.agent}:${c.kind}`).sort()).toEqual(["gpt:lead", "gpt:synthesis", "grok:specialist", "ops:specialist"]);
@@ -359,7 +414,7 @@ describe("agent runtime", () => {
     expect((await t.store.listConversations(ORG, {}, 1))[0]!.status).toBe("blocked");
     expect(t.slack.messages.map((m) => m.text)).toEqual([
       ":warning: GPT Agent is unavailable for this request: its model didn't answer (empty answer).",
-      expect.stringContaining("KaratOS tracked this request: blocked"),
+      expect.stringContaining(":warning: KaratOS: this request is stuck"),
     ]);
   });
 
@@ -428,6 +483,103 @@ describe("agent runtime", () => {
     expect(slack2.messages.slice(postsBefore).map((m) => m.user).sort()).toEqual([BOT.gpt, BOT.grok, BOT.karatos, BOT.ops].sort());
     expect(steps.find((s) => s.agent === "grok")!.attempts).toBe(2);
     expect((await store2.getConversation(ORG, id))!.status).toBe("completed");
+  });
+
+  it("hands work to agents with their own runtimes in the thread, never answers as them, and moves on when they reply there", async () => {
+    const say = (o: Record<string, unknown>) => JSON.stringify({ delegate: [], approval: null, ...o });
+    const ROOT = "1765899999.000100";
+    const t = await start({
+      script: {
+        gpt: (_req, kind) =>
+          kind === "lead"
+            ? say({ reply: "Grok has live analytics; Claude has stock.", delegate: [{ agent: "grok", request: "Pull today's ChatGPT ad sessions." }, { agent: "ops", request: "Live stock on the Open-Link bracelet." }] })
+            : say({ reply: "Sessions are in and stock is fine; budget isn't the blocker.", done: true }),
+        grok: () => say({ reply: "should never be asked" }),
+        ops: () => say({ reply: "should never be asked" }),
+      },
+      agents: (a) => (a.agent === "grok" ? { ...a, external: true } : a.agent === "ops" ? { ...a, external: true, replyLabels: ["[CL-FA"] } : a),
+      runtime: { externalWaitMs: 3_600_000 },
+    });
+    expect(t.runtime.active).toEqual(["gpt"]);
+    expect(t.runtime.external).toEqual(["ops", "grok"]);
+    await t.mentionGpt("how is the ChatGPT ads test doing?", ROOT);
+    await t.runtime.idle();
+    const [conv] = await t.store.listConversations(ORG, {}, 5);
+    // GPT handed off with mentions in the thread; nobody answered as Grok or Claude.
+    expect(t.calls.map((c) => `${c.agent}:${c.kind}`)).toEqual(["gpt:lead"]);
+    expect(t.slack.by("grok")).toEqual([]);
+    expect(t.slack.by("ops")).toEqual([]);
+    expect(t.slack.by("gpt")[0]!.text).toContain(`→ <@${BOT.grok}>: Pull today's`);
+    expect(conv!.status).toBe("waiting");
+    const lead = t.calls[0]!.req.system;
+    expect(lead).toContain("You have no live tools: no Shopify, HubSpot, GA4");
+    expect(lead).toContain("- grok: Grok, the grok agent (has live tools in its own runtime and answers in this thread itself");
+
+    // The listener hands each reply to the runtime without waiting; give it a moment before checking.
+    const settle = async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      await t.runtime.idle();
+    };
+    const reply = async (event: Record<string, unknown>) => {
+      // In Slack, and so in conversations.replies, as well as delivered to KaratOS's app.
+      if (!t.slack.messages.some((m) => m.ts === event.ts)) t.slack.messages.push({ channel: CHANNEL, thread_ts: ROOT, ts: String(event.ts), user: String(event.user), botId: String(event.bot_id ?? ""), text: String(event.text) });
+      await t.deliver("karatos", { type: "message", channel: CHANNEL, thread_ts: ROOT, ...event });
+      await settle();
+    };
+    // None of these is Claude's or Grok's reply: a founder typing the label, GPT quoting it, Grok in another thread.
+    await reply({ user: FOUNDER, ts: "1797433300.000001", text: "[CL-FA can you check?" });
+    await reply({ user: BOT.gpt, bot_id: "BGPT", app_id: "A0GPTAPP01", ts: "1797433300.000002", text: "[CL-FA quoted" });
+    await t.deliver("karatos", { type: "message", channel: CHANNEL, thread_ts: "1765899999.000999", user: BOT.grok, bot_id: "BGROK", ts: "1797433300.000003", text: "elsewhere" });
+    await t.runtime.idle();
+    expect((await t.store.listSteps(ORG, conv!.id)).filter((s) => s.status === "completed").map((s) => s.agent)).toEqual(["gpt"]);
+
+    // The real Grok answers as its bot, and the real Claude through a connector under a founder's account, labeled.
+    await reply({ user: BOT.grok, bot_id: "BGROK", ts: "1797433400.000001", text: "Live: 10 UTM sessions, 0 carts." });
+    await reply({ user: BOT.grok, bot_id: "BGROK", ts: "1797433400.000001", text: "Live: 10 UTM sessions, 0 carts." }); // Slack's second copy
+    await t.runtime.idle();
+    expect((await t.store.getConversation(ORG, conv!.id))!.status).toBe("waiting");
+    await reply({ user: FOUNDER, app_id: "A0CONNECTOR", ts: "1797433500.000001", text: "_[CL-FA · Claude Fuse Admin]_ Open-Link: 34 in stock." });
+    await t.runtime.idle();
+    const steps = await t.store.listSteps(ORG, conv!.id);
+    expect(steps.map((s) => `${s.kind}:${s.agent}:${s.status}`)).toEqual(["lead:gpt:completed", "specialist:grok:completed", "specialist:ops:completed", "synthesis:gpt:completed"]);
+    // The summary saw their live answers in the thread.
+    const summary = t.calls.find((c) => c.kind === "synthesis")!;
+    expect(summary.req.user).toContain("[Grok] Live: 10 UTM sessions, 0 carts.");
+    expect(summary.req.user).toContain("Open-Link: 34 in stock.");
+    expect(summary.req.user).toContain("- Grok: answered in the thread above, with its live tools");
+    expect(t.slack.by("karatos").at(-1)!.text).toMatch(/^:white_check_mark: KaratOS: done, per GPT Agent.*Answered: GPT Agent \(lead\) · Grok · Claude Admin · GPT Agent \(summary\)\./);
+    expect(t.calls.some((c) => c.agent !== "gpt")).toBe(false);
+  });
+
+  it("waits for an agent with its own runtime, then carries on without it, and never takes a mention meant for it", async () => {
+    const say = (o: Record<string, unknown>) => JSON.stringify({ delegate: [], approval: null, ...o });
+    const t = await start({
+      script: { gpt: (_req, kind) => (kind === "lead" ? say({ reply: "Asking Claude.", delegate: [{ agent: "ops", request: "Live stock?" }] }) : say({ reply: "No word from Claude yet.", done: false, open: "Claude's stock check." })) },
+      agents: (a) => (a.agent === "ops" ? { ...a, external: true } : a),
+      runtime: { externalWaitMs: 2 * 3_600_000, stepTimeoutMs: 60_000 },
+    });
+    await t.mentionGpt();
+    await t.runtime.idle();
+    // Past the ordinary step timeout it still waits: its own runtime may only look every hour.
+    t.clock.now = new Date(t.clock.now.getTime() + 61 * 60_000);
+    await t.runtime.wake();
+    const [conv] = await t.store.listConversations(ORG, {}, 5);
+    expect(conv!.status).toBe("waiting");
+    t.clock.now = new Date(t.clock.now.getTime() + 60 * 60_000);
+    await t.runtime.wake();
+    await t.runtime.idle();
+    expect(t.slack.messages.some((m) => m.text.includes("Claude Admin is unavailable for this request: no reply from Claude Admin in the thread within 2 hours"))).toBe(true);
+    expect((await t.store.getConversation(ORG, conv!.id))!.status).toBe("completed");
+    expect(t.slack.by("karatos").at(-1)!.text).toContain("Claude Admin :warning: no reply yet");
+    expect(t.slack.by("karatos").at(-1)!.text).toContain("not done yet. Still open: Claude's stock check.");
+
+    // A founder's mention of Claude itself is left for Claude's own runtime: no conversation, no reply, no reaction.
+    const before = t.slack.messages.length;
+    await t.deliver("ops", { type: "app_mention", user: FOUNDER, channel: CHANNEL, ts: "1765899999.000700", text: `<@${BOT.ops}> live stock?` });
+    await t.runtime.idle();
+    expect(t.slack.messages.length).toBe(before);
+    expect((await t.store.listConversations(ORG, {}, 5)).length).toBe(1);
+    expect([...t.slackTasks.tasks.values()].filter((x) => x.agent === "ops" && x.status === "pending")).toHaveLength(1);
   });
 
   it("reports a handoff that waited too long", async () => {
@@ -544,19 +696,20 @@ describe("agent runtime: who and what may start a request", () => {
   it("lets one agent start work with another from its top-level post, such as KaratOS's morning check-in", async () => {
     const t = await start();
     const checkIn = { type: "message", user: BOT.karatos, bot_id: "B0KARATOS", channel: CHANNEL, ts: "1765899999.000700", text: `<@${BOT.gpt}> Morning check-in: bring in <@${BOT.grok}> and <@${BOT.ops}>.` };
-    // KaratOS's own app delivers its own post; the mentions of Grok and Claude are GPT's to hand out, so only GPT... and they also wake.
+    // KaratOS's own app delivers its own post. Only GPT, named first, wakes: Grok and Claude are GPT's to bring in, so
+    // one conversation runs instead of three that each report themselves done.
     expect(await t.deliver("karatos", checkIn)).toBe(200);
     await t.runtime.idle();
     const conversations = await t.store.listConversations(ORG, {}, 10);
     const byLead = conversations.map((c) => [c.leadAgent, c.requestedBy, c.isFounderRequest]).sort();
-    expect(byLead).toEqual([["gpt", BOT.karatos, false], ["grok", BOT.karatos, false], ["ops", BOT.karatos, false]]);
+    expect(byLead).toEqual([["gpt", BOT.karatos, false]]);
     const gpt = conversations.find((c) => c.leadAgent === "gpt")!;
     expect((await t.store.getConversation(ORG, gpt.id))!.status).toBe("completed");
     // Every answer is a reply in a request's thread, so none of the agents' own posts starts another request.
     const replies = t.slack.messages.filter((m) => m.thread_ts !== m.ts);
     for (const r of replies) await t.deliver("karatos", { type: "message", user: r.user, bot_id: r.botId, channel: CHANNEL, ts: r.ts, thread_ts: r.thread_ts, text: r.text });
     await t.runtime.idle();
-    expect((await t.store.listConversations(ORG, {}, 20)).length).toBe(3);
+    expect((await t.store.listConversations(ORG, {}, 20)).length).toBe(1);
   });
 
   it("caps agent-started requests per day silently, and starts none with the cap at 0 or the listener's wake off", async () => {
