@@ -6,7 +6,7 @@ It reads the systems you already run, sees what none of them can see alone, and 
 <p align="center">
   <a href="https://karatos.app/demo/">Live demo</a> ·
   <a href="https://karatos.app/">Website</a> ·
-  <a href="#holiday-pilot-november-2122-2026">Holiday pilot</a> ·
+  <a href="#join-the-pilot">Join the pilot</a> ·
   <a href="https://karatos.app/check/">Check your systems</a> ·
   <a href="docs/integrations.md">Integrations</a> ·
   <a href="docs/roadmap.md">Roadmap</a> ·
@@ -369,11 +369,11 @@ Every accept, reject and override is stored, so these numbers come from the syst
 
 </details>
 
-## Holiday pilot: November 21–22, 2026
+## Join the pilot
 
-The weeks before Black Friday decide a jeweler's year, so that is when KaratOS has to prove itself. Sign-ups open November 16.
+KaratOS has to prove itself on real stores, not in a demo. Pilot sign-ups are open, and we take a few stores at a time so we can help each one get set up.
 
-- **Jewelers:** connect your store, POS or bank in read-only mode and get your first list before the holiday rush. Nothing in your systems is changed.
+- **Jewelers:** connect your store, POS or bank in read-only mode and get your first list of things to act on. Nothing in your systems is changed.
 - **Developers:** every connector runs offline against recorded responses or doc-built mocks, so `npm test` runs the whole suite. Help us break things before stores rely on them.
 
 Sign up with the pilot form on the [KaratOS website](https://karatos.app/), or open an issue here to join as a tester.

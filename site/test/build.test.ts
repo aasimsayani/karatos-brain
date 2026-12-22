@@ -4,7 +4,7 @@ import { contentSecurityPolicy } from "../server.js";
 import { INTEGRATIONS, selfServeIntegrations } from "../../packages/core/src/index.js";
 import { RETAIL_DEPARTMENTS } from "../../packages/retail/src/index.js";
 import { PAYBACK_INPUTS, PAYBACK_LINES, VALUE_LABELS, corePriceDollars, dollars, paybackDefaults, paybackLine } from "../build.js";
-import { CONTACT_ANCHOR, CORE_PRICE, HERO_SYSTEMS, DOMAIN_LABELS, DOMAIN_VALUE, FONTS, HOLIDAY_PILOT, MANAGED_PRICE, PLAYS, REPORT_URL, WRITE_RULES, buildingNow, domainLabel, renderValueCards, earlyAccessNote, escapeHtml, renderIntegrationsPage, renderSite, SETUP_FEE_LINE, INTEGRATIONS_PATH } from "../build.js";
+import { CONTACT_ANCHOR, CORE_PRICE, HERO_SYSTEMS, DOMAIN_LABELS, DOMAIN_VALUE, FONTS, MANAGED_PRICE, PLAYS, REPORT_URL, WRITE_RULES, buildingNow, domainLabel, renderValueCards, earlyAccessNote, escapeHtml, renderIntegrationsPage, renderSite, SETUP_FEE_LINE, INTEGRATIONS_PATH } from "../build.js";
 
 const html = renderSite();
 /** The connector directory, what each connection is worth and the partner section live on their own page. */
@@ -337,7 +337,7 @@ describe("KaratOS website", () => {
     expect(html.length).toBeLessThan(page.length);
     // The integrations page links back to the home page's sections and form, never to anchors it doesn't have.
     for (const [, id] of page.matchAll(/href="#([^"]+)"/g)) expect(page, id).toContain(`id="${id}"`);
-    expect(page).toContain('<a href="/#pilot">Holiday pilot</a>');
+    expect(page).toContain('<a href="/#pilot">Pilot</a>');
     expect(page).toContain(`<link rel="canonical" href="https://karatos.app/integrations/">`);
     expect(page).not.toContain("karatos-connected");
   });
@@ -385,7 +385,7 @@ describe("KaratOS website", () => {
     expect(html).toContain(`<strong>${MANAGED_PRICE}</strong> per store per month`);
     expect(html).not.toContain("per user per month");
     expect(html.match(/<strong>By quote<\/strong>/g)?.length).toBe(1);
-    // Three plans, the holiday pilot and the broken-systems campaign; the partner section links back from its own page.
+    // Three plans, the pilot and the broken-systems campaign; the partner section links back from its own page.
     expect(html.split(`href="${CONTACT_ANCHOR}"`).length - 1).toBe(5);
     expect(page).toContain(`href="/${CONTACT_ANCHOR}">Talk to us about partnering</a>`);
     // Both plans say when the setup fee is quoted, so it never reads as an unpriced "it depends".
@@ -483,16 +483,17 @@ describe("KaratOS website", () => {
     }
   });
 
-  it("invites jewelers to the holiday pilot, sending sign-ups to the private form", () => {
+  it("invites jewelers to the pilot, sending sign-ups to the private form", () => {
     const pilot = sectionOf("pilot");
-    expect(pilot).toContain(`<strong>${HOLIDAY_PILOT.weekend}</strong>`);
     // The line and the button agree: sign-ups are open, so the button works today.
-    expect(pilot).toContain("Sign-ups are open now.");
-    expect(pilot).not.toMatch(/Sign-ups open [A-Z]/);
+    expect(pilot).toContain("<strong>Open now</strong>");
+    // An offer tied to a date goes stale unless someone remembers to take it down, so the pilot names none.
+    for (const text of [pilot, page]) expect(text).not.toMatch(/holiday pilot|testing weekend|Black Friday/i);
+    expect(pilot).not.toMatch(/\b(January|February|March|April|May|June|July|August|September|October|November|December) \d/);
     expect(pilot).toContain(`href="${CONTACT_ANCHOR}" data-interest="pilot">Join the pilot</a>`);
     expect(pilot).toContain("Nothing in your systems is changed.");
     const hero = html.slice(html.indexOf('<div class="wrap hero">'), html.indexOf('<section id="pilot"'));
-    expect(hero).toContain('<a class="btn primary" href="#pilot">Join the holiday pilot</a>');
-    expect(html).toContain('<a href="#pilot">Holiday pilot</a>');
+    expect(hero).toContain('<a class="btn primary" href="#pilot">Join the pilot</a>');
+    expect(html).toContain('<a href="#pilot">Pilot</a>');
   });
 });
