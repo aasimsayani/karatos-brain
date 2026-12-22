@@ -3,6 +3,7 @@ import { clearedPayload, keptFor, sha256Json, type KeepPolicy, type StoredEvent 
 import {
   buildMarketingReturn,
   buildMoneyList,
+  buildReviewDesk,
   buildProductPerformance,
   buildSalesPace,
   dailyPaceShares,
@@ -94,6 +95,18 @@ function answers(events: readonly StoredEvent[]): Record<string, string> {
       sales,
       analytics: of(events, ["analytics.traffic_reported"]),
       email: of(events, ["marketing.campaign_metrics_reported", "campaign.sent"]),
+    }),
+  );
+  out["review desk"] = JSON.stringify(
+    buildReviewDesk({
+      organizationId: ORG,
+      timeZone: TZ,
+      now: NOW,
+      reviews: of(events, ["review.updated"]),
+      sales,
+      orders: of(events, ["order.updated"]),
+      returns: of(events, ["sale.returned", "payment.refund_updated"]),
+      tickets: of(events, ["communication.ticket_updated"]),
     }),
   );
   out["product performance"] = JSON.stringify(
@@ -214,7 +227,7 @@ describe("the long-window readers after retention", () => {
   it("shrink when nothing was kept, as before durable history", () => {
     const after = answers(retained(raw));
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "pace 2026-11-12", "money list", "marketing", "product performance", "no-sales runs", "daily pace shares", "sales day 2026-10-15", "view gross_sales ", "view stock_on_hand sku", "view ad_spend "]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "pace 2026-11-12", "money list", "marketing", "product performance", "no-sales runs", "daily pace shares", "sales day 2026-10-15", "view gross_sales ", "view stock_on_hand sku", "view ad_spend ", "review desk"]) expect(changed, key).toContain(key);
     expect(changed.length).toBeGreaterThan(Object.keys(before).length / 2);
   });
 });

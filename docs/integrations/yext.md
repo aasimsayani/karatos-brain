@@ -20,6 +20,8 @@ Reads the store's Yext account through Yext's Management API (v2): its locations
 
 Each event is keyed by a digest of what was kept, so a changed review, listing or day is stored as a new version and an unchanged one is a duplicate.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md) under their publisher, with whether the store replied. Only ratings from 1 to 5 count in the average, so a 10-point score above 5 is left out of it.
+
 **Privacy.** A review is written by a customer, so it keeps no author name or email, and its title and excerpt (the first 500 characters) have email addresses and phone numbers masked. Replies are counted, not copied. A link keeps its address without the query string. A listing's login and screenshot addresses are not kept.
 
 **Rate limits.** Yext allows 5,000 Management API requests an hour. A full two-year import is about 50 report requests on top of the lists. The client sends one request at a time and waits out a 429, a 500 or a 504, doubling from a second, three tries, before the error goes to the sync runner, which resumes from its checkpoint next time, at the page or analytics window it stopped at. A 401 means the key is wrong, and a 403 that the app lacks read access to what the error names.

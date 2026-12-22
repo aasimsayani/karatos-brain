@@ -14,6 +14,8 @@ Reads a shop's Judge.me reviews, each on the product and customer it is about, w
 
 **Events.** `review.updated` for each review, with its id, whether it is about a product (and the product's id on the store platform) or the store, the rating, whether it needs follow-up, the title and an excerpt with email addresses and phone numbers masked, where it came from, its curation and verification status, whether it is published or hidden, how many photos show, the reviewer's Judge.me reference and customer references, and when it was posted and last changed. Each is keyed by a digest of what was kept, so an unchanged review is a duplicate. A review without an id, a rating or a time that reads is dead-lettered.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md). Judge.me doesn't say whether the store replied, so its low reviews are listed to check there; hidden and unpublished reviews aren't counted in the figures, though a low one is still listed. Its customer references tie a review to the customer's order through identity matching, so a customer who reviewed in the last year isn't asked again, and the threshold suggestions calibrate `REVIEW_ASK_DAYS` from how long they took.
+
 **Privacy.** Reviewers' email addresses and phone numbers only make keyed customer references. Names, IP addresses, marketing tags and photo links aren't kept.
 
 **Rate limits.** Judge.me doesn't document one. The client waits out a 429, 500, 502, 503 or 504 three times, honoring `Retry-After` in seconds up to a minute, before the error goes to the sync runner, which resumes from its checkpoint next time.

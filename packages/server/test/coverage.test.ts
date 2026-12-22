@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryCustomDealStore, InMemoryLeadStore, InMemoryMoneyListStore, InMemoryStore, type EventEnvelope, type WebhookHealthRecord } from "@karatos/core";
+import { BrainPipeline, InMemoryReviewAskStore, InMemoryCustomDealStore, InMemoryLeadStore, InMemoryMoneyListStore, InMemoryStore, type EventEnvelope, type WebhookHealthRecord } from "@karatos/core";
 import { combineDepartments, RETAIL_DEPARTMENTS, type InstanceCoverage } from "@karatos/retail";
 import {
   combinedContext,
@@ -16,6 +16,7 @@ import {
   createCustomFunnel,
   createLeadDesk,
   createMoneyList,
+  createReviewDesk,
   customFunnelContext,
   feedOf,
   HISTORICAL_COMPLETE,
@@ -53,7 +54,7 @@ async function instance(state: State, events: EventEnvelope[] = []) {
   const pipeline = new BrainPipeline({ memory, ...combineDepartments(RETAIL_DEPARTMENTS), documentation: new StaticDocumentationSource([]), now: () => NOW });
   for (const e of events) await pipeline.ingest(e);
   // The incident: the books sync, nothing that sells, takes leads or carries messages is connected.
-  const connected = state === "not_connected" ? [] : state === "incident" ? ["quickbooks"] : ["shopify", "custom_forms", "openphone"];
+  const connected = state === "not_connected" ? [] : state === "incident" ? ["quickbooks"] : ["shopify", "custom_forms", "openphone", "google_business_profile"];
   const scheduled = connected.filter((id) => id !== "custom_forms");
   const runs: SyncStatus[] = state === "synced" || state === "incident" ? scheduled.map((id) => ({ id, mode: "historical", outcome: "succeeded", startedAt: iso(30), finishedAt: iso(20) })) : [];
   if (state === "synced" || state === "incident") for (const id of scheduled) await memory.saveCheckpoint(ORG, id, HISTORICAL_COMPLETE, iso(20));
@@ -71,9 +72,10 @@ async function instance(state: State, events: EventEnvelope[] = []) {
   });
   const leads = createLeadDesk({ memory, store: new InMemoryLeadStore(), organizationId: ORG, now: () => NOW, log: () => {} });
   const customFunnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now: () => NOW, leads: () => leads.refresh() });
-  const moneyList = createMoneyList({ memory, store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now: () => NOW, leads: () => leads.refresh(), customFunnel: () => customFunnel.forMoneyList() });
+  const reviews = createReviewDesk({ memory, store: new InMemoryReviewAskStore(), organizationId: ORG, timeZone: TZ, now: () => NOW });
+  const moneyList = createMoneyList({ memory, store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now: () => NOW, leads: () => leads.refresh(), customFunnel: () => customFunnel.forMoneyList(), reviewDesk: () => reviews.forMoneyList() });
   const sync = () => ({ scheduled, statuses: runs, skipped: [] });
-  const app = createBrainApp({ pipeline, memory, organizationId: ORG, apiKey: KEY, brief: { timeZone: TZ, now: () => NOW, sync }, leads, moneyList, customFunnel, coverage });
+  const app = createBrainApp({ pipeline, memory, organizationId: ORG, apiKey: KEY, brief: { timeZone: TZ, now: () => NOW, sync }, leads, moneyList, customFunnel, reviews, coverage });
   const server = createServer(app);
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, resolve));
@@ -100,6 +102,7 @@ async function reports(i: Awaited<ReturnType<typeof instance>>) {
     marketing: await i.get("/v1/marketing/return"),
     funnel: await i.get("/v1/custom/funnel"),
     products: await i.get("/v1/products/performance"),
+    reviews: await i.get("/v1/reviews"),
     brief: (await i.get("/v1/brief")).brief,
   };
 }
@@ -162,10 +165,13 @@ describe("every report, not connected: null, with what isn't connected, never 0"
     expect(r.funnel.funnel.last30.current.deals).toBeNull();
     expect(r.products.products).toMatchObject({ status: "not_connected" });
     expect(r.products.products.text).toContain("Online products: not connected: Google Analytics, Shopify");
+    expect(r.reviews.reviews).toMatchObject({ status: "not_connected" });
+    expect(r.reviews.coverage.state).toBe("not_connected");
+    expect(r.reviews.reviews.text).toBe("Reviews: not connected: review sites. No figure is shown, not 0: nothing that would count it is connected.");
     expect(r.brief.sales.status).toBe("not_connected");
     expect(r.brief.leads).toBeNull();
     expect(r.brief.coverage.leads.state).toBe("not_connected");
-    for (const text of [r.leads.summary.text, r.scorecard.scorecard.text, r.pace.pace.text, r.money.moneyList.text, r.marketing.marketing.text, r.funnel.funnel.text, r.products.products.text, r.brief.text]) {
+    for (const text of [r.leads.summary.text, r.scorecard.scorecard.text, r.pace.pace.text, r.money.moneyList.text, r.marketing.marketing.text, r.funnel.funnel.text, r.products.products.text, r.reviews.reviews.text, r.brief.text]) {
       expect(text).toContain("not connected:");
       expect(text).not.toMatch(/(?<!not )\b0\b/);
     }
@@ -173,7 +179,7 @@ describe("every report, not connected: null, with what isn't connected, never 0"
 
   it("ask and the agents' context", async () => {
     const i = await instance("not_connected");
-    for (const q of ["how many orders this week?", "what leads are waiting?", "how are we doing on leads?", "how are online sales today?", "what should we do today to make money?", "is our advertising working?", "how are custom deals converting?", "which products should we push?"]) {
+    for (const q of ["how many orders this week?", "what leads are waiting?", "how are we doing on leads?", "how are online sales today?", "what should we do today to make money?", "is our advertising working?", "how are custom deals converting?", "which products should we push?", "how are our reviews?"]) {
       const a = await i.ask(q);
       expect(a.status, q).toBe("not_connected");
       expect(a.facts, q).toEqual([]);
@@ -203,6 +209,8 @@ describe("every report, connected but not synced: null, and said so", () => {
     expect(r.marketing.marketing.status).toBe("not_synced");
     expect(r.funnel.funnel.status).toBe("not_synced");
     expect(r.products.products.status).toBe("not_synced");
+    expect(r.reviews.reviews.status).toBe("not_synced");
+    expect((await i.ask("how are our reviews?")).status).toBe("not_synced");
     expect(r.brief.sales.status).toBe("not_synced");
     expect(r.brief.text).toContain("Orders and sales: connected, not synced yet: Shopify is connected, but hasn't finished a sync yet");
     expect((await i.ask("how many orders this week?")).status).toBe("not_synced");
@@ -232,6 +240,8 @@ describe("every report, connected and synced: a real 0, then the real counts", (
     expect(r.marketing.marketing.missing[0]).toBe("Not connected: ad platforms, Google Analytics, email marketing: connect one to see its figures here; until then they are unknown, not 0.");
     expect(r.funnel.funnel.text.split("\n")[0]).toBe(COVERAGE_ZERO_TEXT.customFunnel);
     expect(r.products.products.text.split("\n")[0]).toBe(COVERAGE_ZERO_TEXT.products);
+    expect(r.reviews.reviews.text.split("\n")[0]).toBe(COVERAGE_ZERO_TEXT.reviews);
+    expect((await i.ask("how are our reviews?")).text.split("\n")[0]).toBe("0 reviews in the last year.");
     expect(r.brief.sales.status).toBe("ok");
     expect(r.brief.sales.day.totals.sales).toBe(0);
     expect(r.brief.leads.counts.waiting).toBe(0);
@@ -244,9 +254,11 @@ describe("every report, connected and synced: a real 0, then the real counts", (
   });
 
   it("with orders and leads, the real counts", async () => {
-    const i = await instance("synced", [sale(60, 50_000), sale(120, 25_000), form(90)]);
+    const review = event("google_business_profile", "review.updated", iso(240), { reviewId: "google_business_profile:review:r1", publisher: "Google", rating: 5, publishedAt: iso(240), awaitingReply: true, excerpt: "Lovely service", anonymous: false });
+    const i = await instance("synced", [sale(60, 50_000), sale(120, 25_000), form(90), review]);
     const r = await reports(i);
     expect(r.leads.summary.counts.waiting).toBe(1);
+    expect([r.reviews.reviews.status, r.reviews.reviews.overall.last30.current.reviews, r.reviews.coverage.state]).toEqual(["ok", 1, "synced"]);
     expect(r.pace.pace.channels.find((c: any) => c.channel === "online").today.current.orders).toBe(2);
     expect(r.brief.coverage.sales.state).toBe("synced");
     const orders = await i.ask("how many orders today?");

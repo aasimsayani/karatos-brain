@@ -9,7 +9,7 @@ import { INTEGRATIONS } from "@karatos/core";
  *
  * Every report that shows a count reads its coverage from here: the lead desk,
  * the lead scorecard, sales pace, the money list, marketing return, the custom
- * deal funnel, product performance, the daily brief, ask and the Slack agents'
+ * deal funnel, the review desk, product performance, the daily brief, ask and the Slack agents'
  * context. Each figure is in one of three states, written the same way
  * everywhere:
  *
@@ -38,7 +38,7 @@ export interface SourceGroup {
   integrations: readonly string[];
 }
 
-export type SourceGroupId = "store" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records";
+export type SourceGroupId = "store" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews";
 
 /**
  * Every kind of system a figure can be fed by. The first connector of each is the one named when the label is a
@@ -58,9 +58,10 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   crm: { id: "crm", label: "CRM", integrations: ["hubspot"] },
   repairs: { id: "repairs", label: "repair tickets", integrations: ["repairshopr", "inventory_pos", "custom_forms"] },
   custom_records: { id: "custom_records", label: "quotes and custom orders", integrations: ["custom_forms", "docusign", "quickbooks", "xero", "hubspot"] },
+  reviews: { id: "reviews", label: "review sites", integrations: ["google_business_profile", "judgeme", "yotpo", "trustpilot", "birdeye", "yext"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "products";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -84,8 +85,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   money_list: {
     id: "money_list",
     label: "Money list",
-    groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics"],
-    eventTypes: [...SALE_TYPES, ...LEAD_TYPES, ...CUSTOM_TYPES, "accounting.invoice_updated", "crm.deal_updated", "repair.received", "order.updated", "checkout.abandoned"],
+    groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics", "reviews"],
+    eventTypes: [...SALE_TYPES, ...LEAD_TYPES, ...CUSTOM_TYPES, "accounting.invoice_updated", "crm.deal_updated", "repair.received", "order.updated", "checkout.abandoned", "review.updated"],
   },
   marketing: {
     id: "marketing",
@@ -93,6 +94,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
     groups: ["ads", "store", "analytics", "email"],
     eventTypes: ["ads.campaign_reported", "sale.completed", "analytics.traffic_reported", "marketing.campaign_metrics_reported", "campaign.sent"],
   },
+  // The review desk: reviews from Google and the website's review apps.
+  reviews: { id: "reviews", label: "Reviews", groups: ["reviews"], eventTypes: ["review.updated"] },
   custom_deals: { id: "custom_deals", label: "Custom deals", groups: ["forms", "phone", "booking", "messages", "custom_records"], eventTypes: [...LEAD_TYPES, ...CUSTOM_TYPES] },
   products: { id: "products", label: "Online products", groups: ["analytics", "store"], eventTypes: ["analytics.product_views_reported", "sale.completed"] },
 };
@@ -383,6 +386,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   quote_expiring: ["custom_records"],
   deposit_due: ["custom_records"],
   custom_lead_no_quote: ["forms", "phone", "booking", "messages"],
+  review_ask: ["store", "pos"],
+  review_reply: ["reviews"],
   product_push: ["analytics", "store"],
   product_restock: ["analytics", "store"],
 };

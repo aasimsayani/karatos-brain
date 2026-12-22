@@ -37,6 +37,11 @@ import {
   REPLY_BUSINESS_HOURS,
   REPLY_LOOKBACK_DAYS,
   readQuotes,
+  REVIEW_ASK_DAYS,
+  REVIEW_LINK_DAYS,
+  REVIEW_ORDER_TYPES,
+  REVIEW_TYPES,
+  reviewAskGaps,
   stockOutSpells,
   value,
   VIP_LAPSED_DAYS,
@@ -69,6 +74,7 @@ export const CALIBRATED_SETTINGS = [
   "LEAD_REPLY_TARGET_HOURS",
   "MARKETING_NO_SALES_DAYS",
   "CUSTOM_QUOTE_FOLLOWUP_DAYS",
+  "REVIEW_ASK_DAYS",
   "PRODUCT_COVER_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
@@ -106,6 +112,7 @@ const DEPOSIT_LAG_RANGE = { min: 1, max: 14 };
 const PACE_PERCENT_RANGE = { min: 10, max: 90 };
 const NO_SALES_DAYS_RANGE = { min: 2, max: 56 };
 const QUOTE_FOLLOWUP_RANGE = { min: 1, max: 30 };
+const REVIEW_ASK_RANGE = { min: 1, max: 30 };
 
 const DAY_MS = 86_400_000;
 
@@ -122,6 +129,8 @@ export interface ThresholdSettings {
   leadReplyTargetHours?: number;
   /** MARKETING_NO_SALES_DAYS. Absent: 7. */
   marketingNoSalesDays?: number;
+  /** REVIEW_ASK_DAYS. Absent: 7. */
+  reviewAskDays?: number;
   /** PRODUCT_COVER_DAYS. Absent: 14. */
   productCoverDays?: number;
 }
@@ -684,6 +693,12 @@ export interface ThresholdInput {
   adEvents?: readonly StoredEvent[];
   /** CUSTOM_QUOTE_SIGNAL_KINDS, for CUSTOM_QUOTE_FOLLOWUP_DAYS. Absent: none. */
   quoteSignals?: Signal[];
+  /**
+   * For REVIEW_ASK_DAYS: reviews in the period, online orders from REVIEW_LINK_DAYS before it, and the custom order and
+   * repair signals (BENCH_KINDS has them). Customers are linked through replySignals' identity links. Absent: none.
+   */
+  reviewEvents?: readonly StoredEvent[];
+  reviewOrderEvents?: readonly StoredEvent[];
   /** Stock readings (product.updated and inventory.counted) from a year before the period to now, for PRODUCT_COVER_DAYS. Absent: none. */
   stockEvents?: readonly StoredEvent[];
   settings: ThresholdSettings;
@@ -964,6 +979,31 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  const links = customerLinks(input.replySignals);
+  const reviewGaps = reviewAskGaps({
+    reviews: { events: input.reviewEvents ?? [], truncated: false },
+    orders: { events: input.reviewOrderEvents ?? [], truncated: false },
+    signals: input.benchSignals,
+    customerOf: (ref) => links.find(ref),
+    from,
+    to,
+  });
+  suggestions.push(
+    suggestion({
+      setting: "REVIEW_ASK_DAYS",
+      unit: "days",
+      current: settings.reviewAskDays ?? REVIEW_ASK_DAYS,
+      sample: reviewGaps,
+      judged: reviewGaps,
+      // An ask window this long would have come before the review: the customer was on the list when they wrote it.
+      raises: (days, limit) => days <= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), REVIEW_ASK_RANGE),
+      shown: (n) => n,
+      what: "reviews written within the window after a delivery or pickup",
+      basis: `Whole days from a customer's online order being delivered (or shipped, plus the days it takes to arrive), custom order picked up or repair collected to the review they wrote, for reviews in the period that name their customer (Judge.me and Yotpo do) with a handover up to ${REVIEW_LINK_DAYS} days before; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from 1 to 30 days, so the ask list keeps a customer for about as long as nine in ten of the store's own reviewers took to write unasked.`,
+      tooFew: "reviews linked to a delivery or pickup",
+    }),
+  );
   // How long the store's pieces stayed sold out before they were back: a reorder placed with less cover than that
   // arrives after the piece has sold out.
   const outs = stockOutSpells(input.stockEvents ?? [], from, to);
@@ -1014,16 +1054,18 @@ export async function readThresholdSuggestions(
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
   const timeZone = settings.storeHours.timeZone;
-  const [sales, first, ads, stock] = memory.eventsBetween
+  const [sales, first, ads, reviews, reviewOrders, stock] = memory.eventsBetween
     ? await Promise.all([
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, dayBounds(addDays(period.startDay, -7 * PACE_BASELINE_WEEKS), timeZone).from, period.to, THRESHOLD_SIGNAL_LIMIT),
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, new Date(0).toISOString(), period.to, 1),
         // Ad rows are dated at midnight UTC of their account's day: a day either side is read, and the days kept are the period's.
         memory.eventsBetween(organizationId, MARKETING_AD_TYPES, new Date(Date.parse(period.from) - DAY_MS).toISOString(), new Date(Date.parse(period.to) + DAY_MS).toISOString(), THRESHOLD_SIGNAL_LIMIT),
+        memory.eventsBetween(organizationId, REVIEW_TYPES, period.from, new Date(Date.parse(period.to) + 1).toISOString(), THRESHOLD_SIGNAL_LIMIT),
+        memory.eventsBetween(organizationId, REVIEW_ORDER_TYPES, new Date(Date.parse(period.from) - REVIEW_LINK_DAYS * DAY_MS).toISOString(), new Date(Date.parse(period.to) + 1).toISOString(), THRESHOLD_SIGNAL_LIMIT),
         // Stock readings from a year before the period, so a piece already out when the period starts isn't counted as newly out.
         memory.eventsBetween(organizationId, ["product.updated", "inventory.counted"], new Date(Date.parse(period.from) - PRODUCT_CATALOG_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
       ])
-    : [[], [], [], []];
+    : [[], [], [], [], [], []];
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
@@ -1037,10 +1079,12 @@ export async function readThresholdSuggestions(
     adEvents: ads.filter((e) => e.organizationId === organizationId),
     stockEvents: stock.filter((e) => e.organizationId === organizationId),
     saleEvents: sales.filter((e) => e.organizationId === organizationId),
+    reviewEvents: reviews.filter((e) => e.organizationId === organizationId),
+    reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, stock].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, reviews, reviewOrders, stock].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

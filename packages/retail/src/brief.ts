@@ -8,6 +8,7 @@ import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
 import type { BriefCustomFunnel } from "./custom-funnel.js";
 import { withheldStatus, type FeedCoverage, type FeedId, type InstanceCoverage } from "./coverage.js";
+import type { BriefReviewDesk } from "./review-desk.js";
 
 /**
  * The daily brief: a short morning summary of one store day, worked out only
@@ -208,6 +209,8 @@ export interface DailyBriefInput {
   moneyList?: BriefMoneyList;
   /** The custom deal funnel's line and top follow-ups as of the brief's build (see custom-funnel.ts); absent when it has no deals. */
   customFunnel?: BriefCustomFunnel;
+  /** The review desk's line and the top of its lists as of the brief's build (see review-desk.ts); absent when no review source has sent anything. */
+  reviewDesk?: BriefReviewDesk;
   /** Marketing return as of the brief's build (see marketing-return.ts); absent when there is nothing to go on. */
   marketing?: BriefMarketingReturn;
   /** Product performance as of the brief's build (see product-performance.ts); absent without GA4 or storefront data. */
@@ -354,6 +357,8 @@ export interface DailyBrief {
   moneyList?: BriefMoneyList | null;
   /** Custom deals: the last 30 days in a line and the top follow-ups, when the store has had custom deals in the last 180 days or has one to follow up. Null when not connected. */
   customFunnel?: BriefCustomFunnel | null;
+  /** Reviews: the last 30 days in a line, the reviews to reply to and the customers to ask, when any review source has sent reviews in the last year. Null when not connected. */
+  reviewDesk?: BriefReviewDesk | null;
   /** Which marketing brings in sales, when there is ad spend, online orders or email in the last 56 days. Null when not connected. */
   marketing?: BriefMarketingReturn | null;
   /** Which pieces to push, fix and restock online, when there are GA4 product views or online sales. Null when not connected. */
@@ -690,6 +695,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   if (brief.leadScorecard) lines.push("", brief.leadScorecard.weekly ? "Lead scorecard, weekly" : "Lead scorecard", brief.leadScorecard.text);
   if (brief.customFunnel) lines.push("", "Custom deals", brief.customFunnel.text);
   withheld("Custom deals", "custom_deals", brief.customFunnel);
+  if (brief.reviewDesk) lines.push("", "Reviews", brief.reviewDesk.text);
+  withheld("Reviews", "reviews", brief.reviewDesk);
   if (brief.marketing) lines.push("", brief.marketing.weekly ? "Marketing return, weekly" : "Marketing return", brief.marketing.text);
   withheld("Marketing return", "marketing", brief.marketing);
   if (brief.products) lines.push("", "Online products", brief.products.text);
@@ -727,7 +734,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
   const leadsIn = gate("leads", input.leads);
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.marketing !== undefined || input.products !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -745,6 +752,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("leadScorecard", gate("leads", input.leadScorecard)),
     ...withSection("moneyList", gate("money_list", input.moneyList)),
     ...withSection("customFunnel", gate("custom_deals", input.customFunnel)),
+    ...withSection("reviewDesk", gate("reviews", input.reviewDesk)),
     ...withSection("marketing", gate("marketing", input.marketing)),
     ...withSection("products", gate("products", input.products)),
     ...(cov ? { coverage: cov } : {}),

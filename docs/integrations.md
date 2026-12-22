@@ -1013,6 +1013,8 @@ Reads one Birdeye business's reviews: the ones Birdeye gathers from Google, Face
 
 **Events.** `review.updated` for each review, with the business, the site it came from, its rating (0 to 5; Birdeye gives 0 for direct feedback and Facebook recommendations), the title and an excerpt, whether it was edited, when it was posted and answered, a link to it, and whether it is still awaiting a reply. Each is keyed by a digest of what was kept, so an edited or newly answered review is stored as a new version and an unchanged one is a duplicate. A review with no readable date is dead-lettered.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md) under the site each came from (Google, Facebook, Yelp and the others), with whether and when the store replied. A Google review read here and from Google Business Profile too is counted once for each.
+
 **Privacy.** A review is written by a customer, so no reviewer name, nickname, photo or Birdeye customer id is kept, nor the custom fields or the staff named on it. The title and excerpt (the first 500 characters) have email addresses and phone numbers masked. The store's reply is noted, not copied, and a link keeps its address without the query string.
 
 **Rate limits.** Birdeye sets a call limit per key and answers 429 (code 89) past it. The client waits out a 429, 502, 503 or 504 three times, honoring `Retry-After` in seconds up to a minute, before the error goes to the sync runner, which resumes from its checkpoint next time. A 401 means the key is wrong, and a 404 that the business id is.
@@ -1715,6 +1717,8 @@ Reads a store's Google Business Profile: its locations, their Google reviews and
 - `review.updated` for each review, in the shape the Yext and Trustpilot connectors give: the rating, an excerpt with emails and phone numbers masked, whether it was left anonymously, whether and when the store replied and the reply's state, and when it was written and edited. Two stars or fewer is marked for follow-up.
 - `analytics.local_listing_reported` for each location and day: Maps and Search views on desktop and mobile, direction requests, calls, website clicks, messages and bookings. Google leaves a zero out, so a metric it doesn't give is zero.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md): the rating, when each was written and whether and when the store replied, for the average, the trend, reply times and the reviews to reply to. A 1 or 2 star review unanswered for 2 days is raised by `reviews.low-rating-unanswered`. Google doesn't link a review to a customer, so it never keeps anyone off the ask list.
+
 **Privacy.** The reviewer's name and photo are never kept, nor the text of the store's reply. Locations' addresses, phones and hours aren't asked for.
 
 **Rate limits.** A 429, 500, 502, 503 or 504 is waited out as `Retry-After` says (up to a minute), or 1, 2 and 4 seconds, before the error goes to the sync runner, which resumes from its checkpoint. A token turned down mid-sync is replaced once.
@@ -1776,6 +1780,8 @@ Reads the store's Gorgias helpdesk: every ticket from email, chat and social, an
 - `communication.message_logged` for each message: the channel, the ticket as its conversation, inbound, outbound or an internal note, the agent who wrote it, how long its text was, how many attachments, whether a rule sent it, whether it failed or was deleted, and when it was sent and opened.
 
 Each event is keyed by a digest of what was kept. A ticket without an id, a creation time or a status, or a message without an id, a ticket, a time or who wrote it, is dead-lettered.
+
+**Review desk.** A customer with an open ticket, or one rated poorly in the last 90 days, is kept off the [review desk](../review-desk.md#ask-for-a-review)'s ask list, by the ticket's customer references. Spam and trashed tickets aren't counted.
 
 **Privacy.** Message text, HTML, subjects, attachments, customer names and notes are never read into an event. Customers' emails become the same customer references custom forms, Klaviyo, Quo and AvaTax make (an HMAC under `CUSTOMER_REF_KEY`), so one person lines up across systems without the address being kept. Staff are Gorgias's user ids.
 
@@ -2042,6 +2048,8 @@ Reads a shop's Judge.me reviews, each on the product and customer it is about, w
 **What it reads.** Every page of the shop's reviews, 100 to a page by page number, since Judge.me has no filter by date. The first import keeps the reviews posted or changed in the last five years. Each later sync keeps the ones changed since two days before the last pass started. Each page is one batch and one checkpoint.
 
 **Events.** `review.updated` for each review, with its id, whether it is about a product (and the product's id on the store platform) or the store, the rating, whether it needs follow-up, the title and an excerpt with email addresses and phone numbers masked, where it came from, its curation and verification status, whether it is published or hidden, how many photos show, the reviewer's Judge.me reference and customer references, and when it was posted and last changed. Each is keyed by a digest of what was kept, so an unchanged review is a duplicate. A review without an id, a rating or a time that reads is dead-lettered.
+
+**Review desk.** Its reviews feed the [review desk](../review-desk.md). Judge.me doesn't say whether the store replied, so its low reviews are listed to check there; hidden and unpublished reviews aren't counted in the figures, though a low one is still listed. Its customer references tie a review to the customer's order through identity matching, so a customer who reviewed in the last year isn't asked again, and the threshold suggestions calibrate `REVIEW_ASK_DAYS` from how long they took.
 
 **Privacy.** Reviewers' email addresses and phone numbers only make keyed customer references. Names, IP addresses, marketing tags and photo links aren't kept.
 
@@ -3480,6 +3488,8 @@ Reads the store's Trustpilot page: every service review and the trust score, so 
 
 Each event is keyed by a digest of what was kept. A review without an id, a rating from 1 to 5 or a time, or a business unit without a trust score or a review count, is dead-lettered.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md), with whether and when the store replied, for reply times and the reviews to reply to; a deleted or archived review drops out.
+
 **Privacy.** Only public reviews are read, never the customer emails and order ids private endpoints carry. Reviewers' display names and locations and the store's reply text are never read into an event; a reviewer is Trustpilot's consumer id.
 
 **Not read.** Product reviews and invitations: their lists need a business user's token, which could also write.
@@ -3871,6 +3881,8 @@ Reads the store's Yext account through Yext's Management API (v2): its locations
 
 Each event is keyed by a digest of what was kept, so a changed review, listing or day is stored as a new version and an unchanged one is a duplicate.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md) under their publisher, with whether the store replied. Only ratings from 1 to 5 count in the average, so a 10-point score above 5 is left out of it.
+
 **Privacy.** A review is written by a customer, so it keeps no author name or email, and its title and excerpt (the first 500 characters) have email addresses and phone numbers masked. Replies are counted, not copied. A link keeps its address without the query string. A listing's login and screenshot addresses are not kept.
 
 **Rate limits.** Yext allows 5,000 Management API requests an hour. A full two-year import is about 50 report requests on top of the lists. The client sends one request at a time and waits out a 429, a 500 or a 504, doubling from a second, three tries, before the error goes to the sync runner, which resumes from its checkpoint next time, at the page or analytics window it stopped at. A 401 means the key is wrong, and a 403 that the app lacks read access to what the error names.
@@ -3896,6 +3908,8 @@ Reads a store's Yotpo reviews and, when Loyalty is set up, its members' points a
 **What it reads.** Reviews updated since a day (`since_updated_at`), unpublished ones included so a hidden review shows as unpublished, 100 to a page by page number. The first import covers five years. Each later sync reads from two days before the last pass started, since Yotpo's data lags an hour. Then, with Loyalty set up, the members Yotpo updated in the last seven days, 500 to a page by cursor; Loyalty has no older list, so a member's balance arrives the next time it changes. Each page is one batch and one checkpoint.
 
 **Events.** `review.updated` for each review, with its id, whether it is about a product (and the sku) or the store, the rating, title and excerpt with email addresses and phone numbers masked, Yotpo's sentiment score, whether the reviewer was a verified buyer or incentivized (and how), helpful votes, whether it is published or escalated, the reviewer's customer reference, and when it was posted and last changed. `loyalty.customer_updated` for each member, with their points balance, points earned, when points expire, perks redeemed, VIP tier and its dates, total spend in cents and purchases, last purchase and visit, whether they opted in and have a store account, and their customer references. Each is keyed by a digest of what was kept, so an unchanged review or balance is a duplicate. A review without an id, a rating or a time that reads, or a member without an id, is dead-lettered.
+
+**Review desk.** Its reviews feed the [review desk](../review-desk.md) the way Judge.me's do: no reply tracking, so low reviews are listed to check, and customer references that keep a reviewer off the ask list and calibrate `REVIEW_ASK_DAYS`.
 
 **Privacy.** Reviewers' and members' email addresses and phone numbers only make keyed customer references. Names, birthdays, anniversaries, the store platform's customer id and referral links aren't kept.
 
@@ -3926,6 +3940,8 @@ Reads the store's Zendesk helpdesk: every ticket and every customer who opened o
 - `customer.profile_updated` for each end user, never staff: `zendesk_user:{id}` as the customer, the customer references of their email and phone, their organization and tags, and whether they are verified, suspended or deleted. Zendesk doesn't record marketing consent, so none is claimed.
 
 Each event is keyed by a digest of what was kept. A ticket without an id, a creation time or a status, or a user without an id or a creation time, is dead-lettered.
+
+**Review desk.** A customer with an open ticket, or one rated `bad` in the last 90 days, is kept off the [review desk](../review-desk.md#ask-for-a-review)'s ask list, by the ticket's requester reference.
 
 **Privacy.** Subjects, descriptions, comments, names, notes, details and custom fields are never read into an event. Emails and phone numbers become the same customer references custom forms, Klaviyo, Quo and Gorgias make (an HMAC under `CUSTOMER_REF_KEY`), so one person lines up across systems without the address being kept. A ticket's requester and the customer's profile share the Zendesk user id.
 

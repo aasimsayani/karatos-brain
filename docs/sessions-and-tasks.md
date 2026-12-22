@@ -49,6 +49,7 @@ Each kind is one of the instance's existing read-only operations, run with the s
 | `leads` | `GET /v1/leads` | `status`?: a list such as `["waiting"]`, `limit`? |
 | `money_list` | `GET /v1/money-list` | `limit`?, 1 to 100. The [money list](money-list.md): the actions most likely to bring in revenue today. Read-only; marking an entry done or snoozed is a route of its own, not a task |
 | `custom_funnel` | `GET /v1/custom/funnel` | none. The [custom deal funnel](custom-funnel.md): conversion from inquiry to delivery and the follow-ups |
+| `review_desk` | `GET /v1/reviews` | none. The [review desk](review-desk.md): reviews per platform and overall, the reviews to reply to and the customers to ask |
 | `recommendations` | `GET /v1/recommendations` | `limit`? |
 
 Any other kind is turned down with 400 and the list above. **No kind writes to a vendor's system.** `verify` reads the source systems' own APIs; `reason` records recommendations in the instance's own store, as `POST /v1/reason` always has, and a `reason` task links the recommendations it kept to its session. Writes to a client's systems still go only through the [WriteGate](architecture/write-back.md), which stays off by default and which no task reaches. A test checks that the task code doesn't touch it.

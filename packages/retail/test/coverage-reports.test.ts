@@ -26,7 +26,7 @@ const DATE = "2026-11-17";
 const NOW = new Date("2026-11-18T15:00:00.000Z");
 const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString();
 
-const ALL = ["shopify", "custom_forms", "openphone", "calendly", "meta", "google_analytics", "google_ads", "klaviyo", "quickbooks", "hubspot", "docusign"];
+const ALL = ["shopify", "custom_forms", "openphone", "calendly", "meta", "google_analytics", "google_ads", "klaviyo", "quickbooks", "hubspot", "docusign", "google_business_profile"];
 const STATES: Record<"not_connected" | "not_synced" | "synced", CoverageFacts> = {
   not_connected: { now: NOW.toISOString(), enabled: [], scheduled: [], skipped: [], webhooks: [], runs: [], imported: {} },
   not_synced: { now: NOW.toISOString(), enabled: ALL, scheduled: ALL, skipped: [], webhooks: [], runs: [], imported: {} },
@@ -67,9 +67,10 @@ function briefInput(over: Partial<DailyBriefInput> = {}): DailyBriefInput {
 describe("the brief by coverage", () => {
   it("not connected: each section is null and says what isn't connected, never 0", () => {
     const coverage = instanceCoverage(STATES.not_connected);
-    const brief = buildDailyBrief(briefInput({ coverage, moneyList: section("m"), customFunnel: section("c"), marketing: section("k"), products: section("p") }));
+    const brief = buildDailyBrief(briefInput({ coverage, moneyList: section("m"), customFunnel: section("c"), reviewDesk: section("r"), marketing: section("k"), products: section("p") }));
     expect(brief.sales).toEqual({ status: "not_connected", note: coverage.feeds.sales.text });
-    expect([brief.leads, brief.moneyList, brief.customFunnel, brief.marketing, brief.products]).toEqual([null, null, null, null, null]);
+    expect([brief.leads, brief.moneyList, brief.customFunnel, brief.reviewDesk, brief.marketing, brief.products]).toEqual([null, null, null, null, null, null]);
+    expect(brief.text).toContain("Reviews\nReviews: not connected: review sites.");
     expect(brief.coverage).toEqual(coverage.feeds);
     expect(brief.text).toContain("Sales\nOrders and sales: not connected: Shopify, point of sale.");
     expect(brief.text).toContain("Leads\nLeads: not connected: lead forms, Quo, booking, messages.");
@@ -131,6 +132,7 @@ const reports: Partial<AskData> = {
   pace: { status: "no_data", text: "p" } as never,
   moneyList: { status: "no_data", date: "2026-11-18", text: "m" } as never,
   customFunnel: { status: "no_data", text: "c" } as never,
+  reviewDesk: { status: "no_data", text: "r" } as never,
   marketing: { status: "no_data", text: "k" } as never,
   products: { status: "no_data", text: "p" } as never,
   latestSynced: null,
@@ -148,6 +150,7 @@ const QUESTIONS: [string, string][] = [
   ["what should we do today to make money?", "money_list"],
   ["is our advertising working?", "marketing_return"],
   ["how are custom deals converting?", "custom_funnel"],
+  ["how are our reviews?", "review_desk"],
   ["which products should we push?", "product_performance"],
 ];
 
@@ -193,6 +196,7 @@ describe("ask by coverage", () => {
       money_list: "0 actions on the money list: nothing to chase right now.",
       marketing_return: "0 ad spend, 0 traced online orders and 0 email campaigns in the last 56 days.",
       custom_funnel: "0 custom inquiries, quotes or custom orders in the last 90 days.",
+      review_desk: "0 reviews in the last year.",
       product_performance: "0 product views and 0 online sales in the last 28 days.",
     };
     for (const [q, intent] of QUESTIONS) {

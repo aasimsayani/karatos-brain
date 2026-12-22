@@ -13,6 +13,8 @@ Reads one Birdeye business's reviews: the ones Birdeye gathers from Google, Face
 
 **Events.** `review.updated` for each review, with the business, the site it came from, its rating (0 to 5; Birdeye gives 0 for direct feedback and Facebook recommendations), the title and an excerpt, whether it was edited, when it was posted and answered, a link to it, and whether it is still awaiting a reply. Each is keyed by a digest of what was kept, so an edited or newly answered review is stored as a new version and an unchanged one is a duplicate. A review with no readable date is dead-lettered.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md) under the site each came from (Google, Facebook, Yelp and the others), with whether and when the store replied. A Google review read here and from Google Business Profile too is counted once for each.
+
 **Privacy.** A review is written by a customer, so no reviewer name, nickname, photo or Birdeye customer id is kept, nor the custom fields or the staff named on it. The title and excerpt (the first 500 characters) have email addresses and phone numbers masked. The store's reply is noted, not copied, and a link keeps its address without the query string.
 
 **Rate limits.** Birdeye sets a call limit per key and answers 429 (code 89) past it. The client waits out a 429, 502, 503 or 504 three times, honoring `Retry-After` in seconds up to a minute, before the error goes to the sync runner, which resumes from its checkpoint next time. A 401 means the key is wrong, and a 404 that the business id is.

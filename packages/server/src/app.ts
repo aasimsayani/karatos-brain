@@ -25,6 +25,7 @@ import { readReadiness, supportReadiness, type ReadinessOptions, type SupportRea
 import { sendWebhookReply, WEBHOOK_PATH_PREFIX, webhookHandler, type BrainWebhookSettings } from "./webhooks.js";
 import { LeadDeskError, type LeadDesk } from "./lead-desk.js";
 import { MoneyListError, type MoneyListService } from "./money-list.js";
+import type { ReviewDeskService } from "./review-desk.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
@@ -139,6 +140,13 @@ export interface BrainAppOptions {
    * is drafted or sent. Instance key only. Without it that route answers 503. See docs/custom-funnel.md.
    */
   customFunnel?: CustomFunnelService;
+  /**
+   * The review desk at GET /v1/reviews and POST /v1/reviews/asks/:id/done, a Reviews section in the daily brief, and
+   * "how are our reviews?" or "who should we ask for a review?" in /v1/ask. Read-only toward customers and vendors: no
+   * reply is posted and no ask is sent; marking a customer asked changes only the instance's own record. Instance key
+   * only. Without it those routes answer 503. See docs/review-desk.md.
+   */
+  reviews?: ReviewDeskService;
   /**
    * Marketing return's settings, for GET /v1/marketing/return, the brief's marketing section, marketing questions to
    * /v1/ask and the spend-without-sales rule: MARKETING_NO_SALES_DAYS, and the store's hours for the weekly brief day.
@@ -623,6 +631,9 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["POST", /^\/v1\/money-list\/([^/]+)\/snooze$/, (req, [id]) => markMoneyList(options, req, idFrom(id!), "snoozed", limit)],
     // Instance key only: it is worked out from the store's own leads, quotes and custom orders.
     ["GET", /^\/v1\/custom\/funnel$/, async () => [200, await ops.customFunnel()]],
+    // Instance key only: it is worked out from the store's own reviews, orders, pickups and repairs.
+    ["GET", /^\/v1\/reviews$/, async () => [200, await ops.reviews()]],
+    ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
   ];
@@ -658,6 +669,19 @@ async function markMoneyList(options: BrainAppOptions, req: IncomingMessage, id:
     throw error;
   }
 }
+
+/** POST /v1/reviews/asks/:id/done: marks a customer asked for a review in the instance's own record. Nothing is sent. */
+async function markReviewAsked(options: BrainAppOptions, req: IncomingMessage, id: string, limit: number): Promise<[number, unknown]> {
+  if (!options.reviews) throw new HttpError(503, "the review desk isn't set up on this instance");
+  const parsed = DoneBody.safeParse(await readJson(req, Math.min(limit, REVIEW_ASK_MAX_BODY_BYTES)));
+  if (!parsed.success) throw new HttpError(400, "the body must be {\"actor\": who asked them}, optionally with a \"note\"", parsed.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })));
+  const marked = await options.reviews.markAsked(id, { actor: parsed.data.actor, ...(parsed.data.note !== undefined ? { note: parsed.data.note } : {}) });
+  if (!marked) throw new HttpError(404, "no one on the review ask list has that id");
+  return [200, marked];
+}
+
+/** The largest body POST /v1/reviews/asks/:id/done reads. */
+export const REVIEW_ASK_MAX_BODY_BYTES = 2_048;
 
 /** The largest body POST /v1/money-list/:id/done or /snooze reads. */
 export const MONEY_LIST_MAX_BODY_BYTES = 2_048;
@@ -717,6 +741,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecardReport: () => options.leads!.scorecard() } : {}),
     ...(options.moneyList ? { moneyListReport: () => options.moneyList!.list(10) } : {}),
     ...(options.customFunnel ? { customFunnelReport: () => options.customFunnel!.report() } : {}),
+    ...(options.reviews ? { reviewDeskReport: () => options.reviews!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
     ...(options.coverage ? { coverage: options.coverage } : {}),
@@ -769,6 +794,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecard: (day: string) => options.leads!.briefScorecard(day) } : {}),
           ...(options.moneyList ? { moneyList: () => options.moneyList!.brief() } : {}),
           ...(options.customFunnel ? { customFunnel: () => options.customFunnel!.brief() } : {}),
+          ...(options.reviews ? { reviewDesk: () => options.reviews!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
           ...(options.coverage ? { coverage: options.coverage } : {}),
@@ -840,6 +866,15 @@ export function brainOperations(options: BrainAppOptions) {
       if (!options.customFunnel) throw new HttpError(503, "the custom deal funnel isn't set up on this instance");
       const [funnel, coverage] = await Promise.all([options.customFunnel.report(), feed("custom_deals")]);
       return { funnel: coverReport(funnel, coverage, COVERAGE_ZERO_TEXT.customFunnel), ...(coverage ? { coverage } : {}) };
+    },
+    /**
+     * The review desk: reviews over the last 30 and 90 days against the period before, per platform and overall, the
+     * reviews to reply to and the happy customers to ask for one. Read-only: no reply is posted and no ask is sent.
+     */
+    async reviews() {
+      if (!options.reviews) throw new HttpError(503, "the review desk isn't set up on this instance");
+      const [reviews, coverage] = await Promise.all([options.reviews.report(), feed("reviews")]);
+      return { reviews: coverReport(reviews, coverage, COVERAGE_ZERO_TEXT.reviews), ...(coverage ? { coverage } : {}) };
     },
     /** The lead scorecard: how the store turns inquiries into sales, by week and over the last 28 days. Read-only. */
     async leadScorecard(rawWeeks: string | null) {

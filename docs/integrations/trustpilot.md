@@ -17,6 +17,8 @@ Reads the store's Trustpilot page: every service review and the trust score, so 
 
 Each event is keyed by a digest of what was kept. A review without an id, a rating from 1 to 5 or a time, or a business unit without a trust score or a review count, is dead-lettered.
 
+**Review desk.** Its reviews feed the [review desk](../review-desk.md), with whether and when the store replied, for reply times and the reviews to reply to; a deleted or archived review drops out.
+
 **Privacy.** Only public reviews are read, never the customer emails and order ids private endpoints carry. Reviewers' display names and locations and the store's reply text are never read into an event; a reviewer is Trustpilot's consumer id.
 
 **Not read.** Product reviews and invitations: their lists need a business user's token, which could also write.

@@ -2,6 +2,7 @@ import { BrainPipeline, type DocumentationSource, type MemoryStore, type ModelRe
 import { MANUFACTURING_DEPARTMENTS, manufacturingDepartments, type BenchSettings, type ProductionSettings } from "@karatos/manufacturing";
 import { combineDepartments, RETAIL_DEPARTMENTS, selectDepartments, type DepartmentModule, type PaceSettings, type RetailDayLimits, type StoreHours } from "@karatos/retail";
 import { marketingReturnReasoner } from "./marketing-return.js";
+import { reviewLowUnansweredReasoner, reviewRatingDropReasoner } from "./review-desk.js";
 import { productSellingOutReasoner } from "./product-performance.js";
 import { salesPaceReasoner } from "./sales-pace.js";
 
@@ -48,6 +49,13 @@ export interface InstancePipelineOptions extends InstanceDepartmentSettings {
    */
   marketingReturn?: { timeZone: string; noSalesDays?: number };
   /**
+   * Turns on the review desk's rules (reviews.low-rating-unanswered and reviews.rating-drop) with the marketing
+   * department: a 1 or 2 star review unanswered for 2 days is signalled once and raised daily, and a fall of 0.3 or more
+   * in the average rating against the 30 days before is signalled once a day. Absent: off, as in tests that run the
+   * department rules alone.
+   */
+  reviewDesk?: { timeZone: string };
+  /**
    * Turns on product performance's selling-out rule (inventory.selling-out) with the inventory department: a strong
    * seller with under PRODUCT_COVER_DAYS of cover is signalled once a day, unless the reorder rule raises it. Absent:
    * off, as in tests that run the department rules alone.
@@ -77,7 +85,7 @@ export function instanceDepartments(ids: string[], settings: InstanceDepartmentS
 
 /** Builds the pipeline for one instance with the departments that client uses. */
 export function createInstancePipeline(options: InstancePipelineOptions): BrainPipeline {
-  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, marketingReturn, productPerformance, now, ...settings } = options;
+  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, marketingReturn, reviewDesk, productPerformance, now, ...settings } = options;
   const selected = instanceDepartments(departments, settings);
   const combined = combineDepartments(selected);
   const pace = salesPace && selected.some((d) => d.id === "sales") ? [salesPaceReasoner({ memory, timeZone: salesPace.timeZone, ...(salesPace.settings ? { settings: salesPace.settings } : {}) })] : [];
@@ -85,6 +93,7 @@ export function createInstancePipeline(options: InstancePipelineOptions): BrainP
     marketingReturn && selected.some((d) => d.id === "marketing")
       ? [marketingReturnReasoner({ memory, timeZone: marketingReturn.timeZone, ...(marketingReturn.noSalesDays !== undefined ? { noSalesDays: marketingReturn.noSalesDays } : {}) })]
       : [];
+  const reviews = reviewDesk && selected.some((d) => d.id === "marketing") ? [reviewLowUnansweredReasoner({ memory, timeZone: reviewDesk.timeZone }), reviewRatingDropReasoner({ memory, timeZone: reviewDesk.timeZone })] : [];
   const products =
     productPerformance && selected.some((d) => d.id === "inventory")
       ? [
@@ -103,6 +112,6 @@ export function createInstancePipeline(options: InstancePipelineOptions): BrainP
     ...(now ? { now } : {}),
     ...(feedbackCooldownDays !== undefined ? { feedback: { cooldownDays: feedbackCooldownDays } } : {}),
     ...combined,
-    reasoners: [...combined.reasoners, ...pace, ...marketing, ...products],
+    reasoners: [...combined.reasoners, ...pace, ...marketing, ...reviews, ...products],
   });
 }

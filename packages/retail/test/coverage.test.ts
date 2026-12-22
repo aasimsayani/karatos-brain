@@ -19,6 +19,7 @@ import {
   MARKETING_SALE_TYPES,
   MONEY_SOURCE_GROUPS,
   MONEY_SOURCES,
+  REVIEW_TYPES,
   notConnectedText,
   PRODUCT_ANALYTICS_TYPES,
   PRODUCT_SALE_TYPES,
@@ -51,6 +52,8 @@ describe("which systems feed what", () => {
     expect(new Set(FEEDS.marketing.eventTypes)).toEqual(new Set([...MARKETING_AD_TYPES, ...MARKETING_SALE_TYPES, ...MARKETING_ANALYTICS_TYPES, ...MARKETING_EMAIL_TYPES]));
     expect(new Set(FEEDS.products.eventTypes)).toEqual(new Set([...PRODUCT_ANALYTICS_TYPES, ...PRODUCT_SALE_TYPES]));
     for (const t of ASK_EVENT_TYPES.custom_funnel) expect(FEEDS.custom_deals.eventTypes).toContain(t);
+    expect([...FEEDS.reviews.eventTypes]).toEqual([...REVIEW_TYPES]);
+    expect([...ASK_EVENT_TYPES.review_desk]).toEqual([...REVIEW_TYPES]);
     expect(CUSTOM_FUNNEL_SIGNAL_KINDS.length).toBeGreaterThan(0);
   });
 
