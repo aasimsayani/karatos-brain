@@ -91,6 +91,7 @@ A recommendation with no honest number carries no `impact`: compliance reminders
 | --- | --- | --- |
 | `inventory.aged-stock` | saves | Cost on hand times a year's carrying rate |
 | `inventory.reorder` | makes | A month of sales at the last 60 days' pace, times margin |
+| `inventory.selling-out` (one piece) | makes | A month of sales at the last 28 days' pace, times 50%: a strong seller with under `PRODUCT_COVER_DAYS` of cover, from [product performance](../product-performance.md#the-selling-out-rule). A piece the reorder rule raises is left to it |
 | `inventory.stock-agreement` (one item) | protects | The pieces the counts disagree by, at the cost of the latest receipt, when one is known |
 | `clienteling.upcoming-occasions` | makes | Occasion sale rate times average order times margin |
 | `clienteling.lapsed-vip` | makes | Win-back rate times their average order times margin |

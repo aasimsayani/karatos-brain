@@ -357,6 +357,7 @@ describe("tunable limits for support", () => {
       "LEAD_REPLY_TARGET_HOURS",
       "LEAD_QUIET_DAYS",
       "MARKETING_NO_SALES_DAYS",
+      "PRODUCT_COVER_DAYS",
       "INVENTORY_AGED_DAYS",
       "REPAIR_PICKUP_REMINDER_DAYS",
       "REPAIR_UNCLAIMED_DAYS",

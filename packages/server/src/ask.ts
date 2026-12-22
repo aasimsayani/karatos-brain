@@ -18,9 +18,11 @@ import {
   type MoneyList,
   type CustomFunnel,
   type MarketingReturn,
+  type ProductPerformance,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
 import { readMarketingReturn } from "./marketing-return.js";
+import { readProductPerformance } from "./product-performance.js";
 import { readSalesPace } from "./sales-pace.js";
 
 /**
@@ -42,6 +44,8 @@ export interface AskSources extends BriefSources {
   customFunnelReport?: () => Promise<CustomFunnel>;
   /** The marketing return report as of now, for "is our advertising working?". Absent: worked out from the store alone, without leads. */
   marketingReport?: () => Promise<MarketingReturn>;
+  /** The product performance report as of now, for "which products should we push?". Absent: worked out from the store with the defaults. */
+  productReport?: () => Promise<ProductPerformance>;
 }
 
 /** Most events whose system is looked up to cite the findings in one answer. */
@@ -112,6 +116,11 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "marketing_return") {
     const marketing = await (sources.marketingReport ? sources.marketingReport() : readMarketingReturn({ memory, organizationId, timeZone, now: () => now }));
     return answerQuestion(question, route, { ...data, marketing });
+  }
+
+  if (intent === "product_performance") {
+    const products = await (sources.productReport ? sources.productReport() : readProductPerformance({ memory, organizationId, timeZone, now: () => now }));
+    return answerQuestion(question, route, { ...data, products });
   }
 
   if (intent === "sync_health") return answerQuestion(question, route, { ...data, ...(sources.sync ? { sync: sources.sync() } : {}) });

@@ -18,6 +18,7 @@ import {
   type BriefMoneyList,
   type BriefCustomFunnel,
   type BriefMarketingReturn,
+  type BriefProductPerformance,
 } from "@karatos/retail";
 import { readBriefPace } from "./sales-pace.js";
 
@@ -66,6 +67,11 @@ export interface BriefSources {
    * there is no ad spend or email campaign to report on. Absent: no marketing section. One that fails leaves it out and is logged.
    */
   marketing?: (date: string) => Promise<BriefMarketingReturn | null>;
+  /**
+   * Product performance as of the brief's build: the last 28 days in a line and the top callouts, or null when there is
+   * no GA4 or storefront data. Absent: no Online products section. One that fails leaves it out and is logged.
+   */
+  products?: () => Promise<BriefProductPerformance | null>;
 }
 
 async function readDay(memory: MemoryStore, organizationId: string, bounds: { from: string; to: string }): Promise<BriefEvents> {
@@ -91,7 +97,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, marketing] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, marketing, products] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -127,6 +133,12 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    sources.products
+      ? sources.products().catch((error: unknown) => {
+          console.error(`brief ${date}: product performance couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
+          return null;
+        })
+      : null,
   ]);
   return buildDailyBrief({
     organizationId,
@@ -145,6 +157,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(moneyList ? { moneyList } : {}),
     ...(customFunnel ? { customFunnel } : {}),
     ...(marketing ? { marketing } : {}),
+    ...(products ? { products } : {}),
   });
 }
 

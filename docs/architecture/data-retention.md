@@ -42,7 +42,7 @@ Rows are never deleted. Signals, entities and recommendations cite event ids, an
 
 ## Durable history
 
-Some reports look back further than the window: sales pace reads three years of sales and a year of stock, the money list a year of pieces and deals, marketing return eight weeks of ad rows, orders and analytics, threshold calibration a baseline eight weeks before its period, and views, ask and the brief whatever period is asked for. Reading those from cleared payloads made them quietly shrink once their events were older than the window: fewer baseline weeks, lapsed best customers gone, a bridal piece's title gone.
+Some reports look back further than the window: sales pace reads three years of sales and a year of stock, the money list a year of pieces and deals, marketing return eight weeks of ad rows, orders and analytics, product performance eight weeks of GA4 product rows and a year of sales and the catalog, threshold calibration a baseline eight weeks before its period, and views, ask and the brief whatever period is asked for. Reading those from cleared payloads made them quietly shrink once their events were older than the window: fewer baseline weeks, lapsed best customers gone, a bridal piece's title gone.
 
 So when the purge clears an event whose type one of those reports reads, it keeps the fields that report reads, in `events.kept`, in the same update that clears the payload. The list is `DURABLE_FIELDS` in [`packages/retail/src/durable-history.ts`](../../packages/retail/src/durable-history.ts), and the instance passes it to every purge. Everything else in the payload is cleared as before.
 
@@ -50,13 +50,13 @@ So when the purge clears an event whose type one of those reports reads, it keep
 | --- | --- |
 | `sale.completed` | `saleId`, `customerId`, `channel`, `totalCents`, each line's `sku`, `quantity`, `unitPriceCents` and `discountCents`, and where the visit came from (`attribution`: UTM source, medium and campaign, referring host, landing path, the click parameter's name and the storefront's source name, already stripped of anything personal by the storefront connector) |
 | `sale.returned` | each line's `refundCents` |
-| `product.updated` | `title`, `productType`, `tags`, each variant's `sku`, `priceCents` and `inventoryQuantity` |
+| `product.updated` | `productId`, `title`, `status`, `productType`, `tags`, each variant's `sku`, `variantId`, `priceCents` and `inventoryQuantity` |
 | `inventory.counted` | `sku`, `title`, `onHand` |
-| `inventory.received` | `sku`, `title`, `quantity`, `retailPriceCents`, `category` |
+| `inventory.received` | `sku`, `title`, `quantity`, `retailPriceCents`, `category`, `metal` |
 | `inventory.adjusted` | `sku`, `delta`, `reason` (a fixed category) |
 | `order.updated` | `orderId`, `name` (the order number), `createdAt`, `customerId`, `channel`, `totalCents`, `amountDueCents` and the payment state fields sales pace reads (`financialStatus`, `status`, `statusId`, `state`, `payment`, `paymentStatus`, `paid`, `fulfillment`, `testMode`, `cancelled`, `cancelledAt`) |
 | `checkout.abandoned` | `checkoutId`, `createdAt`, `completedAt`, `customerId`, `totalCents`, each line's `sku` and `quantity` |
-| `analytics.product_views_reported` | `itemId`, `itemName`, `views`, `addedToCart`, `purchased` |
+| `analytics.product_views_reported` | `propertyId`, `day`, `itemId`, `itemName`, `views`, `addedToCart`, `purchased`, `revenueCents`, `thresholded` |
 | `crm.deal_updated` | `dealId`, `amountCents`, `currency`, `stage`, `closeDate`, `contactIds` |
 | `ads.campaign_reported` | `accountId`, `customerId` (the ad account), `campaignId`, `campaignName`, `day`, `costCents`, `clicks`, `impressions`, `conversions`, `conversionValueCents`, `currency` |
 | `analytics.traffic_reported` | `propertyId`, `day`, `channel`, `source`, `medium`, `sessions`, `purchases`, `revenueCents`, `thresholded` |

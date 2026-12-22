@@ -11,6 +11,8 @@ import {
   readAnswer,
   readDailyBrief,
   readMarketingReturn,
+  readProductPerformance,
+  productsForMoneyList,
   readSalesPace,
   readThresholdSuggestions,
   StaticDocumentationSource,
@@ -58,7 +60,7 @@ function viewSpecs(): ViewSpec[] {
 
 const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
 const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
-const QUESTIONS = ["How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Sales on 2026-10-02"];
+const QUESTIONS = ["How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02"];
 
 /** Every fixed report, as JSON, on the clock the history was built for. */
 async function reports(memory: MemoryStore): Promise<Record<string, string>> {
@@ -69,8 +71,11 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   // The custom deal funnel reads only signals, which retention keeps; it and its money list sources must not change.
   const funnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now, log: () => undefined });
   out["custom funnel"] = JSON.stringify(await funnel.report());
-  out["money list"] = JSON.stringify(await createMoneyList({ memory, store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now, customFunnel: () => funnel.forMoneyList() }).list(500));
+  out["money list"] = JSON.stringify(
+    await createMoneyList({ memory, store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now, customFunnel: () => funnel.forMoneyList(), productPerformance: () => productsForMoneyList(sources) }).list(500),
+  );
   out["marketing return"] = JSON.stringify(await readMarketingReturn(sources));
+  out["product performance"] = JSON.stringify(await readProductPerformance(sources, { calloutsShown: 1000 }));
   out["thresholds"] = JSON.stringify(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90));
   for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief(sources, day));
   for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer(sources, q));
@@ -178,7 +183,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);

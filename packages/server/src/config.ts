@@ -49,6 +49,8 @@ import {
   type StoreHours,
   LEAD_QUIET_DAYS,
   MARKETING_NO_SALES_DAYS,
+  PRODUCT_COVER_DAYS,
+  PRODUCT_COVER_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
   type LeadDeskSettings,
 } from "@karatos/retail";
@@ -260,6 +262,8 @@ export const InstanceConfigSchema = z
   CUSTOM_QUOTE_FOLLOWUP_DAYS: z.coerce.number().int().min(1).max(30).default(CUSTOM_QUOTE_FOLLOWUP_DAYS),
   /** Days in a row a paid ad channel can spend with no order the store can trace to it before marketing return signals it, 2 to 56. See docs/marketing-return.md. */
   MARKETING_NO_SALES_DAYS: z.coerce.number().int().min(2).max(56).default(MARKETING_NO_SALES_DAYS),
+  /** Days of cover, 3 to 90, under which product performance calls a strong seller out to restock before it sells out. See docs/product-performance.md. */
+  PRODUCT_COVER_DAYS: z.coerce.number().int().min(PRODUCT_COVER_DAYS_RANGE.min).max(PRODUCT_COVER_DAYS_RANGE.max).default(PRODUCT_COVER_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
   SALES_PACE_ALERT_PERCENT: z.coerce.number().int().min(10).max(90).default(PACE_ALERT_SHARE * 100),
   /**
@@ -526,6 +530,7 @@ export type TunableSetting =
   | "LEAD_REPLY_TARGET_HOURS"
   | "LEAD_QUIET_DAYS"
   | "MARKETING_NO_SALES_DAYS"
+  | "PRODUCT_COVER_DAYS"
   | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
@@ -560,6 +565,7 @@ export function instanceLimits(
     LEAD_REPLY_TARGET_HOURS: plain(config.LEAD_REPLY_TARGET_HOURS, LEAD_REPLY_TARGET_HOURS),
     LEAD_QUIET_DAYS: plain(config.LEAD_QUIET_DAYS, LEAD_QUIET_DAYS),
     MARKETING_NO_SALES_DAYS: plain(config.MARKETING_NO_SALES_DAYS, MARKETING_NO_SALES_DAYS),
+    PRODUCT_COVER_DAYS: plain(config.PRODUCT_COVER_DAYS, PRODUCT_COVER_DAYS),
     ...retail,
   };
 }

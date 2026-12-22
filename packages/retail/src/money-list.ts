@@ -7,7 +7,8 @@ import { OCCASION_LEAD_DAYS, VIP_LAPSED_DAYS, VIP_LIFETIME_CENTS } from "./depar
 import { REPAIR_PICKUP_REMINDER_DAYS } from "./departments/repairs.js";
 import { CUSTOM_FUNNEL_RATES, type CustomFollowUp, type CustomFollowUpKind, type CustomRate, type CustomRateName } from "./custom-funnel.js";
 import { leadKindWords, stableDigest } from "./lead-desk.js";
-import { collectsOwnPayment, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
+import { PRODUCT_RATES, type ProductCallout } from "./product-performance.js";
+import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
 /**
  * The money list: one ranked list of the specific actions most likely to
@@ -16,7 +17,8 @@ import { collectsOwnPayment, type PaceRead, type SalesPaceReport } from "./sales
  * for pickup, invoices with a balance, occasions, wish-listed pieces back in
  * stock, insurance appraisals due an update, CRM deals set to close, and the
  * custom deal funnel's follow-ups (quotes with no answer or about to run out,
- * accepted quotes with no deposit, custom leads with no quote).
+ * accepted quotes with no deposit, custom leads with no quote), and product
+ * performance's pieces to push and to restock before they sell out.
  *
  * Each opportunity has an expected value (a base amount times a rate, both
  * named), an urgency from when it is due or runs out, and a score of value
@@ -107,6 +109,8 @@ export type MoneyRateName =
   | "backInStock"
   | "appraisalTakeUp"
   | "dealClose"
+  | "productPush"
+  | "productRestock"
   | CustomRateName;
 
 /** The default rates. Each is a planning figure until the store's own data can say; only the lead win rate is learned today. */
@@ -121,6 +125,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   backInStock: { rate: 0.25, label: "of customers told a wish-listed piece is back buy it", from: "default" },
   appraisalTakeUp: { rate: ASSUMPTIONS.appraisalTakeUp.likely, label: "of customers offered an appraisal update take it", from: "default" },
   dealClose: { rate: 0.3, label: "of deals followed up near their close date close", from: "default" },
+  productPush: PRODUCT_RATES.productPush,
+  productRestock: PRODUCT_RATES.productRestock,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
   depositCollect: CUSTOM_FUNNEL_RATES.depositCollect,
 };
@@ -149,6 +155,8 @@ export const MONEY_SOURCES = [
   "quote_expiring",
   "deposit_due",
   "custom_lead_no_quote",
+  "product_push",
+  "product_restock",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -298,6 +306,11 @@ export interface MoneyListInput {
    * no funnel. A lead the funnel follows up (it has a quote, or is listed for one) isn't also listed as gone quiet.
    */
   customFunnel?: { followUps: readonly CustomFollowUp[]; rates: Readonly<Record<CustomRateName, CustomRate>>; quotedLeadIds: readonly string[]; quotedDealRefs?: readonly string[] } | null;
+  /**
+   * Product performance's callouts to push a piece and to restock one before it sells out (see product-performance.ts),
+   * or null (or absent) when the instance has no GA4 or storefront data. Each is valued with the same named rate.
+   */
+  productPerformance?: { push: readonly ProductCallout[]; restock: readonly ProductCallout[] } | null;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
@@ -934,6 +947,46 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // Product performance: pieces to push, one suggestion a piece a month, and to restock, one a piece a week, so a piece
+  // marked done comes back only when it is still worth raising in a later period.
+  if (input.productPerformance) {
+    seen("product_push");
+    seen("product_restock");
+    for (const c of input.productPerformance.push) {
+      drafts.push({
+        source: "product_push",
+        key: `${c.piece}:${today.slice(0, 7)}`,
+        record: { kind: "product", id: c.piece, system: null },
+        customerRef: null,
+        why: c.why,
+        nextStep: c.nextStep,
+        baseCents: c.baseCents,
+        baseLabel: c.baseLabel,
+        rateName: "productPush",
+        dueAt: null,
+        words: { overdue: "", due: "", open: "no due date: promote it while it converts" },
+        eventIds: c.eventIds,
+      });
+    }
+    for (const c of input.productPerformance.restock) {
+      drafts.push({
+        source: "product_restock",
+        key: `${c.piece}:${weekStartOf(today)}`,
+        record: { kind: "product", id: c.piece, system: null },
+        customerRef: null,
+        why: c.why,
+        nextStep: c.nextStep,
+        baseCents: c.baseCents,
+        baseLabel: c.baseLabel,
+        rateName: "productRestock",
+        // It sells out when its cover runs out at the current pace; already sold out is overdue.
+        dueAt: now + Math.max(0, c.daysOfCover ?? 0) * DAY_MS,
+        words: { overdue: "sold out on", due: "sells out about", open: "" },
+        eventIds: c.eventIds,
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1068,6 +1121,8 @@ const SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   quote_expiring: "a custom quote about to run out",
   deposit_due: "an accepted custom deal with no deposit",
   custom_lead_no_quote: "a custom inquiry with no quote",
+  product_push: "a piece to push online",
+  product_restock: "a strong seller to restock",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1089,6 +1144,8 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   quote_expiring: "the custom deal funnel: open quotes whose expiresOn is 7 days away or fewer",
   deposit_due: "the custom deal funnel: accepted quotes and custom orders with no custom_order.payment_received",
   custom_lead_no_quote: "the custom deal funnel: custom design leads the store answered with no quote after 3 days",
+  product_push: "product performance: pieces whose GA4 purchase rate is 1.5 times the store's or more, with fewer views than the median piece",
+  product_restock: "product performance: strong sellers (5 or more sold in 28 days) with under PRODUCT_COVER_DAYS of cover at that pace",
 };
 
 /** The latest version of each record, by its id field. */

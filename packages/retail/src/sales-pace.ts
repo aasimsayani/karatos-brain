@@ -222,6 +222,8 @@ export interface UnpaidOrder {
 export interface HighIntentPiece {
   itemId: string;
   name: string | null;
+  /** The catalog SKU the item stands for, when it matches one piece (see analyticsItemIndex); null otherwise. */
+  sku: string | null;
   views: number;
   addedToCart: number;
   purchased: number;
@@ -645,9 +647,8 @@ function unpaidOrders(input: SalesPaceInput, asOf: number, allSales: readonly Sa
 function highIntent(input: SalesPaceInput, asOf: number) {
   const since = asOf - RECOVER_INTENT_DAYS * DAY_MS;
   const byItem = new Map<string, { name: string | null; views: number; added: number; bought: number; ids: string[] }>();
-  for (const event of input.intent.events) {
-    const e = durableEvent(event);
-    if (payloadGone(e)) continue;
+  // A revised row is a new version of the same day's figures, not more of them.
+  for (const e of latestAnalyticsRows(input.intent.events)) {
     const at = Date.parse(e.occurredAt);
     const itemId = str(e.payload.itemId);
     if (Number.isNaN(at) || at < since || at >= asOf || !itemId || itemId === "(not set)") continue;
@@ -659,11 +660,13 @@ function highIntent(input: SalesPaceInput, asOf: number) {
     row.ids.push(e.id);
     byItem.set(itemId, row);
   }
+  const index = analyticsItemIndex(input.stock.events);
   const items: HighIntentPiece[] = [...byItem.entries()]
     .filter(([, r]) => r.added - r.bought >= RECOVER_INTENT_MIN_GAP)
     .map(([itemId, r]) => ({
       itemId,
       name: r.name,
+      sku: ((m) => (m && m.skus.length === 1 ? m.skus[0]! : null))(index.match(itemId, r.name)),
       views: r.views,
       addedToCart: r.added,
       purchased: r.bought,
@@ -761,6 +764,137 @@ function stockBySku(events: readonly StoredEvent[], asOf: number): Map<string, S
     }
   }
   return lines;
+}
+
+// ---------------------------------------------------------------------------
+// Matching web analytics items to the catalog
+
+/** One product as the catalog knows it: its system's id, title and SKUs. */
+export interface CatalogProduct {
+  /** `<system>:<productId>`, such as `shopify:shopify:product:8001`. */
+  key: string;
+  title: string | null;
+  skus: string[];
+}
+
+/** What a web analytics item id stands for in the catalog, and how it was matched. */
+export interface AnalyticsItemMatch {
+  /**
+   * sku: the item id is a SKU. variant: it is a storefront variant id, alone or in Shopify's Google channel form
+   * (shopify_US_<product>_<variant>). product: it is a product id. title: its name is one product's title, and only one's.
+   */
+  by: "sku" | "variant" | "product" | "title";
+  /** The SKUs it covers: one for a SKU or variant, every variant's for a product. */
+  skus: string[];
+  /** The product, when it was matched by product or title, or its one SKU belongs to a known product. */
+  product: CatalogProduct | null;
+}
+
+export interface AnalyticsItemIndex {
+  match(itemId: string, itemName?: string | null): AnalyticsItemMatch | null;
+  /** The product a SKU belongs to, when the catalog says. */
+  productOf(sku: string): CatalogProduct | null;
+}
+
+/** The part of an id after its last ":" (Shopify's `shopify:variant:4401` is 4401), lowercased. */
+const tailOf = (id: string) => id.slice(id.lastIndexOf(":") + 1).trim().toLowerCase();
+
+/**
+ * An index of the catalog for matching web analytics items (GA4's itemId and itemName) to SKUs, from product.updated,
+ * inventory.counted and inventory.received events. GA4 holds whatever the storefront's tag sends as item_id: the
+ * SKU, the variant id, Shopify's Google channel id (shopify_US_<product>_<variant>) or the product id. Each is tried
+ * in that order, then the item's name against product titles that only one product has. Case is ignored.
+ */
+export function analyticsItemIndex(events: readonly StoredEvent[]): AnalyticsItemIndex {
+  const skus = new Map<string, string>();
+  const variants = new Map<string, string>();
+  const products = new Map<string, CatalogProduct>();
+  const byProductId = new Map<string, CatalogProduct>();
+  const bySku = new Map<string, CatalogProduct>();
+  const titles = new Map<string, Set<CatalogProduct>>();
+  const sorted = [...events].sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
+  for (const event of sorted) {
+    const e = durableEvent(event);
+    if (payloadGone(e)) continue;
+    const p = e.payload;
+    if (e.type !== "product.updated") {
+      const sku = str(p.sku);
+      if (sku) skus.set(sku.toLowerCase(), sku);
+      continue;
+    }
+    const productId = str(p.productId);
+    const key = productId ? `${e.source}:${productId}` : null;
+    let product: CatalogProduct | null = null;
+    if (key) {
+      product = products.get(key) ?? { key, title: null, skus: [] };
+      products.set(key, product);
+      product.title = str(p.title) ?? product.title;
+      byProductId.set(tailOf(productId!), product);
+    }
+    for (const v of Array.isArray(p.variants) ? (p.variants as unknown[]) : []) {
+      if (!isObject(v)) continue;
+      const sku = str(v.sku);
+      if (!sku) continue;
+      skus.set(sku.toLowerCase(), sku);
+      const variant = str(v.variantId);
+      if (variant) variants.set(tailOf(variant), sku);
+      if (product) {
+        if (!product.skus.includes(sku)) product.skus.push(sku);
+        bySku.set(sku, product);
+      }
+    }
+  }
+  for (const product of products.values()) {
+    product.skus.sort();
+    const t = product.title?.toLowerCase();
+    if (t) titles.set(t, (titles.get(t) ?? new Set()).add(product));
+  }
+  const one = (by: AnalyticsItemMatch["by"], sku: string): AnalyticsItemMatch => ({ by, skus: [sku], product: bySku.get(sku) ?? null });
+  const whole = (by: AnalyticsItemMatch["by"], product: CatalogProduct): AnalyticsItemMatch | null => (product.skus.length ? { by, skus: [...product.skus], product } : null);
+  return {
+    productOf: (sku) => bySku.get(sku) ?? null,
+    match(itemId, itemName) {
+      const id = itemId.trim().toLowerCase();
+      if (!id || id === "(not set)") return null;
+      const sku = skus.get(id);
+      if (sku) return one("sku", sku);
+      // Shopify's Google & YouTube channel: shopify_<country>_<product id>_<variant id>.
+      const parts = id.split("_");
+      const shopify = parts.length === 4 && parts[0] === "shopify" ? { product: parts[2]!, variant: parts[3]! } : null;
+      const variant = variants.get(shopify ? shopify.variant : id);
+      if (variant) return one("variant", variant);
+      const product = byProductId.get(shopify ? shopify.product : id);
+      if (product) {
+        const m = whole("product", product);
+        if (m) return m;
+      }
+      const named = itemName ? titles.get(itemName.trim().toLowerCase()) : undefined;
+      if (named && named.size === 1) return whole("title", [...named][0]!);
+      return null;
+    },
+  };
+}
+
+/** A GA4 product row's own key: its system, property, day and item, so a revised row replaces the version before it. */
+export function analyticsRowKey(e: StoredEvent): string | null {
+  const itemId = str(e.payload.itemId);
+  if (!itemId) return null;
+  const day = str(e.payload.day) ?? e.occurredAt.slice(0, 10);
+  return [e.source, str(e.payload.propertyId) ?? "", day, itemId].join("\u0000");
+}
+
+/** Each GA4 product row at its latest version: the one received last, then the higher id. Oldest first. */
+export function latestAnalyticsRows(events: readonly StoredEvent[]): StoredEvent[] {
+  const latest = new Map<string, StoredEvent>();
+  for (const event of events) {
+    const e = durableEvent(event);
+    if (payloadGone(e)) continue;
+    const key = analyticsRowKey(e);
+    if (key === null) continue;
+    const known = latest.get(key);
+    if (!known || e.receivedAt > known.receivedAt || (e.receivedAt === known.receivedAt && e.id > known.id)) latest.set(key, e);
+  }
+  return [...latest.values()].sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt) || (a.id < b.id ? -1 : 1));
 }
 
 function movers(allSales: readonly Sale[], input: SalesPaceInput, asOf: number, settings: PaceSettings, firstSaleAt: number | null) {
