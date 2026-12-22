@@ -1,7 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
 import { COLLAB_CONVERSATION_STATUSES, collabStepView, LEAD_CLOSE_NOTE_MAX, MONEY_LIST_NOTE_MAX, LEAD_STATUSES, type LeadStatus, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
-import { addDays, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type PaceSettings, type StoreHours } from "@karatos/retail";
+import { addDays, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type InstanceCoverage, type PaceSettings, type StoreHours } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
 import type { FileSearch } from "./file-search.js";
@@ -10,6 +10,7 @@ import { SIGNAL_KIND, VerifyBody } from "./inputs.js";
 
 export { VERIFY_MAX_TOLERANCE_CENTS } from "./inputs.js";
 import { readDailyBrief, yesterdayIn } from "./brief.js";
+import { COVERAGE_ZERO_TEXT, coverMoneySources, coverReport, feedOf } from "./coverage.js";
 import { readBriefMarketing, readMarketingReturn, type MarketingSources } from "./marketing-return.js";
 import { readBriefProducts, readProductPerformance, type ProductSources } from "./product-performance.js";
 import { paceDay, readSalesPace } from "./sales-pace.js";
@@ -151,6 +152,13 @@ export interface BrainAppOptions {
    * with the defaults. Read-only. Instance key only. See docs/product-performance.md.
    */
   products?: { coverDays?: number };
+  /**
+   * Which systems feed each report and how their syncs stand, read when a report is (see coverage.ts). Given, every
+   * count the lead desk, the scorecard, sales pace, the money list, marketing return, the custom deal funnel, product
+   * performance, the brief and ask show is null with "not connected: …" when nothing that feeds it is connected or
+   * synced, and a real 0 otherwise. Absent: each report is served as worked out. See docs/coverage.md.
+   */
+  coverage?: () => Promise<InstanceCoverage>;
 }
 
 export interface BrainBriefOptions {
@@ -711,7 +719,10 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.customFunnel ? { customFunnelReport: () => options.customFunnel!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
+    ...(options.coverage ? { coverage: options.coverage } : {}),
   });
+  /** Each report's coverage, or undefined without a reader. */
+  const feed = (id: Parameters<typeof feedOf>[1]) => feedOf(options.coverage, id);
   return {
     async reason(): Promise<Required<ReasonPass>> {
       const pass = () => reasonNow(options.pipeline, options.memory, options.organizationId);
@@ -760,6 +771,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.customFunnel ? { customFunnel: () => options.customFunnel!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
+          ...(options.coverage ? { coverage: options.coverage } : {}),
         },
         date,
       );
@@ -772,25 +784,30 @@ export function brainOperations(options: BrainAppOptions) {
     async pace(day: string | null) {
       const at = now();
       const date = paceDay(day, at, timeZone());
-      return {
-        pace: await readSalesPace(
-          { memory: options.memory, organizationId: options.organizationId, timeZone: timeZone(), now: () => at, ...(options.brief?.pace ? { settings: options.brief.pace } : {}) },
-          date,
-        ),
-      };
+      const [pace, coverage] = await Promise.all([
+        readSalesPace({ memory: options.memory, organizationId: options.organizationId, timeZone: timeZone(), now: () => at, ...(options.brief?.pace ? { settings: options.brief.pace } : {}) }, date),
+        feed("sales"),
+      ]);
+      return { pace: coverReport(pace, coverage, COVERAGE_ZERO_TEXT.pace), ...(coverage ? { coverage } : {}) };
     },
     /**
      * Which marketing brings in sales: spend, orders the store traced to each channel and campaign, return on ad spend
      * and cost per order beside what each platform reports, for the last 7 and 28 days. Read-only: nothing at an ad
      * platform is changed.
      */
-    marketingReturn: async () => ({ marketing: await readMarketingReturn(marketingSources(now())) }),
+    async marketingReturn() {
+      const [marketing, coverage] = await Promise.all([readMarketingReturn(marketingSources(now())), feed("marketing")]);
+      return { marketing: coverReport(marketing, coverage, COVERAGE_ZERO_TEXT.marketing), ...(coverage ? { coverage } : {}) };
+    },
     /**
      * Which pieces to push, fix and restock: per piece, the last 7 and 28 days' views, add-to-cart and purchase rates,
      * units and revenue beside GA4's, stock, days of cover and days since the last sale, with rollups and callouts.
      * Read-only: nothing at a storefront is changed.
      */
-    productPerformance: async () => ({ products: await readProductPerformance(productSources(now())) }),
+    async productPerformance() {
+      const [products, coverage] = await Promise.all([readProductPerformance(productSources(now())), feed("products")]);
+      return { products: coverReport(products, coverage, COVERAGE_ZERO_TEXT.products), ...(coverage ? { coverage } : {}) };
+    },
     ask: async (question: unknown) => ({ answer: await readAnswer(askSources(), questionFrom(question)) }),
     /** The lead desk's leads, latest first seen first, optionally of some statuses, with its summary and settings. Read-only toward customers. */
     async leads(rawStatus: string | null, rawLimit: string | null) {
@@ -801,8 +818,8 @@ export function brainOperations(options: BrainAppOptions) {
       }
       const limit = rawLimit === null ? 50 : Number(rawLimit);
       if (!/^\d+$/.test(rawLimit ?? "50") || limit < 1 || limit > LEADS_MAX_LIMIT) throw new HttpError(400, `limit must be a whole number from 1 to ${LEADS_MAX_LIMIT}`);
-      const { leads, summary } = await desk.list(statuses ? { status: statuses as LeadStatus[] } : {}, limit);
-      return { leads, summary, settings: desk.settings };
+      const [{ leads, summary }, coverage] = await Promise.all([desk.list(statuses ? { status: statuses as LeadStatus[] } : {}, limit), feed("leads")]);
+      return { leads, summary: coverReport(summary, coverage), settings: desk.settings, ...(coverage ? { coverage } : {}) };
     },
     /**
      * The money list: the actions most likely to bring in revenue today, ranked by expected value times urgency, once
@@ -812,7 +829,8 @@ export function brainOperations(options: BrainAppOptions) {
       const list = moneyList(options);
       const limit = rawLimit === null ? MONEY_LIST_DEFAULT_LIMIT : Number(rawLimit);
       if (!/^\d+$/.test(rawLimit ?? "1") || limit < 1 || limit > MONEY_LIST_MAX_LIMIT) throw new HttpError(400, `limit must be a whole number from 1 to ${MONEY_LIST_MAX_LIMIT}`);
-      return { moneyList: await list.list(limit) };
+      const [report, coverage] = await Promise.all([list.list(limit), feed("money_list")]);
+      return { moneyList: coverReport(coverMoneySources(report, coverage), coverage, COVERAGE_ZERO_TEXT.moneyList), ...(coverage ? { coverage } : {}) };
     },
     /**
      * The custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days
@@ -820,14 +838,16 @@ export function brainOperations(options: BrainAppOptions) {
      */
     async customFunnel() {
       if (!options.customFunnel) throw new HttpError(503, "the custom deal funnel isn't set up on this instance");
-      return { funnel: await options.customFunnel.report() };
+      const [funnel, coverage] = await Promise.all([options.customFunnel.report(), feed("custom_deals")]);
+      return { funnel: coverReport(funnel, coverage, COVERAGE_ZERO_TEXT.customFunnel), ...(coverage ? { coverage } : {}) };
     },
     /** The lead scorecard: how the store turns inquiries into sales, by week and over the last 28 days. Read-only. */
     async leadScorecard(rawWeeks: string | null) {
       const desk = leadDesk(options);
       const weeks = rawWeeks === null ? SCORECARD_DEFAULT_WEEKS : Number(rawWeeks);
       if (!/^\d+$/.test(rawWeeks ?? "1") || weeks < 1 || weeks > SCORECARD_MAX_WEEKS) throw new HttpError(400, `weeks must be a whole number from 1 to ${SCORECARD_MAX_WEEKS}`);
-      return { scorecard: await desk.scorecard(weeks) };
+      const [scorecard, coverage] = await Promise.all([desk.scorecard(weeks), feed("leads")]);
+      return { scorecard: coverReport(scorecard, coverage), ...(coverage ? { coverage } : {}) };
     },
     /**
      * The passages closest to a query, with where each came from and its score. Read-only. `corpus` picks

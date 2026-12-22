@@ -7,6 +7,7 @@ import type { BriefProductPerformance } from "./product-performance.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
 import type { BriefCustomFunnel } from "./custom-funnel.js";
+import { withheldStatus, type FeedCoverage, type FeedId, type InstanceCoverage } from "./coverage.js";
 
 /**
  * The daily brief: a short morning summary of one store day, worked out only
@@ -211,6 +212,11 @@ export interface DailyBriefInput {
   marketing?: BriefMarketingReturn;
   /** Product performance as of the brief's build (see product-performance.ts); absent without GA4 or storefront data. */
   products?: BriefProductPerformance;
+  /**
+   * Which systems feed each section and how their syncs stand (see coverage.ts). Absent: every section is shown as
+   * worked out. Given: a section nothing connected feeds is null and says "not connected: …" instead of 0.
+   */
+  coverage?: InstanceCoverage;
 }
 
 /**
@@ -273,6 +279,8 @@ export interface SalesDay {
 
 export type SalesSection =
   | { status: "no_data"; note: string }
+  /** Nothing that sells is connected, or what is connected hasn't synced: no figures, not 0. */
+  | { status: "not_connected" | "not_synced"; note: string }
   | {
       status: "ok" | "partial";
       day: SalesDay;
@@ -335,18 +343,26 @@ export interface DailyBrief {
   moreWaiting: number;
   /** The day's sales pace, when the instance worked it out and has sales. */
   pace?: BriefPace;
-  /** New inquiries: leads past their reply time, waiting, and gone quiet, as of when the brief was built. Absent without a lead desk. */
-  leads?: LeadDeskSummary;
-  /** How the store is turning inquiries into sales, when it has had leads in the last 56 days. Absent without a lead desk. */
-  leadScorecard?: BriefLeadScorecard;
-  /** Today's money list: the top entries most likely to bring in revenue and the value at stake on the whole list, as of when the brief was built. */
-  moneyList?: BriefMoneyList;
-  /** Custom deals: the last 30 days in a line and the top follow-ups, when the store has had custom deals in the last 180 days or has one to follow up. */
-  customFunnel?: BriefCustomFunnel;
-  /** Which marketing brings in sales, when there is ad spend, online orders or email in the last 56 days. */
-  marketing?: BriefMarketingReturn;
-  /** Which pieces to push, fix and restock online, when there are GA4 product views or online sales. */
-  products?: BriefProductPerformance;
+  /**
+   * New inquiries: leads past their reply time, waiting, and gone quiet, as of when the brief was built. Absent without
+   * a lead desk; null when nothing that brings leads in is connected or synced (see coverage).
+   */
+  leads?: LeadDeskSummary | null;
+  /** How the store is turning inquiries into sales, when it has had leads in the last 56 days. Absent without a lead desk; null when not connected. */
+  leadScorecard?: BriefLeadScorecard | null;
+  /** Today's money list: the top entries most likely to bring in revenue and the value at stake on the whole list, as of when the brief was built. Null when not connected. */
+  moneyList?: BriefMoneyList | null;
+  /** Custom deals: the last 30 days in a line and the top follow-ups, when the store has had custom deals in the last 180 days or has one to follow up. Null when not connected. */
+  customFunnel?: BriefCustomFunnel | null;
+  /** Which marketing brings in sales, when there is ad spend, online orders or email in the last 56 days. Null when not connected. */
+  marketing?: BriefMarketingReturn | null;
+  /** Which pieces to push, fix and restock online, when there are GA4 product views or online sales. Null when not connected. */
+  products?: BriefProductPerformance | null;
+  /**
+   * Which systems feed each section and how their syncs stand: not connected, connected but not synced (or failed,
+   * or stale), or connected and synced. Absent when the server didn't give it. See docs/coverage.md.
+   */
+  coverage?: Record<FeedId, FeedCoverage>;
   /** The brief as plain text, for a log line or a webhook. */
   text: string;
 }
@@ -460,10 +476,14 @@ export function salesDay(date: string, timeZone: string, input: BriefEvents): Sa
 }
 
 function salesSection(input: DailyBriefInput): SalesSection {
+  const coverage = input.coverage?.feeds.sales;
+  // Nothing that sells is connected, or nothing connected has synced: no figures, and never 0.
+  if (coverage && !coverage.shown) return { status: withheldStatus(coverage), note: coverage.text };
   const day = salesDay(input.date, input.timeZone, input.day);
   const lastWeek = salesDay(addDays(input.date, -7), input.timeZone, input.lastWeek);
   const seen = (d: SalesDay) => d.totals.sales + d.totals.refunds + d.uncounted.eventIds.length > 0;
-  if (!seen(day) && !seen(lastWeek) && !input.lastSaleBefore) {
+  // Connected and synced with no sales yet is a real 0, so the figures stand.
+  if (!seen(day) && !seen(lastWeek) && !input.lastSaleBefore && !coverage) {
     return {
       status: "no_data",
       note: "No sales have synced into this instance yet, so there are no sales figures to report. Connect a point of sale or online store to see them here.",
@@ -631,14 +651,21 @@ function render(brief: Omit<DailyBrief, "text">): string {
   const lines = [`Daily brief for ${brief.date} (${brief.timeZone})`];
   const sync = brief.sync.known ? brief.sync.problems : [];
   const syncLine = (p: SyncProblem) => `- ${p.system} ${p.detail}${p.at ? ` (${p.at})` : ""}.`;
+  const coverage = brief.coverage;
+  const connectedBlock = () => (coverage ? ["", "What is connected", ...Object.values(coverage).map((c) => `- ${c.text}`)] : []);
   if (!brief.hasData) {
     lines.push("", "This instance has no synced data yet: no sales, no open recommendations and no successful sync. There is nothing to report, so no figures are shown.");
+    lines.push(...connectedBlock());
     if (sync.length) lines.push("", "Sync", ...sync.map(syncLine));
     return lines.join("\n");
   }
+  /** A section whose figures are withheld: its heading and the coverage line, in place of a 0. */
+  const withheld = (heading: string, feed: FeedId, value: unknown) => {
+    if (value === null && coverage) lines.push("", heading, coverage[feed].text);
+  };
   lines.push("", "Sales");
   const s = brief.sales;
-  if (s.status === "no_data") lines.push(s.note);
+  if ("note" in s) lines.push(s.note);
   else {
     lines.push(`${s.day.date}: ${figuresText(s.day.totals)}.`);
     lines.push(`${s.lastWeek.date}, same day last week: ${figuresText(s.lastWeek.totals)}.`);
@@ -653,24 +680,35 @@ function render(brief: Omit<DailyBrief, "text">): string {
   }
   if (brief.pace) lines.push("", "Sales pace", brief.pace.summary);
   if (brief.moneyList) lines.push("", `Money list for ${brief.moneyList.date}: about ${dollars(brief.moneyList.totalValueCents)} at stake`, brief.moneyList.text);
+  withheld("Money list", "money_list", brief.moneyList);
   lines.push("", "Unusual");
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
   lines.push(...sync.map(syncLine));
   if (brief.leads) lines.push("", "Leads", brief.leads.text);
+  withheld("Leads", "leads", brief.leads);
   if (brief.leadScorecard) lines.push("", brief.leadScorecard.weekly ? "Lead scorecard, weekly" : "Lead scorecard", brief.leadScorecard.text);
   if (brief.customFunnel) lines.push("", "Custom deals", brief.customFunnel.text);
+  withheld("Custom deals", "custom_deals", brief.customFunnel);
   if (brief.marketing) lines.push("", brief.marketing.weekly ? "Marketing return, weekly" : "Marketing return", brief.marketing.text);
+  withheld("Marketing return", "marketing", brief.marketing);
   if (brief.products) lines.push("", "Online products", brief.products.text);
+  withheld("Online products", "products", brief.products);
   lines.push("", "Waiting on you");
   if (!brief.waiting.length) lines.push("No open recommendations.");
   lines.push(...brief.waiting.map(findingText));
   if (brief.moreWaiting) lines.push(`and ${brief.moreWaiting} more.`);
   if (brief.sync.known && brief.sync.reasoning) lines.push("", brief.sync.reasoning.detail);
+  lines.push(...connectedBlock());
   return lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------
+
+/** A section as the brief carries it: present, null when withheld, left out when absent. */
+function withSection<K extends string, T>(key: K, value: T | null | undefined): Partial<Record<K, T | null>> {
+  return value === undefined ? {} : ({ [key]: value } as Partial<Record<K, T | null>>);
+}
 
 /** Builds the brief for one store day. Pure: the same input always gives the same brief. */
 export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
@@ -683,7 +721,11 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
   const sync = syncSection(input.sync, input.generatedAt);
   // A failed, skipped or not-yet-run connector has brought nothing in; a healthy or merely stale one has.
   const synced = sync.known && (sync.healthy.length > 0 || sync.problems.some((p) => p.problem === "stale"));
-  const leadCount = input.leads ? Object.values(input.leads.counts).reduce((n, c) => n + c, 0) : 0;
+  const cov = input.coverage?.feeds;
+  /** A section nothing connected feeds is null, never a 0; one with coverage shown stands as it was worked out. */
+  const gate = <T>(feed: FeedId, value: T | undefined): T | null | undefined => (cov && !cov[feed].shown ? null : value);
+  const leadsIn = gate("leads", input.leads);
+  const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
   const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.marketing !== undefined || input.products !== undefined;
   const brief = {
@@ -698,13 +740,14 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     waiting: others.slice(0, BRIEF_WAITING_SHOWN),
     moreWaiting: Math.max(0, others.length - BRIEF_WAITING_SHOWN),
     // Pace is shown only beside sales figures: with no sales there is no normal to compare with.
-    ...(input.pace && sales.status !== "no_data" && input.pace.report.status !== "no_data" ? { pace: input.pace } : {}),
-    ...(input.leads ? { leads: input.leads } : {}),
-    ...(input.leadScorecard ? { leadScorecard: input.leadScorecard } : {}),
-    ...(input.moneyList ? { moneyList: input.moneyList } : {}),
-    ...(input.customFunnel ? { customFunnel: input.customFunnel } : {}),
-    ...(input.marketing ? { marketing: input.marketing } : {}),
-    ...(input.products ? { products: input.products } : {}),
+    ...(input.pace && !("note" in sales) && input.pace.report.status !== "no_data" ? { pace: input.pace } : {}),
+    ...(leadsIn !== undefined ? { leads: leadsIn } : {}),
+    ...withSection("leadScorecard", gate("leads", input.leadScorecard)),
+    ...withSection("moneyList", gate("money_list", input.moneyList)),
+    ...withSection("customFunnel", gate("custom_deals", input.customFunnel)),
+    ...withSection("marketing", gate("marketing", input.marketing)),
+    ...withSection("products", gate("products", input.products)),
+    ...(cov ? { coverage: cov } : {}),
   };
   return { ...brief, text: render(brief) };
 }

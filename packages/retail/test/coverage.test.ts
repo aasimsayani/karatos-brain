@@ -1,0 +1,189 @@
+import { describe, expect, it } from "vitest";
+import { INTEGRATIONS } from "@karatos/core";
+import {
+  ASK_EVENT_TYPES,
+  BRIEF_SALE_TYPES,
+  COVERAGE_KEEP_KEYS,
+  COVERAGE_STALE_HOURS,
+  COVERAGE_WEBHOOK_QUIET_DAYS,
+  CUSTOM_FUNNEL_SIGNAL_KINDS,
+  coverageMissing,
+  coverageSnapshot,
+  FEED_IDS,
+  FEEDS,
+  feedCoverage,
+  instanceCoverage,
+  MARKETING_AD_TYPES,
+  MARKETING_ANALYTICS_TYPES,
+  MARKETING_EMAIL_TYPES,
+  MARKETING_SALE_TYPES,
+  MONEY_SOURCE_GROUPS,
+  MONEY_SOURCES,
+  notConnectedText,
+  PRODUCT_ANALYTICS_TYPES,
+  PRODUCT_SALE_TYPES,
+  SOURCE_GROUPS,
+  sourceStatus,
+  withhold,
+  withheldStatus,
+  type CoverageFacts,
+} from "../src/index.js";
+
+/** Coverage: not connected, connected but not synced (failed, stale), and connected and synced. Every id is made up. */
+
+const NOW = "2026-11-18T15:00:00.000Z";
+const hoursAgo = (h: number) => new Date(Date.parse(NOW) - h * 3_600_000).toISOString();
+const facts = (over: Partial<CoverageFacts> = {}): CoverageFacts => ({ now: NOW, enabled: [], scheduled: [], skipped: [], webhooks: [], runs: [], imported: {}, ...over });
+
+describe("which systems feed what", () => {
+  it("names only integrations the catalog knows, each built", () => {
+    for (const group of Object.values(SOURCE_GROUPS)) {
+      expect(group.integrations.length).toBeGreaterThan(0);
+      for (const id of group.integrations) expect(INTEGRATIONS.find((i) => i.id === id)?.status, `${group.id}: ${id}`).toBe("built");
+    }
+    for (const feed of Object.values(FEEDS)) for (const g of feed.groups) expect(SOURCE_GROUPS[g]).toBeDefined();
+  });
+
+  it("reads the event types the reports themselves read", () => {
+    expect([...FEEDS.sales.eventTypes]).toEqual([...BRIEF_SALE_TYPES]);
+    expect([...FEEDS.leads.eventTypes]).toEqual([...ASK_EVENT_TYPES.leads]);
+    expect([...FEEDS.leads.eventTypes]).toEqual([...ASK_EVENT_TYPES.lead_scorecard]);
+    expect(new Set(FEEDS.marketing.eventTypes)).toEqual(new Set([...MARKETING_AD_TYPES, ...MARKETING_SALE_TYPES, ...MARKETING_ANALYTICS_TYPES, ...MARKETING_EMAIL_TYPES]));
+    expect(new Set(FEEDS.products.eventTypes)).toEqual(new Set([...PRODUCT_ANALYTICS_TYPES, ...PRODUCT_SALE_TYPES]));
+    for (const t of ASK_EVENT_TYPES.custom_funnel) expect(FEEDS.custom_deals.eventTypes).toContain(t);
+    expect(CUSTOM_FUNNEL_SIGNAL_KINDS.length).toBeGreaterThan(0);
+  });
+
+  it("maps every money list source but the ones fed by records sent in", () => {
+    const unmapped = MONEY_SOURCES.filter((s) => !Object.hasOwn(MONEY_SOURCE_GROUPS, s));
+    expect(unmapped.sort()).toEqual(["appraisal_update", "occasion"]);
+    for (const groups of Object.values(MONEY_SOURCE_GROUPS)) for (const g of groups) expect(FEEDS.money_list.groups).toContain(g);
+  });
+});
+
+describe("one system's state", () => {
+  it("is not connected when not turned on, or turned on but neither syncing nor taking webhooks", () => {
+    expect(sourceStatus("shopify", facts())).toBeNull();
+    expect(sourceStatus("shopify", facts({ enabled: ["shopify"], skipped: [{ id: "shopify", reason: "missing SHOPIFY_SHOP_DOMAIN" }] }))).toBeNull();
+  });
+
+  it("is not synced while scheduled with no finished run and no import", () => {
+    expect(sourceStatus("shopify", facts({ enabled: ["shopify"], scheduled: ["shopify"] }))).toMatchObject({ state: "not_synced", via: "sync", everSynced: false, lastAt: null });
+  });
+
+  it("is synced after a restart when its import finished before it", () => {
+    expect(sourceStatus("shopify", facts({ enabled: ["shopify"], scheduled: ["shopify"], imported: { shopify: hoursAgo(100) } }))).toMatchObject({ state: "synced", everSynced: true, lastAt: hoursAgo(100) });
+  });
+
+  it("is synced, stale or failed by its last run", () => {
+    const base = { enabled: ["shopify"], scheduled: ["shopify"], imported: { shopify: hoursAgo(200) } };
+    expect(sourceStatus("shopify", facts({ ...base, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(1) }] }))).toMatchObject({ state: "synced", lastAt: hoursAgo(1) });
+    expect(sourceStatus("shopify", facts({ ...base, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(COVERAGE_STALE_HOURS) }] }))?.state).toBe("synced");
+    expect(sourceStatus("shopify", facts({ ...base, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(COVERAGE_STALE_HOURS + 1) }] }))).toMatchObject({ state: "stale", everSynced: true });
+    // A long interval moves the line: twice SYNC_INTERVAL_MINUTES.
+    expect(sourceStatus("shopify", facts({ ...base, syncIntervalMinutes: 1800, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(50) }] }))?.state).toBe("synced");
+    expect(sourceStatus("shopify", facts({ ...base, syncIntervalMinutes: 1800, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(61) }] }))?.state).toBe("stale");
+    const failed = sourceStatus("shopify", facts({ ...base, runs: [{ id: "shopify", outcome: "failed", finishedAt: hoursAgo(2), error: "HttpError: 401" }] }));
+    expect(failed).toMatchObject({ state: "sync_failed", everSynced: true });
+    expect(failed?.detail).toBe("Shopify's last sync failed 2 hours ago: HttpError: 401, so its figures may be behind");
+  });
+
+  it("has never synced when its first sync failed", () => {
+    const s = sourceStatus("shopify", facts({ enabled: ["shopify"], scheduled: ["shopify"], runs: [{ id: "shopify", outcome: "failed", finishedAt: hoursAgo(0.5) }] }));
+    expect(s).toMatchObject({ state: "sync_failed", everSynced: false });
+    expect(s?.detail).toBe("Shopify is connected, but its first sync failed within the hour, so there are no figures from it yet");
+  });
+
+  it("goes by accepted deliveries for a webhook-only system, the readiness report's quiet rule", () => {
+    const base = { enabled: ["custom_forms"], webhooks: ["custom_forms"] };
+    expect(sourceStatus("custom_forms", facts(base))).toMatchObject({ state: "synced", via: "webhooks", everSynced: true });
+    expect(sourceStatus("custom_forms", facts({ ...base, webhookHealth: null }))?.state).toBe("synced");
+    expect(sourceStatus("custom_forms", facts({ ...base, webhookHealth: [] }))).toMatchObject({ state: "not_synced", everSynced: false });
+    expect(sourceStatus("custom_forms", facts({ ...base, webhookHealth: [{ integration: "custom_forms", lastAcceptedAt: null }] }))?.state).toBe("not_synced");
+    expect(sourceStatus("custom_forms", facts({ ...base, webhookHealth: [{ integration: "custom_forms", lastAcceptedAt: hoursAgo(3) }] }))).toMatchObject({ state: "synced", lastAt: hoursAgo(3) });
+    const quiet = sourceStatus("custom_forms", facts({ ...base, webhookHealth: [{ integration: "custom_forms", lastAcceptedAt: hoursAgo(COVERAGE_WEBHOOK_QUIET_DAYS * 24 + 1) }] }));
+    expect(quiet).toMatchObject({ state: "stale", everSynced: true });
+    expect(quiet?.detail).toContain("may not be registered");
+    expect(sourceStatus("custom_forms", facts({ ...base, webhookHealth: [{ integration: "custom_forms", lastAcceptedAt: hoursAgo(COVERAGE_WEBHOOK_QUIET_DAYS * 24 - 1) }] }))?.state).toBe("synced");
+  });
+});
+
+describe("a set of figures", () => {
+  it("is not connected, with every kind of system that would feed it named", () => {
+    const c = feedCoverage("leads", facts());
+    expect(c).toMatchObject({ feed: "leads", state: "not_connected", shown: false, connected: [] });
+    expect(c.notConnected.map((n) => n.label)).toEqual(["lead forms", "Quo", "booking", "messages"]);
+    expect(c.notConnected[1]).toEqual({ group: "phone", label: "Quo", integrations: ["openphone", "ringcentral", "twilio"] });
+    expect(c.text).toBe("Leads: not connected: lead forms, Quo, booking, messages. No figure is shown, not 0: nothing that would count it is connected.");
+    expect(notConnectedText(c.notConnected)).toBe("not connected: lead forms, Quo, booking, messages");
+    expect(c.missing).toEqual(["Not connected: lead forms, Quo, booking, messages: connect one to see its figures here; until then they are unknown, not 0."]);
+    expect(withheldStatus(c)).toBe("not_connected");
+  });
+
+  it("is connected but not synced: no figure yet", () => {
+    const c = feedCoverage("sales", facts({ enabled: ["shopify"], scheduled: ["shopify"] }));
+    expect(c).toMatchObject({ state: "not_synced", shown: false });
+    expect(c.notConnected.map((n) => n.group)).toEqual(["pos"]);
+    expect(c.text).toBe("Orders and sales: connected, not synced yet: Shopify is connected, but hasn't finished a sync yet, so there are no figures from it yet. No figure is shown, not 0. Also not connected: point of sale.");
+    expect(withheldStatus(c)).toBe("not_synced");
+  });
+
+  it("is connected and synced: a 0 is a real 0", () => {
+    const c = feedCoverage("sales", facts({ enabled: ["shopify", "square"], scheduled: ["shopify", "square"], imported: { shopify: hoursAgo(5), square: hoursAgo(5) }, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(1) }, { id: "square", outcome: "succeeded", finishedAt: hoursAgo(2) }] }));
+    expect(c).toMatchObject({ state: "synced", shown: true, notConnected: [], missing: [] });
+    expect(c.text).toBe("Orders and sales: connected and synced (Shopify, Square), so a 0 is a real 0.");
+  });
+
+  it("takes the best of what feeds it, and names the rest", () => {
+    const c = feedCoverage("sales", facts({ enabled: ["shopify", "square"], scheduled: ["shopify", "square"], imported: { shopify: hoursAgo(5) }, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(1) }, { id: "square", outcome: "failed", finishedAt: hoursAgo(1), error: "timeout" }] }));
+    expect(c).toMatchObject({ state: "synced", shown: true });
+    expect(c.connected.map((s) => [s.id, s.state])).toEqual([["shopify", "synced"], ["square", "sync_failed"]]);
+    expect(c.text).toBe("Orders and sales: connected and synced (Shopify), so a 0 is a real 0. Square is connected, but its first sync failed 1 hour ago: timeout, so there are no figures from it yet.");
+    expect(c.missing).toEqual(["Square is connected, but its first sync failed 1 hour ago: timeout, so there are no figures from it yet."]);
+  });
+
+  it("is stale, or failed after it synced, with the figures shown and said to be behind", () => {
+    const stale = feedCoverage("sales", facts({ enabled: ["shopify"], scheduled: ["shopify"], imported: { shopify: hoursAgo(80) }, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(30) }] }));
+    expect(stale).toMatchObject({ state: "stale", shown: true });
+    expect(stale.text).toBe("Orders and sales: connected, sync stale: Shopify last synced 30 hours ago, more than 24 hours ago, so its figures may be behind. Also not connected: point of sale.");
+    const failed = feedCoverage("sales", facts({ enabled: ["shopify"], scheduled: ["shopify"], imported: { shopify: hoursAgo(80) }, runs: [{ id: "shopify", outcome: "failed", finishedAt: hoursAgo(3) }] }));
+    expect(failed).toMatchObject({ state: "sync_failed", shown: true });
+    expect(failed.text).toBe("Orders and sales: connected, last sync failed: Shopify's last sync failed 3 hours ago, so its figures may be behind. Also not connected: point of sale.");
+    const never = feedCoverage("sales", facts({ enabled: ["shopify"], scheduled: ["shopify"], runs: [{ id: "shopify", outcome: "failed", finishedAt: hoursAgo(3) }] }));
+    expect(never).toMatchObject({ state: "sync_failed", shown: false });
+    expect(never.text).toContain("No figure is shown, not 0.");
+  });
+
+  it("counts records sent another way as connected", () => {
+    const c = feedCoverage("sales", facts({ latest: { sales: { source: "manual", occurredAt: hoursAgo(4) } } }));
+    expect(c).toMatchObject({ state: "synced", shown: true });
+    expect(c.connected).toEqual([{ id: "manual", name: "manual", state: "synced", via: "events", everSynced: true, lastAt: hoursAgo(4), detail: "records from manual have come into the instance" }]);
+    // From a connector already listed, it adds nothing.
+    const listed = feedCoverage("sales", facts({ enabled: ["shopify"], scheduled: ["shopify"], latest: { sales: { source: "shopify", occurredAt: hoursAgo(4) } } }));
+    expect(listed.connected.map((s) => [s.id, s.state])).toEqual([["shopify", "not_synced"]]);
+    expect(listed.shown).toBe(false);
+  });
+
+  it("works every feed out, and gives the agents a snapshot", () => {
+    const all = instanceCoverage(facts({ enabled: ["shopify"], scheduled: ["shopify"], imported: { shopify: hoursAgo(5) } }));
+    expect(Object.keys(all.feeds)).toEqual(FEED_IDS);
+    expect(all.feeds.sales.state).toBe("synced");
+    expect(all.feeds.leads.state).toBe("not_connected");
+    expect(all.text.split("\n")[0]).toContain("a figure that is not connected is unknown, never 0");
+    expect(all.text).toContain("- Leads: not connected: lead forms, Quo, booking, messages.");
+    expect(coverageSnapshot(all.feeds)).toBe(all.text);
+  });
+
+  it("missing names only what isn't connected or synced", () => {
+    expect(coverageMissing({ connected: [], notConnected: [] })).toEqual([]);
+  });
+});
+
+describe("withholding figures", () => {
+  it("makes every number null but settings, and keeps words and lists", () => {
+    const report = { status: "ok", count: 0, total: 5, settings: { alertShare: 0.5 }, rates: { a: { rate: 0.2 } }, replyTargetHours: 2, days: 7, nested: { leads: 0, share: null, label: "x", list: [{ n: 1, id: "a" }] }, text: "t" };
+    expect(withhold(report)).toEqual({ status: "ok", count: null, total: null, settings: { alertShare: 0.5 }, rates: { a: { rate: 0.2 } }, replyTargetHours: 2, days: 7, nested: { leads: null, share: null, label: "x", list: [{ n: null, id: "a" }] }, text: "t" });
+    expect(withhold({ a: 1 }, new Set(["a"]))).toEqual({ a: 1 });
+    expect(COVERAGE_KEEP_KEYS.has("settings")).toBe(true);
+  });
+});

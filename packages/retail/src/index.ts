@@ -38,6 +38,7 @@ export * from "./marketing-return.js";
 export * from "./product-performance.js";
 export * from "./custom-funnel.js";
 export * from "./durable-history.js";
+export * from "./coverage.js";
 export {
   DEFAULT_PAYOUT_SCHEDULE_DAYS,
   money,

@@ -205,10 +205,13 @@ describe("main: the running instance", () => {
     const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.stage ? `${s.setting}:${s.stage}` : s.setting, s.current]));
     expect(current).toMatchObject({ AWAITING_REPLY_HOURS: 3, "BENCH_STAGE_LIMIT_DAYS:casting": 1, "BENCH_STAGE_LIMIT_DAYS:design": 7, BENCH_METAL_LOSS_PERCENT: 5 });
     expect((await fetch(`http://127.0.0.1:${port}/v1/thresholds/suggestions`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
-    // Sales pace reads the store's calendar; with no sale synced it says so, and it is the instance key's alone.
-    const pace = (await (await fetch(`http://127.0.0.1:${port}/v1/sales/pace`, { headers: instance })).json()) as { pace: { status: string; timeZone: string; settings: { alertShare: number } } };
+    // Sales pace reads the store's calendar; with no store or point of sale connected it says so, with no figure, and it
+    // is the instance key's alone.
+    const pace = (await (await fetch(`http://127.0.0.1:${port}/v1/sales/pace`, { headers: instance })).json()) as { pace: { status: string; timeZone: string; settings: { alertShare: number }; text: string }; coverage: { state: string } };
     // SALES_PACE_ALERT_PERCENT=40 is set by a block below while the file is collected.
-    expect(pace.pace).toMatchObject({ status: "no_data", timeZone: "America/Phoenix", settings: { alertShare: 0.4 } });
+    expect(pace.pace).toMatchObject({ status: "not_connected", timeZone: "America/Phoenix", settings: { alertShare: 0.4 } });
+    expect(pace.coverage.state).toBe("not_connected");
+    expect(pace.pace.text).toContain("not connected: Shopify, point of sale");
     expect((await fetch(`http://127.0.0.1:${port}/v1/sales/pace`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
   });
 });

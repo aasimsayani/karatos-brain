@@ -34,6 +34,7 @@ import { createMoneyList, moneyListContext } from "./money-list.js";
 import { createCustomFunnel, customFunnelContext } from "./custom-funnel.js";
 import { combinedContext, marketingReturnContext, readBriefMarketing, readMarketingReturn } from "./marketing-return.js";
 import { productPerformanceContext, productsForMoneyList, readBriefProducts, readProductPerformance } from "./product-performance.js";
+import { coverageContext, coveredContext, createCoverageReader } from "./coverage.js";
 
 const startedAt = new Date();
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -240,6 +241,20 @@ void webhookHealth.load().then((records) => {
   for (const r of records) pings.restore(r.integration, r.earlySyncs.map((t) => Date.parse(t)));
 });
 
+// Coverage: which systems feed each report and how their syncs stand, from the settings, the runner's last runs, the
+// import checkpoints and webhook delivery health, so a figure nothing connected could count is "not connected", never 0.
+const coverage = createCoverageReader({
+  memory,
+  organizationId: config.ORGANIZATION_ID,
+  enabled: config.ENABLED_INTEGRATIONS,
+  scheduled: connectors.map((c) => c.id),
+  skipped,
+  webhooks: Object.keys(webhooks.receivers),
+  syncStatus: () => sync.latest(),
+  webhookHealth: webhookHealthStore,
+  syncIntervalMinutes: config.SYNC_INTERVAL_MINUTES,
+});
+
 // What the daily brief knows about syncing: which connectors run, how each last went, which are turned on but not
 // syncing, and when reasoning last refreshed the findings.
 const briefSync = () => ({ scheduled: connectors.map((c) => c.id), statuses: sync.latest(), skipped, reasoning: reasoning.status() });
@@ -289,12 +304,14 @@ const agentRuntime =
         // A request about ads, campaigns or marketing gets marketing return beside it, one about bringing in money the money list,
         // one about custom deals or quotes the custom deal funnel, and one about which pieces to push or what sells online
         // product performance, read-only.
+        // Every request gets what is connected first, and a report nothing connected feeds is replaced by that line.
         context: combinedContext(
-          leadDeskContext(leadDesk),
-          marketingReturnContext(() => readMarketingReturn(marketingSources)),
-          moneyListContext(moneyList),
-          customFunnelContext(customFunnel),
-          productPerformanceContext(() => readProductPerformance(productSources)),
+          coverageContext(coverage),
+          coveredContext("leads", coverage, leadDeskContext(leadDesk)),
+          coveredContext("marketing", coverage, marketingReturnContext(() => readMarketingReturn(marketingSources))),
+          coveredContext("money_list", coverage, moneyListContext(moneyList)),
+          coveredContext("custom_deals", coverage, customFunnelContext(customFunnel)),
+          coveredContext("products", coverage, productPerformanceContext(() => readProductPerformance(productSources))),
         ),
       })
     : null;
@@ -382,6 +399,8 @@ const server = createServer(
     marketing: { noSalesDays: config.MARKETING_NO_SALES_DAYS, storeHours },
     // GET /v1/products/performance, the brief's Online products section and product questions: PRODUCT_COVER_DAYS.
     products: { coverDays: config.PRODUCT_COVER_DAYS },
+    // Every report's counts: "not connected: …" when nothing that feeds them is connected or synced, a real 0 otherwise.
+    coverage,
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
@@ -473,7 +492,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), customFunnel: () => customFunnel.brief(), products: () => readBriefProducts(productSources) }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), customFunnel: () => customFunnel.brief(), products: () => readBriefProducts(productSources), coverage }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

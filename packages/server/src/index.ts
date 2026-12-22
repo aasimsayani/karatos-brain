@@ -36,3 +36,4 @@ export * from "./custom-funnel.js";
 export * from "./marketing-return.js";
 export * from "./product-performance.js";
 export * from "./agent-checkins.js";
+export * from "./coverage.js";

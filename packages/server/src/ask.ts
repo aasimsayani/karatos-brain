@@ -1,6 +1,7 @@
 import type { DocSearchHit, FileSearchHit, StoredEvent } from "@karatos/core";
 import {
   answerQuestion,
+  ASK_INTENT_FEEDS,
   ASK_DOC_PASSAGES,
   ASK_EVENT_TYPES,
   ASK_FILES_SHOWN,
@@ -70,6 +71,11 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (route.kind !== "intent") return answerQuestion(question, route, data);
 
   const { intent, period } = route;
+  // Which systems feed this intent's figures: not connected answers with no figure, synced with nothing is a real 0.
+  const feed = ASK_INTENT_FEEDS[intent];
+  const coverage = feed && sources.coverage ? (await sources.coverage().catch(() => null))?.feeds[feed] : undefined;
+  if (coverage) data.coverage = coverage;
+  if (coverage && !coverage.shown) return answerQuestion(question, route, data);
   // "How do I…" and "where is…" are answered from the documentation, when the instance can search it.
   // "Find the … file about …" is answered from the business's files, searched by what the question says the file is about.
   if (intent === "files") {
