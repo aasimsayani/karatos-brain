@@ -21,11 +21,13 @@ import {
   type ReviewDesk,
   type MarketingReturn,
   type ProductPerformance,
+  type CatalogGaps,
   type AppointmentDesk,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
 import { readMarketingReturn } from "./marketing-return.js";
 import { readProductPerformance } from "./product-performance.js";
+import { readCatalogGaps } from "./catalog-gaps.js";
 import { readSalesPace } from "./sales-pace.js";
 
 /**
@@ -51,6 +53,8 @@ export interface AskSources extends BriefSources {
   marketingReport?: () => Promise<MarketingReturn>;
   /** The product performance report as of now, for "which products should we push?". Absent: worked out from the store with the defaults. */
   productReport?: () => Promise<ProductPerformance>;
+  /** The catalog gaps report as of now, for "what's not on the website?". Absent: worked out from the store with the defaults. */
+  catalogReport?: () => Promise<CatalogGaps>;
   /** The appointment desk as of now, for "who's coming in today?". Absent: the answer says there is none. */
   appointmentReport?: () => Promise<AppointmentDesk>;
 }
@@ -141,6 +145,11 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "product_performance") {
     const products = await (sources.productReport ? sources.productReport() : readProductPerformance({ memory, organizationId, timeZone, now: () => now }));
     return answerQuestion(question, route, { ...data, products });
+  }
+
+  if (intent === "catalog_gaps") {
+    const catalog = await (sources.catalogReport ? sources.catalogReport() : readCatalogGaps({ memory, organizationId, timeZone, now: () => now }));
+    return answerQuestion(question, route, { ...data, catalog });
   }
 
   if (intent === "sync_health") return answerQuestion(question, route, { ...data, ...(sources.sync ? { sync: sources.sync() } : {}) });

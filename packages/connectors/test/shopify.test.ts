@@ -26,8 +26,10 @@ import {
   orderEvents,
   parseShopifyCursor,
   paymentMethod,
+  listingFacts,
   productEvents,
   restOrder,
+  restProduct,
   shopifyClient,
   shopifyConnector,
   shopifyWebhookEvents,
@@ -190,6 +192,52 @@ describe("Shopify normalizers", () => {
   });
 });
 
+describe("Shopify listing facts for catalog gaps", () => {
+  const base = { id: "gid://shopify/Product/8002", title: "Test Band", status: "ACTIVE", vendor: null, productType: null, tags: [], updatedAt: "2026-01-04T12:00:00Z", variants: { nodes: [] } };
+
+  it("read whether a product is on the online store, how many photos it has and whether it has a description", () => {
+    expect(listingFacts({ ...base, onlineStoreUrl: "https://example-store.myshopify.com/products/test-band", mediaCount: { count: 3 }, description: "A plain band" })).toEqual({ published: true, imageCount: 3, described: true });
+    // Shopify gives no online store URL for a product that isn't published to the Online Store.
+    expect(listingFacts({ ...base, onlineStoreUrl: null, mediaCount: { count: 0 }, description: "" })).toEqual({ published: false, imageCount: 0, described: false });
+    expect(listingFacts({ ...base, onlineStoreUrl: "  ", mediaCount: null, description: " \n " })).toEqual({ published: false, described: false });
+    expect(listingFacts({ ...base, mediaCount: { count: -1 } })).toEqual({});
+    expect(listingFacts({ ...base, mediaCount: { count: 1.5 } })).toEqual({});
+    expect(listingFacts({ ...base, description: null })).toEqual({ described: false });
+    // A record read before these were asked for says nothing about them.
+    expect(listingFacts(base)).toEqual({});
+  });
+
+  it("keep the facts on the product event, never the URL or the description", () => {
+    const [product] = productEvents({ ...base, onlineStoreUrl: "https://example-store.myshopify.com/products/test-band", mediaCount: { count: 1 }, description: "A plain band in fourteen karat gold" }, RECEIVED);
+    expect(product!.payload).toMatchObject({ published: true, imageCount: 1, described: true });
+    expect(JSON.stringify(product!.payload)).not.toContain("example-store.myshopify.com");
+    expect(JSON.stringify(product!.payload)).not.toContain("plain band");
+  });
+
+  it("ask for them in the products query, and nothing that writes", () => {
+    const q = SHOPIFY_QUERIES.products.query;
+    expect(q).toContain("onlineStoreUrl");
+    expect(q).toContain("mediaCount { count }");
+    expect(q).toContain("description(truncateAt: 40)");
+    expect(q).not.toMatch(/\bmutation\b|publish|bodyHtml|descriptionHtml/);
+  });
+
+  it("read the same facts from a products webhook's REST shape", () => {
+    const rest = { id: 8003, title: "Test Pendant", status: "active", updated_at: "2026-01-04T12:00:00Z", variants: [] };
+    const facts = (payload: Record<string, unknown>) => {
+      const [e] = shopifyWebhookEvents({ topic: "products/update", payload }, RECEIVED);
+      const { published, imageCount, described } = e!.payload as Record<string, unknown>;
+      return { published, imageCount, described };
+    };
+    expect(facts({ ...rest, published_at: "2026-01-02T10:00:00Z", images: [{ id: 1 }, { id: 2 }], body_html: "<p>A <strong>heart</strong> pendant</p>" })).toEqual({ published: true, imageCount: 2, described: true });
+    // Unpublished from the Online Store, no images, and a description that is only markup.
+    expect(facts({ ...rest, published_at: null, images: [], body_html: "<p>&nbsp;</p><br/>" })).toEqual({ published: false, imageCount: 0, described: false });
+    expect(facts({ ...rest, body_html: null })).toEqual({ published: undefined, imageCount: undefined, described: false });
+    expect(facts(rest)).toEqual({ published: undefined, imageCount: undefined, described: undefined });
+    expect(restProduct({ ...rest, published_at: "2026-01-02T10:00:00Z" }).onlineStoreUrl).not.toBeNull();
+  });
+});
+
 describe("Shopify connector against recorded responses", () => {
   it("ships recordings that hold only synthetic data", () => {
     assertSynthetic(recordings);
@@ -231,6 +279,10 @@ describe("Shopify connector against recorded responses", () => {
     expect(types.filter((t) => t === "checkout.abandoned")).toHaveLength(2);
     expect(memory.events.filter((e) => e.type === "checkout.abandoned").map((e) => e.payload.checkoutId)).toEqual(["shopify:checkout:9001", "shopify:checkout:9002"]);
     expect(memory.events.filter((e) => e.type === "customer.profile_updated").every((e) => String(e.payload.customerId).startsWith("shopify:customer:"))).toBe(true);
+    // The recorded product carries its online store URL, media count and description: only the facts are kept.
+    const product = memory.events.find((e) => e.type === "product.updated" && e.payload.productId === "shopify:product:8001")!;
+    expect(product.payload).toMatchObject({ published: true, imageCount: 2, described: true });
+    expect(JSON.stringify(product.payload)).not.toMatch(/myshopify\.com|solitaire ring in/);
   });
 
   it("reads abandoned checkouts without their recovery link or contact details, and records a completed one again", async () => {

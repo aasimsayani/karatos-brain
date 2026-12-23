@@ -13,6 +13,7 @@ import { readDailyBrief, yesterdayIn } from "./brief.js";
 import { COVERAGE_ZERO_TEXT, coverMoneySources, coverReport, feedOf } from "./coverage.js";
 import { readBriefMarketing, readMarketingReturn, type MarketingSources } from "./marketing-return.js";
 import { readBriefProducts, readProductPerformance, type ProductSources } from "./product-performance.js";
+import { readBriefCatalog, readCatalogGaps, type CatalogSources } from "./catalog-gaps.js";
 import { paceDay, readSalesPace } from "./sales-pace.js";
 import { reasonNow, type ReasonPass } from "./reasoning.js";
 import { VerifyBusyError, type Verifier } from "./verify.js";
@@ -168,6 +169,12 @@ export interface BrainAppOptions {
    * with the defaults. Read-only. Instance key only. See docs/product-performance.md.
    */
   products?: { coverDays?: number };
+  /**
+   * Catalog gaps' settings, for GET /v1/catalog/gaps, the brief's Catalog gaps section and catalog questions to
+   * /v1/ask: CATALOG_GAP_MIN_CENTS. The report needs only the store's own events, so it answers without this, with the
+   * defaults. Read-only. Instance key only. See docs/catalog-gaps.md.
+   */
+  catalog?: { minCents?: number };
   /**
    * Which systems feed each report and how their syncs stand, read when a report is (see coverage.ts). Given, every
    * count the lead desk, the scorecard, sales pace, the money list, marketing return, the custom deal funnel, product
@@ -598,6 +605,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/marketing\/return$/, async () => [200, await ops.marketingReturn()]],
     // Instance key only: it is worked out from the store's own analytics, orders and stock.
     ["GET", /^\/v1\/products\/performance$/, async () => [200, await ops.productPerformance()]],
+    // Instance key only: it is worked out from the store's own catalog and stock.
+    ["GET", /^\/v1\/catalog\/gaps$/, async () => [200, await ops.catalogGaps()]],
     // Before /v1/leads/:id, which the same path would match. Instance key only: it is worked out from the store's own leads.
     [
       "GET",
@@ -739,6 +748,13 @@ export function brainOperations(options: BrainAppOptions) {
     ...(at ? { now: () => at } : options.brief?.now ? { now: options.brief.now } : {}),
     ...(options.products?.coverDays !== undefined ? { coverDays: options.products.coverDays } : {}),
   });
+  const catalogSources = (at?: Date): CatalogSources => ({
+    memory: options.memory,
+    organizationId: options.organizationId,
+    timeZone: timeZone(),
+    ...(at ? { now: () => at } : options.brief?.now ? { now: options.brief.now } : {}),
+    ...(options.catalog?.minCents !== undefined ? { minCents: options.catalog.minCents } : {}),
+  });
   const askSources = (): AskSources => ({
     memory: options.memory,
     organizationId: options.organizationId,
@@ -755,6 +771,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.appointments ? { appointmentReport: () => options.appointments!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
+    catalogReport: () => readCatalogGaps(catalogSources()),
     ...(options.coverage ? { coverage: options.coverage } : {}),
   });
   /** Each report's coverage, or undefined without a reader. */
@@ -809,6 +826,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.appointments ? { appointments: (day: string) => options.appointments!.brief(day) } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
+          catalog: () => readBriefCatalog(catalogSources(at)),
           ...(options.coverage ? { coverage: options.coverage } : {}),
         },
         date,
@@ -845,6 +863,15 @@ export function brainOperations(options: BrainAppOptions) {
     async productPerformance() {
       const [products, coverage] = await Promise.all([readProductPerformance(productSources(now())), feed("products")]);
       return { products: coverReport(products, coverage, COVERAGE_ZERO_TEXT.products), ...(coverage ? { coverage } : {}) };
+    },
+    /**
+     * What is in the case but not on the website, and what the website lists wrongly: per piece, the gap, its stock at
+     * retail and at cost, an estimate and a next step, with rollups by category and metal. Withheld, never 0, unless
+     * both a website store and a stock system are connected. Read-only: KaratOS never creates or edits a listing.
+     */
+    async catalogGaps() {
+      const [catalog, coverage] = await Promise.all([readCatalogGaps(catalogSources(now())), feed("catalog")]);
+      return { catalog: coverReport(catalog, coverage, COVERAGE_ZERO_TEXT.catalog), ...(coverage ? { coverage } : {}) };
     },
     ask: async (question: unknown) => ({ answer: await readAnswer(askSources(), questionFrom(question)) }),
     /** The lead desk's leads, latest first seen first, optionally of some statuses, with its summary and settings. Read-only toward customers. */

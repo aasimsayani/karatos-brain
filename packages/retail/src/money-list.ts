@@ -9,6 +9,7 @@ import { CUSTOM_FUNNEL_RATES, type CustomFollowUp, type CustomFollowUpKind, type
 import { leadKindWords, stableDigest } from "./lead-desk.js";
 import { REVIEW_LOW_REPLY_DAYS, REVIEW_RATES, REVIEW_VALUE_CENTS, type ReplyNeeded, type ReviewAsk, type ReviewRateName } from "./review-desk.js";
 import { PRODUCT_RATES, type ProductCallout } from "./product-performance.js";
+import { CATALOG_RATES, type CatalogGap, type CatalogRate } from "./catalog-gaps.js";
 import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from "./appointment-desk.js";
 import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
@@ -57,6 +58,8 @@ export const MONEY_SIGNAL_KINDS = [
 export const MONEY_SALE_SIGNAL_KINDS = ["sale.customer_purchase", "sale.line"] as const;
 /** The event type an answer about the money list is read from. */
 export const MONEY_SALE_TYPES = ["sale.completed"] as const;
+/** Catalog gaps of each kind the money list takes, most at stake first. */
+export const MONEY_CATALOG_TOP = 10;
 /** Events read for pieces and stock, and CRM deals. */
 export const MONEY_PRODUCT_TYPES = ["product.updated", "inventory.counted", "inventory.received"] as const;
 export const MONEY_DEAL_TYPES = ["crm.deal_updated"] as const;
@@ -116,6 +119,7 @@ export type MoneyRateName =
   | "dealClose"
   | "productPush"
   | "productRestock"
+  | "catalogOnlineSale"
   | "consultRebook"
   | "consultClose"
   | CustomRateName
@@ -135,6 +139,7 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   dealClose: { rate: 0.3, label: "of deals followed up near their close date close", from: "default" },
   productPush: PRODUCT_RATES.productPush,
   productRestock: PRODUCT_RATES.productRestock,
+  catalogOnlineSale: CATALOG_RATES.catalogOnlineSale,
   consultRebook: APPOINTMENT_RATES.consultRebook,
   consultClose: APPOINTMENT_RATES.consultClose,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
@@ -171,6 +176,8 @@ export const MONEY_SOURCES = [
   "review_reply",
   "product_push",
   "product_restock",
+  "catalog_unlisted",
+  "catalog_sold_out_online",
   "consult_rebook",
   "consult_follow_up",
 ] as const;
@@ -332,6 +339,12 @@ export interface MoneyListInput {
    * or null (or absent) when the instance has no GA4 or storefront data. Each is valued with the same named rate.
    */
   productPerformance?: { push: readonly ProductCallout[]; restock: readonly ProductCallout[] } | null;
+  /**
+   * Catalog gaps' pieces in stock but not on the website and sold out online but in the case (see catalog-gaps.ts), the
+   * most at stake first, with the online-sale rate they were valued with; null (or absent) when the instance doesn't
+   * have both a website and a stock system connected. The top MONEY_CATALOG_TOP of each are listed.
+   */
+  catalogGaps?: { unlisted: readonly CatalogGap[]; soldOutOnline: readonly CatalogGap[]; rate: CatalogRate } | null;
   /**
    * The appointment desk's missed consults to rebook and kept consults to follow up, with the rates they were valued
    * with, or null (or absent) when no booking system has sent anything. A follow-up the custom deal funnel also lists
@@ -1058,6 +1071,35 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // Catalog gaps: the pieces worth the most to put on the website or to fix online, one a piece a week, so one marked
+  // done comes back only if it is still off the website the week after.
+  if (input.catalogGaps) {
+    seen("catalog_unlisted");
+    seen("catalog_sold_out_online");
+    rates.catalogOnlineSale = { ...input.catalogGaps.rate };
+    for (const [source, list] of [
+      ["catalog_unlisted", input.catalogGaps.unlisted],
+      ["catalog_sold_out_online", input.catalogGaps.soldOutOnline],
+    ] as const) {
+      for (const g of [...list].sort((a, b) => b.valueCents - a.valueCents || a.sku.localeCompare(b.sku)).slice(0, MONEY_CATALOG_TOP)) {
+        drafts.push({
+          source,
+          key: `${g.sku}:${weekStartOf(today)}`,
+          record: { kind: "product", id: g.sku, system: g.listing?.system ?? g.stockSystem },
+          customerRef: null,
+          why: g.why,
+          nextStep: g.nextStep,
+          baseCents: g.baseCents,
+          baseLabel: g.baseLabel,
+          rateName: "catalogOnlineSale",
+          dueAt: null,
+          words: { overdue: "", due: "", open: source === "catalog_unlisted" ? "no due date: list it while it is in the case" : "no due date: fix the count while it is in the case" },
+          eventIds: g.eventIds,
+        });
+      }
+    }
+  }
+
   // The appointment desk: missed consults not rebooked, and kept consults with no quote, sale or follow-up. Keyed by
   // the desk's own action id, so a consult marked done stays done. One the custom deal funnel also follows up is left
   // to the funnel's item.
@@ -1226,6 +1268,8 @@ const SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   review_reply: "a 1 or 2 star review to answer",
   product_push: "a piece to push online",
   product_restock: "a strong seller to restock",
+  catalog_unlisted: "a piece in stock but not on the website",
+  catalog_sold_out_online: "a piece sold out online but in the case",
   consult_rebook: "a missed consult to rebook",
   consult_follow_up: "a kept consult to follow up",
 };
@@ -1253,6 +1297,8 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   review_reply: "the review desk: review.updated rated 1 or 2 stars from the last 90 days with no reply (or none the platform reports)",
   product_push: "product performance: pieces whose GA4 purchase rate is 1.5 times the store's or more, with fewer views than the median piece",
   product_restock: "product performance: strong sellers (5 or more sold in 28 days) with under PRODUCT_COVER_DAYS of cover at that pace",
+  catalog_unlisted: "catalog gaps: pieces the point of sale or inventory system has in stock with no live listing on the website (none, a draft, archived, hidden or unpublished), the 10 worth the most",
+  catalog_sold_out_online: "catalog gaps: pieces live on the website showing 0 while the store's own count has them, the 10 worth the most",
   consult_rebook: "the appointment desk: appointment.no_show and appointment.canceled (not rescheduled) from Acuity Scheduling and Calendly, 3 to 30 days ago, with no later booking, sale or quote from the customer",
   consult_follow_up: "the appointment desk: kept consults (not repair drop-offs) 2 to 30 days ago with no quote, sale, answer from the store or later booking, less those the custom deal funnel follows up",
 };

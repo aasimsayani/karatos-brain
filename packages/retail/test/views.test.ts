@@ -221,6 +221,8 @@ describe("view questions: the word matcher", () => {
     ["missed calls by day this week", { measures: ["missed_calls"], grain: "day", chart: "line" }],
     ["calls and messages by direction this week", { measures: ["calls", "messages"], dimension: "direction", chart: "bar" }],
     ["stock on hand by sku", { measures: ["stock_on_hand"], dimension: "sku" }],
+    ["online listings by status", { measures: ["listings"], dimension: "status" }],
+    ["website listings by system", { measures: ["listings"], dimension: "system" }],
     ["units received by category last month", { measures: ["units_received"], dimension: "category" }],
     ["stock adjustments by reason this month", { measures: ["stock_adjusted"], dimension: "reason" }],
     ["gross sales by channel as a pie this month", { chart: "pie", dimension: "channel" }],

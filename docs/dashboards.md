@@ -53,6 +53,7 @@ A spec is checked for shape and then for sense, and every problem is named:
 | `net_sales` | cents | sales | gross less refunds; returns are their own channel | system, channel |
 | `abandoned_checkouts`, `abandoned_checkout_value` | count, cents | sales | `checkout.abandoned`, each checkout once at its latest version, left out once completed (Shopify and Wix; see [sales pace](sales-pace.md)) | system |
 | `stock_on_hand` | units (snapshot) | inventory | each system's latest `inventory.counted` for each item | system, sku |
+| `listings` | count (snapshot) | inventory | the website's products (Shopify, WooCommerce, BigCommerce, Wix, Squarespace) in `product.updated`, each at its latest status (`active`, `draft`, `archived`, `hidden` for a Squarespace product not visible, `unknown` with none); a point of sale's catalog and marketplaces aren't listings (see [catalog gaps](catalog-gaps.md)) | system, status |
 | `units_received` | units | inventory | `inventory.received` | system, sku, category |
 | `stock_adjusted` | units | inventory | `inventory.adjusted` (negative for removals) | system, sku, reason |
 | `repairs_received`, `repair_estimates` | count, cents | repairs | `repair.received` | system |

@@ -4,6 +4,7 @@ import type { SalesPaceReport } from "./sales-pace.js";
 import type { LeadCallouts, LeadScore } from "./lead-scorecard.js";
 import type { BriefMarketingReturn } from "./marketing-return.js";
 import type { BriefProductPerformance } from "./product-performance.js";
+import type { BriefCatalogGaps } from "./catalog-gaps.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
 import type { BriefCustomFunnel } from "./custom-funnel.js";
@@ -216,6 +217,8 @@ export interface DailyBriefInput {
   marketing?: BriefMarketingReturn;
   /** Product performance as of the brief's build (see product-performance.ts); absent without GA4 or storefront data. */
   products?: BriefProductPerformance;
+  /** Catalog gaps as of the brief's build (see catalog-gaps.ts); absent without a website catalog and a stock system to compare. */
+  catalog?: BriefCatalogGaps;
   /**
    * The appointment desk's Today's appointments section (see appointment-desk.ts). Shown when a booking system is
    * connected: left out when coverage says none is, and, without coverage, when no booking has ever come in.
@@ -371,6 +374,12 @@ export interface DailyBrief {
   products?: BriefProductPerformance | null;
   /** Today's appointments: who is coming in on the morning the brief is read, and the consults to rebook or follow up. Only when a booking system is connected; null when it hasn't synced. */
   appointments?: BriefAppointments | null;
+  /**
+   * What is in the case but not on the website, and what the website lists wrongly. Shown only when both a website store
+   * and a point of sale or inventory system are connected and synced: it is a comparison of the two, so with one
+   * missing it is left out (the "What is connected" block says which).
+   */
+  catalog?: BriefCatalogGaps;
   /**
    * Which systems feed each section and how their syncs stand: not connected, connected but not synced (or failed,
    * or stale), or connected and synced. Absent when the server didn't give it. See docs/coverage.md.
@@ -709,6 +718,7 @@ function render(brief: Omit<DailyBrief, "text">): string {
   withheld("Marketing return", "marketing", brief.marketing);
   if (brief.products) lines.push("", "Online products", brief.products.text);
   withheld("Online products", "products", brief.products);
+  if (brief.catalog) lines.push("", "Catalog gaps", brief.catalog.text);
   if (brief.appointments) lines.push("", "Today's appointments", brief.appointments.text);
   withheld("Today's appointments", "appointments", brief.appointments);
   lines.push("", "Waiting on you");
@@ -748,7 +758,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     input.appointments === undefined || (cov?.appointments ? cov.appointments.state === "not_connected" : input.appointments.status === "no_data") ? undefined : cov?.appointments && !cov.appointments.shown ? null : input.appointments;
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -769,6 +779,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("reviewDesk", gate("reviews", input.reviewDesk)),
     ...withSection("marketing", gate("marketing", input.marketing)),
     ...withSection("products", gate("products", input.products)),
+    // A comparison of the website with the store's stock: left out, not withheld, unless both are connected.
+    ...(input.catalog && (!cov || cov.catalog.shown) ? { catalog: input.catalog } : {}),
     ...withSection("appointments", appointments),
     ...(cov ? { coverage: cov } : {}),
   };

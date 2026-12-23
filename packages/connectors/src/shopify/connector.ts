@@ -79,7 +79,9 @@ export const SHOPIFY_QUERIES: Record<ShopifyStream, { query: string; first: numb
   products(first: $first, after: $after, query: $query, sortKey: UPDATED_AT) {
     pageInfo { hasNextPage endCursor }
     nodes {
-      id title status vendor productType tags updatedAt
+      id title status vendor productType tags updatedAt onlineStoreUrl
+      mediaCount { count }
+      description(truncateAt: 40)
       variants(first: 50) { nodes { id sku price inventoryQuantity } }
     }
   }

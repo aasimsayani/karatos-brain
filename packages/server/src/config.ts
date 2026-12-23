@@ -51,6 +51,8 @@ import {
   MARKETING_NO_SALES_DAYS,
   PRODUCT_COVER_DAYS,
   PRODUCT_COVER_DAYS_RANGE,
+  CATALOG_GAP_MIN_CENTS,
+  CATALOG_GAP_MIN_CENTS_RANGE,
   APPOINTMENT_CONVERSION_DAYS,
   APPOINTMENT_CONVERSION_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
@@ -271,6 +273,8 @@ export const InstanceConfigSchema = z
   REVIEW_ASK_DAYS: z.coerce.number().int().min(REVIEW_ASK_DAYS_RANGE.min).max(REVIEW_ASK_DAYS_RANGE.max).default(REVIEW_ASK_DAYS),
   /** Days of cover, 3 to 90, under which product performance calls a strong seller out to restock before it sells out. See docs/product-performance.md. */
   PRODUCT_COVER_DAYS: z.coerce.number().int().min(PRODUCT_COVER_DAYS_RANGE.min).max(PRODUCT_COVER_DAYS_RANGE.max).default(PRODUCT_COVER_DAYS),
+  /** Cents, 5000 to 1000000 ($50 to $10,000): a piece whose stock is worth this much at retail, in stock and not on the website for 7 days, is raised. See docs/catalog-gaps.md. */
+  CATALOG_GAP_MIN_CENTS: z.coerce.number().int().min(CATALOG_GAP_MIN_CENTS_RANGE.min).max(CATALOG_GAP_MIN_CENTS_RANGE.max).default(CATALOG_GAP_MIN_CENTS),
   /** Days, 1 to 60, after a kept consult within which a sale or a quote counts as its conversion. See docs/appointment-desk.md. */
   APPOINTMENT_CONVERSION_DAYS: z.coerce.number().int().min(APPOINTMENT_CONVERSION_DAYS_RANGE.min).max(APPOINTMENT_CONVERSION_DAYS_RANGE.max).default(APPOINTMENT_CONVERSION_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
@@ -562,6 +566,7 @@ export type TunableSetting =
   | "MARKETING_NO_SALES_DAYS"
   | "REVIEW_ASK_DAYS"
   | "PRODUCT_COVER_DAYS"
+  | "CATALOG_GAP_MIN_CENTS"
   | "APPOINTMENT_CONVERSION_DAYS"
   | RetailLimitSetting;
 
@@ -599,6 +604,7 @@ export function instanceLimits(
     MARKETING_NO_SALES_DAYS: plain(config.MARKETING_NO_SALES_DAYS, MARKETING_NO_SALES_DAYS),
     REVIEW_ASK_DAYS: plain(config.REVIEW_ASK_DAYS, REVIEW_ASK_DAYS),
     PRODUCT_COVER_DAYS: plain(config.PRODUCT_COVER_DAYS, PRODUCT_COVER_DAYS),
+    CATALOG_GAP_MIN_CENTS: plain(config.CATALOG_GAP_MIN_CENTS, CATALOG_GAP_MIN_CENTS),
     APPOINTMENT_CONVERSION_DAYS: plain(config.APPOINTMENT_CONVERSION_DAYS, APPOINTMENT_CONVERSION_DAYS),
     ...retail,
   };

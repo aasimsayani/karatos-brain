@@ -4,6 +4,7 @@ import { combineDepartments, RETAIL_DEPARTMENTS, selectDepartments, type Departm
 import { marketingReturnReasoner } from "./marketing-return.js";
 import { reviewLowUnansweredReasoner, reviewRatingDropReasoner } from "./review-desk.js";
 import { productSellingOutReasoner } from "./product-performance.js";
+import { catalogGapReasoner } from "./catalog-gaps.js";
 import { appointmentFollowUpReasoner } from "./appointment-desk.js";
 import { salesPaceReasoner } from "./sales-pace.js";
 
@@ -63,6 +64,12 @@ export interface InstancePipelineOptions extends InstanceDepartmentSettings {
    */
   productPerformance?: { timeZone: string; coverDays?: number };
   /**
+   * Turns on catalog gaps' rule (inventory.catalog-gap) with the inventory department: a piece whose stock is worth
+   * CATALOG_GAP_MIN_CENTS or more at retail, in stock and not on the website for 7 days or more, is signalled once a
+   * day. Absent: off, as in tests that run the department rules alone.
+   */
+  catalogGaps?: { timeZone: string; minCents?: number };
+  /**
    * Turns on the appointment desk's consult follow-up rule (clienteling.consult-follow-up) with the clienteling or
    * custom orders department: a kept bridal or custom consult with no quote, sale, answer or later booking after 2 days
    * is signalled once and raised daily. Absent: off, as in tests that run the department rules alone.
@@ -92,7 +99,7 @@ export function instanceDepartments(ids: string[], settings: InstanceDepartmentS
 
 /** Builds the pipeline for one instance with the departments that client uses. */
 export function createInstancePipeline(options: InstancePipelineOptions): BrainPipeline {
-  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, marketingReturn, reviewDesk, productPerformance, appointmentDesk, now, ...settings } = options;
+  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, marketingReturn, reviewDesk, productPerformance, catalogGaps, appointmentDesk, now, ...settings } = options;
   const selected = instanceDepartments(departments, settings);
   const combined = combineDepartments(selected);
   const pace = salesPace && selected.some((d) => d.id === "sales") ? [salesPaceReasoner({ memory, timeZone: salesPace.timeZone, ...(salesPace.settings ? { settings: salesPace.settings } : {}) })] : [];
@@ -112,6 +119,8 @@ export function createInstancePipeline(options: InstancePipelineOptions): BrainP
           }),
         ]
       : [];
+  const catalog =
+    catalogGaps && selected.some((d) => d.id === "inventory") ? [catalogGapReasoner({ memory, timeZone: catalogGaps.timeZone, ...(catalogGaps.minCents !== undefined ? { minCents: catalogGaps.minCents } : {}) })] : [];
   const consults =
     appointmentDesk && selected.some((d) => d.id === "clienteling" || d.id === "custom_orders")
       ? [appointmentFollowUpReasoner({ memory, timeZone: appointmentDesk.timeZone, ...(appointmentDesk.conversionDays !== undefined ? { conversionDays: appointmentDesk.conversionDays } : {}) })]
@@ -123,6 +132,6 @@ export function createInstancePipeline(options: InstancePipelineOptions): BrainP
     ...(now ? { now } : {}),
     ...(feedbackCooldownDays !== undefined ? { feedback: { cooldownDays: feedbackCooldownDays } } : {}),
     ...combined,
-    reasoners: [...combined.reasoners, ...pace, ...marketing, ...reviews, ...products, ...consults],
+    reasoners: [...combined.reasoners, ...pace, ...marketing, ...reviews, ...products, ...catalog, ...consults],
   });
 }

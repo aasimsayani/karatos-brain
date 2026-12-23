@@ -1,5 +1,5 @@
 import type { MemoryStore, WebhookHealthStore } from "@karatos/core";
-import { FEED_IDS, FEEDS, instanceCoverage, MONEY_SOURCE_GROUPS, SOURCE_GROUPS, withheldStatus, withhold, type CoverageFacts, type FeedCoverage, type FeedId, type InstanceCoverage, type Withheld } from "@karatos/retail";
+import { FEED_IDS, FEEDS, instanceCoverage, MONEY_SOURCE_GROUPS, MONEY_SOURCE_NEEDS_EVERY, SOURCE_GROUPS, withheldStatus, withhold, type CoverageFacts, type FeedCoverage, type FeedId, type InstanceCoverage, type Withheld } from "@karatos/retail";
 import { HISTORICAL_COMPLETE, type SkippedIntegration, type SyncStatus } from "./sync.js";
 
 /**
@@ -119,6 +119,7 @@ export const COVERAGE_ZERO_TEXT = {
   customFunnel: "Custom deal funnel: 0 custom inquiries, quotes or custom orders in the last 90 days.",
   reviews: "Review desk: 0 reviews in the last year.",
   products: "Product performance: 0 product views and 0 online sales in the last 28 days.",
+  catalog: "Catalog gaps: 0 pieces to compare: neither the website nor the store's stock system has sent a piece yet.",
   appointments: "Appointment desk: 0 bookings in the last 90 days and 0 appointments in the next 7.",
 } as const;
 
@@ -131,7 +132,8 @@ export function coverMoneySources<T extends { sources: readonly { source: string
   const missing = new Set(coverage.notConnected.map((n) => n.group));
   const sources = list.sources.map((s) => {
     const groups = MONEY_SOURCE_GROUPS[s.source];
-    if (!groups?.length || !groups.every((g) => missing.has(g)) || (s.opportunities ?? 0) > 0) return s;
+    const lacking = MONEY_SOURCE_NEEDS_EVERY.has(s.source) ? groups?.some((g) => missing.has(g)) : groups?.every((g) => missing.has(g));
+    if (!groups?.length || !lacking || (s.opportunities ?? 0) > 0) return s;
     return { ...s, opportunities: null, valueCents: null, notConnected: groups.map((g) => SOURCE_GROUPS[g].label) };
   });
   return { ...list, sources };

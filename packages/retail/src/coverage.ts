@@ -38,7 +38,7 @@ export interface SourceGroup {
   integrations: readonly string[];
 }
 
-export type SourceGroupId = "store" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews";
+export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews";
 
 /**
  * Every kind of system a figure can be fed by. The first connector of each is the one named when the label is a
@@ -46,6 +46,13 @@ export type SourceGroupId = "store" | "pos" | "forms" | "phone" | "booking" | "m
  */
 export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   store: { id: "store", label: "Shopify", integrations: ["shopify", "woocommerce", "bigcommerce", "wix", "squarespace", "etsy", "amazon", "ebay", "whatnot", "watchtraderhub"] },
+  // Catalog gaps: the website's own store, and whatever counts the store's stock (a point of sale or an inventory system).
+  website: { id: "website", label: "a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace)", integrations: ["shopify", "woocommerce", "bigcommerce", "wix", "squarespace"] },
+  stock: {
+    id: "stock",
+    label: "point of sale or inventory",
+    integrations: ["square", "clover", "lightspeed", "lightspeed_r", "inventory_pos", "sftp_exports", "cin7", "acumatica_jewelshop", "katana", "netsuite", "business_central", "gem_logic"],
+  },
   pos: { id: "pos", label: "point of sale", integrations: ["square", "clover", "lightspeed", "lightspeed_r", "inventory_pos", "sftp_exports", "cin7", "acumatica_jewelshop"] },
   forms: { id: "forms", label: "lead forms", integrations: ["custom_forms"] },
   phone: { id: "phone", label: "Quo", integrations: ["openphone", "ringcentral", "twilio"] },
@@ -61,7 +68,7 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   reviews: { id: "reviews", label: "review sites", integrations: ["google_business_profile", "judgeme", "yotpo", "trustpilot", "birdeye", "yext"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "appointments";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -71,6 +78,11 @@ export interface Feed {
   groups: readonly SourceGroupId[];
   /** The event types the figures are read from, so data sent another way (POST /v1/events) still counts as connected. */
   eventTypes: readonly string[];
+  /**
+   * True when the figures compare two kinds of system, so every one of its groups must be connected: with any of them
+   * not connected the figures are not connected, never a comparison against nothing (catalog gaps).
+   */
+  needsEvery?: boolean;
 }
 
 const SALE_TYPES = ["sale.completed", "sale.returned"] as const;
@@ -98,6 +110,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   reviews: { id: "reviews", label: "Reviews", groups: ["reviews"], eventTypes: ["review.updated"] },
   custom_deals: { id: "custom_deals", label: "Custom deals", groups: ["forms", "phone", "booking", "messages", "custom_records"], eventTypes: [...LEAD_TYPES, ...CUSTOM_TYPES] },
   products: { id: "products", label: "Online products", groups: ["analytics", "store"], eventTypes: ["analytics.product_views_reported", "sale.completed"] },
+  // Catalog gaps: what the website lists against what the store's own systems count, so it needs both.
+  catalog: { id: "catalog", label: "Catalog gaps", groups: ["website", "stock"], eventTypes: ["product.updated", "inventory.counted", "inventory.received"], needsEvery: true },
   // The appointment desk: bookings from Acuity Scheduling and Calendly.
   appointments: { id: "appointments", label: "Appointments", groups: ["booking"], eventTypes: ["appointment.booked", "appointment.canceled", "appointment.no_show"] },
 };
@@ -267,14 +281,23 @@ export function feedCoverage(feedId: FeedId, facts: CoverageFacts): FeedCoverage
     .map((g) => ({ group: g, label: SOURCE_GROUPS[g].label, integrations: [...SOURCE_GROUPS[g].integrations] }));
   connected.sort((a, b) => RANK[a.state] - RANK[b.state] || a.id.localeCompare(b.id));
   const best = connected[0];
-  const state: SourceState = best ? best.state : "not_connected";
-  const shown = connected.some((s) => s.everSynced);
-  return { feed: feedId, label: feed.label, state, shown, connected, notConnected, missing: coverageMissing({ connected, notConnected }), text: coverageText(feed.label, state, connected, notConnected) };
+  // A comparison of two kinds of system with one of them missing is not connected, whatever the other has.
+  const lacking = feed.needsEvery === true && notConnected.length > 0;
+  const state: SourceState = best && !lacking ? best.state : "not_connected";
+  const shown = !lacking && connected.some((s) => s.everSynced);
+  return { feed: feedId, label: feed.label, state, shown, connected, notConnected, missing: coverageMissing({ connected, notConnected }), text: lacking && connected.length ? lackingText(feed.label, connected, notConnected) : coverageText(feed.label, state, connected, notConnected) };
 }
 
 /** "not connected: Shopify, point of sale": the systems that would feed a figure. */
 export function notConnectedText(notConnected: readonly NotConnected[]): string {
   return `not connected: ${list(notConnected.map((n) => n.label))}`;
+}
+
+/** A comparison with one side connected and the other not: which is missing, and that the connected side alone can't say. */
+function lackingText(label: string, connected: readonly CoverageSource[], notConnected: readonly NotConnected[]): string {
+  const names = connected.map((s) => s.name);
+  const who = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? "");
+  return `${label}: ${notConnectedText(notConnected)}. No figure is shown, not 0: it compares one kind of system with another, and ${who} alone can't say.`;
 }
 
 function coverageText(label: string, state: SourceState, connected: readonly CoverageSource[], notConnected: readonly NotConnected[]): string {
@@ -392,9 +415,17 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   review_reply: ["reviews"],
   product_push: ["analytics", "store"],
   product_restock: ["analytics", "store"],
+  catalog_unlisted: ["store", "pos"],
+  catalog_sold_out_online: ["store", "pos"],
   consult_rebook: ["booking"],
   consult_follow_up: ["booking"],
 };
+
+/**
+ * Money list sources that compare two kinds of system, so they are null when any one of their groups isn't connected,
+ * not only when all of them aren't.
+ */
+export const MONEY_SOURCE_NEEDS_EVERY: ReadonlySet<string> = new Set(["catalog_unlisted", "catalog_sold_out_online"]);
 
 /** The status a report takes when its figures are withheld. */
 export const withheldStatus = (coverage: FeedCoverage): "not_connected" | "not_synced" => (coverage.state === "not_connected" ? "not_connected" : "not_synced");

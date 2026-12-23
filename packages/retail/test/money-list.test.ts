@@ -7,6 +7,8 @@ import {
   briefMoneyList,
   buildDailyBrief,
   buildMoneyList,
+  buildCatalogGaps,
+  MONEY_CATALOG_TOP,
   buildSalesPace,
   hasWord,
   BRIDAL_WORDS,
@@ -30,6 +32,7 @@ import {
   type MoneyListItem,
   type PaceRead,
 } from "../src/index.js";
+import { counted as catalogCounted, days as catalogDays, listing as catalogListing, received as catalogReceived } from "./catalog-fixture.js";
 
 const ORG = "example-jewelers";
 const TZ = "America/New_York";
@@ -302,7 +305,7 @@ describe("the money list: a realistic store", () => {
     expect(by.abandoned_checkout).toMatchObject({ available: true, opportunities: 1, valueCents: 60_000 });
     expect(by.lead_follow_up).toMatchObject({ available: true, opportunities: 0, valueCents: 0 });
     // Every source but the custom deal funnel's, which this store doesn't hand in.
-    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote", "review_ask", "review_reply", "product_push", "product_restock", "consult_rebook", "consult_follow_up"]);
+    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote", "review_ask", "review_reply", "product_push", "product_restock", "catalog_unlisted", "catalog_sold_out_online", "consult_rebook", "consult_follow_up"]);
     expect(list.text.split("\n")[0]).toBe("Money list for 2026-12-18: 11 actions worth about $10,011.00 in expected value.");
     expect(list.text).toContain("1. customer pos_customer:dev: about $3,600.00 (pickup reminder due 2027-01-14).");
   });
@@ -766,6 +769,24 @@ describe("the money list: a CRM deal with a synced quote", () => {
     expect(sources([])).toEqual(["hubspot:deal:9"]);
     expect(sources(["hubspot:deal:9"])).toEqual([]);
     expect(sources(["hubspot:deal:404"])).toEqual(["hubspot:deal:9"]);
+  });
+});
+
+describe("the money list: catalog gaps", () => {
+  it("takes the ten pieces worth the most of each kind, valued at the rate catalog gaps used", () => {
+    const events = [
+      ...Array.from({ length: 12 }, (_, i) => [catalogReceived(catalogDays(30), `UL-${i}`, { retail: 10_000 + i * 1_000 }), catalogCounted(catalogDays(1), `UL-${i}`, 1)]).flat(),
+      catalogListing(catalogDays(30), "x", "Gold Ring", [{ sku: "OTHER-1", price: 1_000, qty: 1 }], { published: true }),
+    ];
+    const r = buildCatalogGaps({ organizationId: ORG, generatedAt: NOW, catalog: read(events), onlineUnits28: 40 });
+    expect(r.gaps.unlisted.count).toBe(12);
+    expect(r.rates.catalogOnlineSale.from).toBe("store");
+    const list = buildMoneyList(input({ catalogGaps: { unlisted: r.gaps.unlisted.items, soldOutOnline: [], rate: r.rates.catalogOnlineSale } }));
+    const ops = list.items.flatMap((i) => i.opportunities).filter((o) => o.source === "catalog_unlisted");
+    expect(ops).toHaveLength(MONEY_CATALOG_TOP);
+    expect(ops.map((o) => o.record.id).sort()).toEqual(["UL-10", "UL-11", "UL-2", "UL-3", "UL-4", "UL-5", "UL-6", "UL-7", "UL-8", "UL-9"]);
+    expect(list.rates.catalogOnlineSale).toEqual(r.rates.catalogOnlineSale);
+    expect(list.rates.catalogOnlineSale.rate).not.toBe(MONEY_RATES.catalogOnlineSale.rate);
   });
 });
 

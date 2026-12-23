@@ -32,6 +32,9 @@ import {
   PRODUCT_CATALOG_DAYS,
   PRODUCT_COVER_DAYS,
   PRODUCT_COVER_DAYS_RANGE,
+  CATALOG_GAP_MIN_CENTS,
+  CATALOG_GAP_MIN_CENTS_RANGE,
+  onlineSaleValues,
   APPOINTMENT_CALIBRATION_LINK_DAYS,
   APPOINTMENT_CONVERSION_DAYS,
   APPOINTMENT_CONVERSION_DAYS_RANGE,
@@ -82,6 +85,7 @@ export const CALIBRATED_SETTINGS = [
   "CUSTOM_QUOTE_FOLLOWUP_DAYS",
   "REVIEW_ASK_DAYS",
   "PRODUCT_COVER_DAYS",
+  "CATALOG_GAP_MIN_CENTS",
   "APPOINTMENT_CONVERSION_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
@@ -140,6 +144,8 @@ export interface ThresholdSettings {
   reviewAskDays?: number;
   /** PRODUCT_COVER_DAYS. Absent: 14. */
   productCoverDays?: number;
+  /** CATALOG_GAP_MIN_CENTS. Absent: 50000 ($500). */
+  catalogGapMinCents?: number;
   /** APPOINTMENT_CONVERSION_DAYS. Absent: 14. */
   appointmentConversionDays?: number;
 }
@@ -150,7 +156,7 @@ export interface ThresholdSuggestion {
   setting: CalibratedSetting;
   /** For BENCH_STAGE_LIMIT_DAYS: the stage, written as the setting takes it ("casting=5"). */
   stage?: LimitStage;
-  unit: "business hours" | "days" | "percent";
+  unit: "business hours" | "days" | "percent" | "cents";
   /** What the rule runs with now. */
   current: number;
   /** What the store's history suggests, or null when there is too little of it (see reason). */
@@ -1031,6 +1037,25 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
       what: "times a piece sold out and stayed out longer than the cover limit",
       basis: `Whole days a piece stayed sold out, from a stock reading at or under zero to the next one above it, for pieces that sold out in the period and came back; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from ${PRODUCT_COVER_DAYS_RANGE.min} to ${PRODUCT_COVER_DAYS_RANGE.max} days, so a strong seller is raised with as many days of cover as nine in ten of the store's restocks took.`,
       tooFew: "pieces that sold out and came back in stock",
+    }),
+  );
+  // What the pieces the store sells online sell for: a piece in the case worth at least what nine in ten of them sold
+  // for is the kind of piece that sells online, so it is worth raising when it isn't on the website.
+  const online = onlineSaleValues(input.saleEvents ?? [], from, to);
+  suggestions.push(
+    suggestion({
+      setting: "CATALOG_GAP_MIN_CENTS",
+      unit: "cents",
+      current: settings.catalogGapMinCents ?? CATALOG_GAP_MIN_CENTS,
+      sample: online,
+      judged: online,
+      raises: (cents, limit) => cents >= limit,
+      suggest: (p10) => clamp(Math.max(1, Math.round(p10 / 1000)) * 1000, CATALOG_GAP_MIN_CENTS_RANGE),
+      tail: "low",
+      shown: (n) => Math.round(n),
+      what: "pieces sold online in the period worth at least the limit",
+      basis: `The price of each piece sold online in the period (a completed online sale's line, at its unit price); a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, rounded to $10, from $${CATALOG_GAP_MIN_CENTS_RANGE.min / 100} to $${CATALOG_GAP_MIN_CENTS_RANGE.max / 100}, so a piece in stock but not on the website is raised when it is worth at least what nine in ten of the store's online sales were.`,
+      tooFew: "pieces sold online",
     }),
   );
 

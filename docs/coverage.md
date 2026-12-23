@@ -39,15 +39,17 @@ A connector that finished its first sync before a restart still counts as synced
 
 ## How each report shows it
 
-When a feed is `not_connected`, or `not_synced` with nothing synced before, every figure in its report is `null`. Its `status` is `not_connected` or `not_synced`, and its `text` is the coverage line. Settings stay as they are. Otherwise the report is served as worked out, and the coverage sentences go first in its `missing` list. This is the same pattern [marketing return](marketing-return.md) and [product performance](product-performance.md) already used. A report with `status: no_data` from a connected, synced feed says it is a real 0 ("Review desk: 0 reviews in the last year.").
+When a feed is `not_connected`, or `not_synced` with nothing synced before, every figure in its report is `null`. Its `status` is `not_connected` or `not_synced`, and its `text` is the coverage line. Settings stay as they are. Otherwise the report is served as worked out, and the coverage sentences go first in its `missing` list. This is the same pattern [marketing return](marketing-return.md) and [product performance](product-performance.md) already used.
+
+A feed that compares two kinds of system (`needsEvery`, today only `catalog`, [catalog gaps](catalog-gaps.md): a website store against a point of sale or inventory system) is `not_connected` when either side is, whatever the other has, and its text names the missing side and says the connected one alone can't say. The money list's `catalog_unlisted` and `catalog_sold_out_online` sources (`MONEY_SOURCE_NEEDS_EVERY`) are null when either the storefront or the point of sale isn't connected, not only when both aren't. A report with `status: no_data` from a connected, synced feed says it is a real 0 ("Review desk: 0 reviews in the last year.").
 
 Each route also returns the feed's `coverage`: its state, the connected systems with their state and last time, the kinds not connected, the `missing` sentences and the text.
 
 - `GET /v1/sales/pace`: the pace, fed by orders and sales.
 - `GET /v1/leads` (its `summary`) and `GET /v1/leads/scorecard`: fed by leads.
 - `GET /v1/money-list`: each source whose kinds are all not connected shows `opportunities: null` and `valueCents: null` and lists them under `notConnected`, so the list doesn't claim no lapsed customers when nothing could find one.
-- `GET /v1/marketing/return`, `GET /v1/custom/funnel`, `GET /v1/reviews`, `GET /v1/appointments` and `GET /v1/products/performance`.
-- The [daily brief](daily-brief.md): each section is `null` and prints its coverage line, and the brief ends with "What is connected". Today's appointments is the one section left out altogether when no booking system is connected.
+- `GET /v1/marketing/return`, `GET /v1/custom/funnel`, `GET /v1/reviews`, `GET /v1/appointments`, `GET /v1/products/performance` and `GET /v1/catalog/gaps`.
+- The [daily brief](daily-brief.md): each section is `null` and prints its coverage line, and the brief ends with "What is connected". Two sections are left out altogether instead: Today's appointments when no booking system is connected, and Catalog gaps when either the website store or the stock system isn't.
 - [Ask](ask.md): a question whose feed is not connected is answered `not_connected` or `not_synced` with the coverage line, and no 0.
 - The [agent runtime](agent-runtime.md): every request starts with the coverage snapshot, and a report whose feed isn't shown is replaced by its coverage line.
 
