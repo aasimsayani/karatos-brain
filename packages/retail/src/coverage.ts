@@ -9,8 +9,8 @@ import { INTEGRATIONS } from "@karatos/core";
  *
  * Every report that shows a count reads its coverage from here: the lead desk,
  * the lead scorecard, sales pace, the money list, marketing return, the custom
- * deal funnel, the review desk, product performance, the daily brief, ask and the Slack agents'
- * context. Each figure is in one of three states, written the same way
+ * deal funnel, the review desk, product performance, the appointment desk, the daily brief, ask and
+ * the Slack agents' context. Each figure is in one of three states, written the same way
  * everywhere:
  *
  * - not connected: none of the systems that feed it is connected. Null, with
@@ -68,7 +68,7 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   reviews: { id: "reviews", label: "review sites", integrations: ["google_business_profile", "judgeme", "yotpo", "trustpilot", "birdeye", "yext"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -112,6 +112,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   products: { id: "products", label: "Online products", groups: ["analytics", "store"], eventTypes: ["analytics.product_views_reported", "sale.completed"] },
   // Catalog gaps: what the website lists against what the store's own systems count, so it needs both.
   catalog: { id: "catalog", label: "Catalog gaps", groups: ["website", "stock"], eventTypes: ["product.updated", "inventory.counted", "inventory.received"], needsEvery: true },
+  // The appointment desk: bookings from Acuity Scheduling and Calendly.
+  appointments: { id: "appointments", label: "Appointments", groups: ["booking"], eventTypes: ["appointment.booked", "appointment.canceled", "appointment.no_show"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -415,6 +417,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   product_restock: ["analytics", "store"],
   catalog_unlisted: ["store", "pos"],
   catalog_sold_out_online: ["store", "pos"],
+  consult_rebook: ["booking"],
+  consult_follow_up: ["booking"],
 };
 
 /**

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { sha256Json, type Feedback, type Recommendation, type StoredEvent } from "@karatos/core";
 import {
   answerQuestion,
+  buildAppointmentDesk,
   ASK_EVENT_TYPES,
   ASK_FINDINGS_SHOWN,
   ASK_MAX_EVENTS,
@@ -624,5 +625,56 @@ describe("answerQuestion: when findings were last refreshed", () => {
     expect(a.text.split("\n")).toEqual(["Every scheduled connector's last sync succeeded within the last day.", `Findings were last refreshed at ${refreshed}.`]);
     expect(a.reasoning).toMatchObject({ status: "fresh" });
     expect("reasoning" in ask("is everything syncing?", { sync: sync(undefined) })).toBe(false);
+  });
+});
+
+describe("ask: the appointment desk", () => {
+  const booking = (id: string, at: string, startAt: string, fields: Record<string, unknown> = {}) =>
+    stored(id, "calendly", "appointment.booked", at, { system: "Calendly", appointmentId: id, startAt, kind: "bridal", title: "Consultation", customerRefs: [`cust:${id}`], ...fields });
+  // Today (Friday 11-20) at 2pm, tomorrow at 11am, and one kept on 11-10.
+  const events = [booking("t1", "2026-11-01T15:00:00.000Z", "2026-11-20T19:00:00.000Z"), booking("t2", "2026-11-01T15:00:00.000Z", "2026-11-21T16:00:00.000Z"), booking("k1", "2026-11-01T15:00:00.000Z", "2026-11-10T15:00:00.000Z")];
+  const desk = buildAppointmentDesk({ organizationId: ORG, timeZone: TZ, now: NOW.toISOString(), events, signals: [] });
+
+  it("routes who's coming in and how consultations convert to it, and keeps the other answers where they were", () => {
+    for (const q of ["Who's coming in today?", "How do consultations convert?", "Any no-shows this month?", "What appointments do we have tomorrow?", "How many consults were booked last week?", "which bridal consults need a follow-up?"]) expect(intent(q), q).toBe("appointments");
+    // A sync question, a lead question and the other desks stay theirs.
+    expect(intent("Is Calendly syncing?")).toBe("sync_health");
+    expect(intent("Is the booking sync healthy?")).toBe("sync_health");
+    expect(intent("Which leads came in from bookings?")).toBe("leads");
+    expect(intent("How are custom deals converting?")).toBe("custom_funnel");
+    expect(intent("How are our reviews?")).toBe("review_desk");
+    expect(intent("Sales on 2026-10-02")).toBe("sales");
+    expect(intent("What should we do today to make money?")).toBe("money_list");
+  });
+
+  it("answers who is coming in today from today's bookings, with the figures cited", () => {
+    const a = ask("Who's coming in today?", { appointments: desk });
+    expect(a.intent).toBe("appointments");
+    expect(a.status).toBe("answered");
+    expect(a.text.split("\n")[0]).toBe("1 appointment on today, 2026-11-20:");
+    expect(a.text).toContain("2026-11-20 2:00 PM: bridal appointment");
+    expect(a.text).not.toContain("2026-11-21 11:00 AM");
+    expect(a.facts.find((f) => f.label === "appointments on 2026-11-20")?.value).toBe(1);
+    expectCited(a, events);
+    // Who's coming over a week: the upcoming list and who to prepare for, then the desk's line.
+    const week = ask("Who's coming in this week?", { appointments: desk });
+    expect(week.text.split("\n").slice(0, 4)).toEqual([
+      "2 appointments in the next 7 days:",
+      `- ${desk.upcoming.items[0]!.text}`,
+      `- ${desk.upcoming.items[1]!.text}`,
+      "No upcoming consults to prepare for right now.",
+    ]);
+    expect(week.notes[0]).toContain("doesn't narrow it");
+  });
+
+  it("answers how consultations convert with the whole desk, and says when none has synced or there is no desk", () => {
+    const a = ask("How do consultations convert?", { appointments: desk });
+    expect(a.text).toBe(desk.text);
+    expect(a.text).toContain("2 appointments in the next 7 days:");
+    expect(a.facts.find((f) => f.label === "bookings, last 30 days")?.value).toBe(1);
+    const none = ask("How do consultations convert?", { appointments: buildAppointmentDesk({ organizationId: ORG, timeZone: TZ, now: NOW.toISOString(), events: [], signals: [] }) });
+    expect(none.status).toBe("no_data");
+    expect(none.text).toContain("Connect Acuity Scheduling or Calendly");
+    expect(ask("How do consultations convert?").text).toBe("The appointment desk isn't set up on this instance.");
   });
 });

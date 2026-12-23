@@ -5,7 +5,7 @@
  * storefront and marketplace sales pace knows, abandoned checkouts, product
  * views, CRM deals, ad rows with revisions, analytics rows, email campaigns,
  * repairs, bench jobs, payouts, custom quotes and orders, messages and calls,
- * reviews, help desk tickets and refunds. Generated
+ * reviews, help desk tickets, refunds and bookings. Generated
  * from a fixed seed so every run is the same. Every name, id and reference is
  * made up.
  */
@@ -333,6 +333,35 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("stripe", "payment.refund_updated", ago(8), { refundId: "stripe:refund:r3", saleId: "shopify:order:7111", status: "succeeded" });
   push("stripe", "payment.refund_updated", ago(8), { refundId: "stripe:refund:r4", customerId: "shopify:customer:h12", status: "failed" });
   push("shopify", "sale.returned", ago(9), { saleId: "shopify:order:7113", returnId: "shopify:return:7113", lines: [{ sku: "EAR-4", quantity: 1, refundCents: 95_000 }], reason: "Customer changed their mind" });
+
+  // ---------------------------------------------------------------------------
+  // The appointment desk: Calendly bookings (dated when booked, cancelled or missed) and Acuity Scheduling ones (dated
+  // when they start), kept, cancelled, missed, moved and still to come, some by customers who buy and some by new ones.
+  const at = (days: number, hours = 0) => new Date(NOW_MS - days * DAY + hours * 3_600_000).toISOString();
+  const calendly = (type: string, d: number, id: string, startDays: number, fields: Record<string, unknown>, occurred = d) =>
+    push("calendly", `appointment.${type}`, at(occurred), { system: "Calendly", appointmentId: id, startAt: at(startDays), endAt: at(startDays, 1), durationMinutes: 60, location: "in_person", rescheduled: false, ...fields }, at(d));
+  const acuity = (type: string, d: number, id: string, startDays: number, fields: Record<string, unknown>) =>
+    push("acuity", `appointment.${type}`, at(startDays), { system: "Acuity Scheduling", appointmentId: id, startAt: at(startDays), endAt: at(startDays, 0.5), durationMinutes: 30, ...fields }, at(d));
+  // Kept: its kind says bridal though its title doesn't.
+  calendly("booked", 35, "cal-1", 20, { kind: "bridal", title: "Consultation", customerRefs: ["shopify:customer:c3"] });
+  // Moved: the first booking cancelled as rescheduled, the one it became naming it.
+  calendly("booked", 70, "cal-2", 50, { kind: "custom_design", title: "Custom design consult", customerRefs: ["shopify:customer:c5"] });
+  calendly("canceled", 60, "cal-2", 50, { kind: "custom_design", title: "Custom design consult", customerRefs: ["shopify:customer:c5"], rescheduled: true, replacedByAppointmentId: "cal-3", canceledAt: at(60) });
+  calendly("booked", 60, "cal-3", 45, { kind: "custom_design", title: "Custom design consult", customerRefs: ["shopify:customer:c5"], replacesAppointmentId: "cal-2" });
+  // Moved here from a booking not on record, then cancelled days before it was read, and never rebooked.
+  calendly("booked", 30, "cal-4", 10, { kind: "custom_design", title: "Consultation", customerRefs: ["calendly:ref:n1"], replacesAppointmentId: "cal-gone-4" });
+  calendly("canceled", 12, "cal-4", 10, { kind: "custom_design", title: "Consultation", customerRefs: ["calendly:ref:n1"], replacesAppointmentId: "cal-gone-4", canceledAt: at(14) }, 14);
+  // Missed, marked an hour after it started.
+  calendly("booked", 20, "cal-5", 8, { kind: "bridal", title: "Consultation", customerRefs: ["calendly:ref:n2"] });
+  calendly("no_show", 7.9, "cal-5", 8, { kind: "bridal", title: "Consultation", customerRefs: ["calendly:ref:n2"], noShowAt: at(8, 1) }, 7.9);
+  // Kept, moved here from a booking not on record, with no follow-up since.
+  calendly("booked", 40, "cal-7", 15, { kind: "custom_design", title: "Custom design consult", customerRefs: ["calendly:ref:n3"], replacesAppointmentId: "cal-gone" });
+  // Still to come, booked weeks ago by a customer who buys.
+  calendly("booked", 40, "cal-6", -2, { kind: "bridal", title: "Engagement ring consult", customerRefs: ["shopify:customer:c3"], location: "phone" });
+  // Acuity: a repair kept, and an appraisal moved to another time on the same booking.
+  acuity("booked", 30, "acu-1", 25, { kind: "repair", title: "Repair drop-off", customerRefs: ["shopify:customer:c2"] });
+  acuity("booked", 40, "acu-2", 33, { kind: "appraisal", title: "Appraisal", customerRefs: ["shopify:customer:c4"] });
+  acuity("booked", 36, "acu-2", 31, { kind: "appraisal", title: "Appraisal", customerRefs: ["shopify:customer:c4"] });
 
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }

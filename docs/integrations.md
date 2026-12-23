@@ -586,6 +586,8 @@ Each one carries the appointment's id, its type's id and name, its kind (bridal,
 
 **Privacy.** Names, email addresses, phone numbers, calendar names, notes, intake form answers, labels, the location, certificate codes and the confirmation link are never kept. The client's email address and phone number are used only to make customer references, made exactly the way custom forms and Calendly make them, so a booking, a form submission and a Klaviyo profile from the same address name the same customer. The type's name is kept only when it doesn't hold any word of the client's name or email address, the check Calendly makes of an event's title.
 
+**The appointment desk.** These events are what the [appointment desk](../appointment-desk.md) reads: who is coming in, how consults turned out and which to rebook or follow up. It needs nothing more from Acuity. Acuity names no reschedule: a moved appointment keeps its id with a new start, which the desk sees as a reschedule when it read the appointment before and after. And it names no cancel time, so the desk dates a cancellation by the earlier of its start and when it was first read cancelled. A no-show marked more than 60 days after the appointment isn't seen.
+
 **Writes.** Cancelling an appointment is declared behind the write gate, needing approval each time and at most five a day, and turned down while writes are off. The client has no way to send it.
 
 **Webhooks.** None yet; the scheduled sync polls.
@@ -1085,6 +1087,8 @@ Reads Calendly's API v2 (`https://api.calendly.com`) with a personal access toke
 Each one carries the appointment's kind (bridal, custom design, repair, appraisal, pickup, consultation or other, read from the event's title), its start, end and length, the kind of place (in person, phone, video, custom or ask the invitee), the hosts as `calendly:user:<id>`, how many guests and answered questions, when it was booked and whether staff booked it, links to the booking it replaced or was replaced by when rescheduled, a payment's provider, amount in cents and currency, and the UTM source, medium and campaign it came from. A booking read again unchanged is a duplicate. An invitee or event whose id, times or status don't read is dead-lettered listing what was wrong.
 
 **Privacy.** Names, email addresses, phone numbers, guests' addresses, answers to the booking questions, meeting notes, cancellation reasons, cancel and reschedule links and where the meeting is held are never kept. The invitee's email address and text reminder number are used only to make customer references, made exactly the way custom forms makes them, so a booking, a form submission and a Klaviyo profile from the same address name the same customer. The event title is kept only when it doesn't hold any word of the invitee's name or email address, since one-off meetings are often named after the person.
+
+**The appointment desk.** These events are what the [appointment desk](../appointment-desk.md) reads: who is coming in, how consults turned out and which to rebook or follow up. It needs nothing more from Calendly. A booking cancelled as rescheduled and the one it became are counted as one, by the links between them. A no-show marked more than 14 days after the booking started isn't seen, since invitees are read again only that long.
 
 **Webhooks.** None. Calendly's webhook subscriptions need a paid plan and the `webhooks:write` scope, which a read-only token shouldn't hold, so the scheduled sync polls.
 

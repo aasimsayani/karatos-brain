@@ -129,6 +129,8 @@ The custom orders department's rule **`custom-orders.quote-follow-up`** raises a
 
 ## Not connected
 
+**Consults.** The [appointment desk](appointment-desk.md) lists kept custom and bridal consults with no quote or sale since. When the funnel already follows up the same customer (a quote with no answer, a custom inquiry with no quote), the desk names the funnel's follow-up and leaves it to the funnel on the money list and in the brief, so one piece isn't chased twice. The desk's `prepare` list values an upcoming consult with an open quote at the quote × the funnel's `quoteClose`.
+
 When nothing that feeds the funnel is connected (lead forms, a phone system, booking, messages, or a system with quotes and custom orders: custom forms, DocuSign, QuickBooks, Xero or HubSpot), and no quote or custom order was recorded by hand, `GET /v1/custom/funnel` shows every figure as `null` and says "Custom deals: not connected" with what would feed it, not 0 quotes ([Not connected, never 0](coverage.md)). A connected one that hasn't finished a sync says "connected, not synced yet". The route returns the feed's `coverage`.
 
 ## Code

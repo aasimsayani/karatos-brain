@@ -27,6 +27,7 @@ import { sendWebhookReply, WEBHOOK_PATH_PREFIX, webhookHandler, type BrainWebhoo
 import { LeadDeskError, type LeadDesk } from "./lead-desk.js";
 import { MoneyListError, type MoneyListService } from "./money-list.js";
 import type { ReviewDeskService } from "./review-desk.js";
+import type { AppointmentDeskService } from "./appointment-desk.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
@@ -148,6 +149,13 @@ export interface BrainAppOptions {
    * only. Without it those routes answer 503. See docs/review-desk.md.
    */
   reviews?: ReviewDeskService;
+  /**
+   * The appointment desk at GET /v1/appointments, a Today's appointments section in the daily brief (when a booking
+   * system is connected), and "who's coming in today?" or "how do consultations convert?" in /v1/ask. Read-only:
+   * KaratOS never books, cancels or messages anyone. Instance key only. Without it the route answers 503. See
+   * docs/appointment-desk.md.
+   */
+  appointments?: AppointmentDeskService;
   /**
    * Marketing return's settings, for GET /v1/marketing/return, the brief's marketing section, marketing questions to
    * /v1/ask and the spend-without-sales rule: MARKETING_NO_SALES_DAYS, and the store's hours for the weekly brief day.
@@ -642,6 +650,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/custom\/funnel$/, async () => [200, await ops.customFunnel()]],
     // Instance key only: it is worked out from the store's own reviews, orders, pickups and repairs.
     ["GET", /^\/v1\/reviews$/, async () => [200, await ops.reviews()]],
+    // Instance key only: it is worked out from the store's own bookings, sales, quotes, repairs and leads.
+    ["GET", /^\/v1\/appointments$/, async () => [200, await ops.appointments()]],
     ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
@@ -758,6 +768,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.moneyList ? { moneyListReport: () => options.moneyList!.list(10) } : {}),
     ...(options.customFunnel ? { customFunnelReport: () => options.customFunnel!.report() } : {}),
     ...(options.reviews ? { reviewDeskReport: () => options.reviews!.report() } : {}),
+    ...(options.appointments ? { appointmentReport: () => options.appointments!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
     catalogReport: () => readCatalogGaps(catalogSources()),
@@ -812,6 +823,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.moneyList ? { moneyList: () => options.moneyList!.brief() } : {}),
           ...(options.customFunnel ? { customFunnel: () => options.customFunnel!.brief() } : {}),
           ...(options.reviews ? { reviewDesk: () => options.reviews!.brief() } : {}),
+          ...(options.appointments ? { appointments: (day: string) => options.appointments!.brief(day) } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
           catalog: () => readBriefCatalog(catalogSources(at)),
@@ -898,6 +910,16 @@ export function brainOperations(options: BrainAppOptions) {
      * The review desk: reviews over the last 30 and 90 days against the period before, per platform and overall, the
      * reviews to reply to and the happy customers to ask for one. Read-only: no reply is posted and no ask is sent.
      */
+    /**
+     * The appointment desk: who is coming in the next 7 days and what for, consult outcomes over the last 30 and 90 days
+     * against the period before, and the consults to rebook, follow up and prepare for. Read-only: nothing is booked,
+     * cancelled or sent.
+     */
+    async appointments() {
+      if (!options.appointments) throw new HttpError(503, "the appointment desk isn't set up on this instance");
+      const [appointments, coverage] = await Promise.all([options.appointments.report(), feed("appointments")]);
+      return { appointments: coverReport(appointments, coverage, COVERAGE_ZERO_TEXT.appointments), ...(coverage ? { coverage } : {}) };
+    },
     async reviews() {
       if (!options.reviews) throw new HttpError(503, "the review desk isn't set up on this instance");
       const [reviews, coverage] = await Promise.all([options.reviews.report(), feed("reviews")]);

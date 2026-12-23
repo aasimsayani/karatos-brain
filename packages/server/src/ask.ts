@@ -22,6 +22,7 @@ import {
   type MarketingReturn,
   type ProductPerformance,
   type CatalogGaps,
+  type AppointmentDesk,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
 import { readMarketingReturn } from "./marketing-return.js";
@@ -54,6 +55,8 @@ export interface AskSources extends BriefSources {
   productReport?: () => Promise<ProductPerformance>;
   /** The catalog gaps report as of now, for "what's not on the website?". Absent: worked out from the store with the defaults. */
   catalogReport?: () => Promise<CatalogGaps>;
+  /** The appointment desk as of now, for "who's coming in today?". Absent: the answer says there is none. */
+  appointmentReport?: () => Promise<AppointmentDesk>;
 }
 
 /** Most events whose system is looked up to cite the findings in one answer. */
@@ -121,6 +124,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "custom_funnel") {
     const customFunnel = sources.customFunnelReport ? await sources.customFunnelReport() : undefined;
     return answerQuestion(question, route, { ...data, ...(customFunnel ? { customFunnel } : {}) });
+  }
+  if (intent === "appointments") {
+    const appointments = sources.appointmentReport ? await sources.appointmentReport() : undefined;
+    return answerQuestion(question, route, { ...data, ...(appointments ? { appointments } : {}) });
   }
   if (intent === "review_desk") {
     const reviewDesk = sources.reviewDeskReport ? await sources.reviewDeskReport() : undefined;

@@ -120,6 +120,7 @@ export const COVERAGE_ZERO_TEXT = {
   reviews: "Review desk: 0 reviews in the last year.",
   products: "Product performance: 0 product views and 0 online sales in the last 28 days.",
   catalog: "Catalog gaps: 0 pieces to compare: neither the website nor the store's stock system has sent a piece yet.",
+  appointments: "Appointment desk: 0 bookings in the last 90 days and 0 appointments in the next 7.",
 } as const;
 
 /**
