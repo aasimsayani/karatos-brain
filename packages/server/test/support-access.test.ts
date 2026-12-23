@@ -419,6 +419,7 @@ describe("GET /v1/support/status", () => {
         MARKETING_NO_SALES_DAYS: { value: 7, default: 7, isDefault: true },
         REVIEW_ASK_DAYS: { value: 7, default: 7, isDefault: true },
         PRODUCT_COVER_DAYS: { value: 14, default: 14, isDefault: true },
+        APPOINTMENT_CONVERSION_DAYS: { value: 14, default: 14, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

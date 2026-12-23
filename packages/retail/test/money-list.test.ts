@@ -10,6 +10,7 @@ import {
   buildSalesPace,
   hasWord,
   BRIDAL_WORDS,
+  buildAppointmentDesk,
   buildCustomFunnel,
   customFunnelRates,
   customOrders,
@@ -24,6 +25,7 @@ import {
   routeQuestion,
   urgencyOf,
   URGENCY_FACTORS,
+  type CustomFollowUp,
   type MoneyListInput,
   type MoneyListItem,
   type PaceRead,
@@ -300,7 +302,7 @@ describe("the money list: a realistic store", () => {
     expect(by.abandoned_checkout).toMatchObject({ available: true, opportunities: 1, valueCents: 60_000 });
     expect(by.lead_follow_up).toMatchObject({ available: true, opportunities: 0, valueCents: 0 });
     // Every source but the custom deal funnel's, which this store doesn't hand in.
-    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote", "review_ask", "review_reply", "product_push", "product_restock"]);
+    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote", "review_ask", "review_reply", "product_push", "product_restock", "consult_rebook", "consult_follow_up"]);
     expect(list.text.split("\n")[0]).toBe("Money list for 2026-12-18: 11 actions worth about $10,011.00 in expected value.");
     expect(list.text).toContain("1. customer pos_customer:dev: about $3,600.00 (pickup reminder due 2027-01-14).");
   });
@@ -764,5 +766,51 @@ describe("the money list: a CRM deal with a synced quote", () => {
     expect(sources([])).toEqual(["hubspot:deal:9"]);
     expect(sources(["hubspot:deal:9"])).toEqual([]);
     expect(sources(["hubspot:deal:404"])).toEqual(["hubspot:deal:9"]);
+  });
+});
+
+describe("the money list: the appointment desk's consults to rebook and follow up", () => {
+  const appt = (id: string, type: string, startAt: string, receivedAt: string, fields: Record<string, unknown>) =>
+    ({ ...stored(id, `appointment.${type}`, receivedAt, { system: "Calendly", appointmentId: id, startAt, title: "Consultation", ...fields }, "calendly") });
+  const events = [
+    // A no-show six days ago, a kept custom consult eight days ago, and one whose customer the funnel already follows up.
+    appt("ns", "no_show", "2026-12-12T15:00:00.000Z", "2026-12-12T16:00:00.000Z", { kind: "bridal", customerRefs: ["cust:c"], noShowAt: "2026-12-12T16:00:00.000Z" }),
+    appt("k2", "booked", "2026-12-10T15:00:00.000Z", "2026-12-01T15:00:00.000Z", { kind: "custom_design", customerRefs: ["cust:b"] }),
+    appt("k3", "booked", "2026-12-11T15:00:00.000Z", "2026-12-01T15:00:00.000Z", { kind: "custom_design", customerRefs: ["cust:f"] }),
+  ];
+  const desk = buildAppointmentDesk({ organizationId: ORG, timeZone: TZ, now: NOW, events, signals: [], customFunnel: { followUps: [{ id: "cfu_f", customerRef: "cust:f" } as unknown as CustomFollowUp] } });
+  const handIn = { rebook: desk.actions.rebook, followUp: desk.actions.followUp, rates: { consultRebook: desk.rates.consultRebook, consultClose: desk.rates.consultClose } };
+  const list = buildMoneyList(input({ signals: [], deals: none, leads: [], pace: pace([], [], []), sales: [], products: none, appointmentDesk: handIn }));
+
+  it("lists each once, under its own source and stable id, valued as the desk valued it, and leaves the funnel's to the funnel", () => {
+    const opps = list.items.flatMap((i) => i.opportunities);
+    // The follow-up was due 2026-12-17, so it is overdue (3×) and comes first; the rebook is due 2026-12-20.
+    expect(list.items.map((i) => [i.opportunities.map((o) => [o.source, o.record.id, o.valueCents, o.rateName]), i.urgency.level])).toEqual([
+      [[["consult_follow_up", "k2", 105_000, "consultClose"]], "overdue"],
+      [[["consult_rebook", "ns", 150_000, "consultRebook"]], "this_week"],
+    ]);
+    expect(opps[1]!.id).toBe(opportunityId("consult_rebook", desk.actions.rebook[0]!.id));
+    expect(opps[0]!.id).toBe(opportunityId("consult_follow_up", desk.actions.followUp.find((a) => a.appointmentId === "k2")!.id));
+    expect(opps[1]!.record).toEqual({ kind: "appointment", id: "ns", system: "calendly" });
+    expect(opps.map((o) => o.record.id)).not.toContain("k3");
+    const by = Object.fromEntries(list.sources.map((s) => [s.source, s]));
+    expect(by.consult_rebook).toMatchObject({ available: true, opportunities: 1, valueCents: 150_000 });
+    expect(by.consult_follow_up).toMatchObject({ available: true, opportunities: 1, valueCents: 105_000 });
+    expect(list.rates.consultRebook).toEqual(MONEY_RATES.consultRebook);
+    expect(MONEY_RATES.consultRebook.rate).toBe(0.3);
+    expect(MONEY_RATES.consultClose.rate).toBe(0.35);
+  });
+
+  it("counts a desk with nothing to do as read, with 0, and one not handed in as unavailable", () => {
+    const empty = buildMoneyList(input({ signals: [], deals: none, leads: [], pace: pace([], [], []), sales: [], products: none, appointmentDesk: { ...handIn, rebook: [], followUp: [] } }));
+    expect(["consult_rebook", "consult_follow_up"].map((x) => empty.sources.find((y) => y.source === x))).toMatchObject([
+      { available: true, opportunities: 0, valueCents: 0 },
+      { available: true, opportunities: 0, valueCents: 0 },
+    ]);
+  });
+
+  it("takes the store's own close rate when the desk hands one in", () => {
+    const own = buildMoneyList(input({ signals: [], deals: none, leads: [], pace: pace([], [], []), sales: [], products: none, appointmentDesk: { ...handIn, rates: { ...handIn.rates, consultClose: { rate: 0.5, label: "of this store's kept consults", from: "store" } } } }));
+    expect(own.rates.consultClose).toMatchObject({ rate: 0.5, from: "store" });
   });
 });

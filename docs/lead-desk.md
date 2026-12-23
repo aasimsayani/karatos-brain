@@ -11,7 +11,7 @@ It is worked out from what the instance already ingests. There is **no new vendo
 | A message from a customer | `communication.message_logged` with direction inbound or received, through the `customer.touch` signal [customer matching](departments/README.md#customers-waiting-on-a-reply) keeps | Meta (Messenger, Instagram, WhatsApp), Gmail, IMAP email, Microsoft Outlook, Quo (OpenPhone), RingCentral, Twilio, Gorgias, Attentive |
 | A website form | `forms.submission_received` | Custom forms (signed website forms and Typeform) |
 | A missed call | `communication.call_logged`, inbound, with `missed: true` | Twilio and the phone systems that mark missed calls |
-| An appointment the customer booked | `appointment.booked` (not cancelled) | Acuity, Calendly |
+| An appointment the customer booked | `appointment.booked` (not cancelled) | Acuity, Calendly. What came of the consult itself (kept, a no-show, a sale or quote after) is the [appointment desk](appointment-desk.md)'s |
 
 Each one resolves to a customer through the keyed references the connectors already write, linked the way the awaiting-reply rule links them: a form, an Instagram message and a text from the same person are one customer when any record (a Shopify or Klaviyo profile, a form, a booking, a payment) names those references together. A lead stores that customer only as a reference, such as `form_customer:3f…`. No name, email address, phone number or message text is ever kept; connectors never keep message text in the first place.
 

@@ -9,8 +9,8 @@ import { INTEGRATIONS } from "@karatos/core";
  *
  * Every report that shows a count reads its coverage from here: the lead desk,
  * the lead scorecard, sales pace, the money list, marketing return, the custom
- * deal funnel, the review desk, product performance, the daily brief, ask and the Slack agents'
- * context. Each figure is in one of three states, written the same way
+ * deal funnel, the review desk, product performance, the appointment desk, the daily brief, ask and
+ * the Slack agents' context. Each figure is in one of three states, written the same way
  * everywhere:
  *
  * - not connected: none of the systems that feed it is connected. Null, with
@@ -61,7 +61,7 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   reviews: { id: "reviews", label: "review sites", integrations: ["google_business_profile", "judgeme", "yotpo", "trustpilot", "birdeye", "yext"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "appointments";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -98,6 +98,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   reviews: { id: "reviews", label: "Reviews", groups: ["reviews"], eventTypes: ["review.updated"] },
   custom_deals: { id: "custom_deals", label: "Custom deals", groups: ["forms", "phone", "booking", "messages", "custom_records"], eventTypes: [...LEAD_TYPES, ...CUSTOM_TYPES] },
   products: { id: "products", label: "Online products", groups: ["analytics", "store"], eventTypes: ["analytics.product_views_reported", "sale.completed"] },
+  // The appointment desk: bookings from Acuity Scheduling and Calendly.
+  appointments: { id: "appointments", label: "Appointments", groups: ["booking"], eventTypes: ["appointment.booked", "appointment.canceled", "appointment.no_show"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -390,6 +392,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   review_reply: ["reviews"],
   product_push: ["analytics", "store"],
   product_restock: ["analytics", "store"],
+  consult_rebook: ["booking"],
+  consult_follow_up: ["booking"],
 };
 
 /** The status a report takes when its figures are withheld. */

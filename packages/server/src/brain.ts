@@ -4,6 +4,7 @@ import { combineDepartments, RETAIL_DEPARTMENTS, selectDepartments, type Departm
 import { marketingReturnReasoner } from "./marketing-return.js";
 import { reviewLowUnansweredReasoner, reviewRatingDropReasoner } from "./review-desk.js";
 import { productSellingOutReasoner } from "./product-performance.js";
+import { appointmentFollowUpReasoner } from "./appointment-desk.js";
 import { salesPaceReasoner } from "./sales-pace.js";
 
 /** Every department an instance can run: retail's, then manufacturing's. */
@@ -61,6 +62,12 @@ export interface InstancePipelineOptions extends InstanceDepartmentSettings {
    * off, as in tests that run the department rules alone.
    */
   productPerformance?: { timeZone: string; coverDays?: number };
+  /**
+   * Turns on the appointment desk's consult follow-up rule (clienteling.consult-follow-up) with the clienteling or
+   * custom orders department: a kept bridal or custom consult with no quote, sale, answer or later booking after 2 days
+   * is signalled once and raised daily. Absent: off, as in tests that run the department rules alone.
+   */
+  appointmentDesk?: { timeZone: string; conversionDays?: number };
   /** The clock reasoning runs by. Absent: the system's. */
   now?: () => Date;
 }
@@ -85,7 +92,7 @@ export function instanceDepartments(ids: string[], settings: InstanceDepartmentS
 
 /** Builds the pipeline for one instance with the departments that client uses. */
 export function createInstancePipeline(options: InstancePipelineOptions): BrainPipeline {
-  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, marketingReturn, reviewDesk, productPerformance, now, ...settings } = options;
+  const { memory, documentation, departments, feedbackCooldownDays, modelReasoner, salesPace, marketingReturn, reviewDesk, productPerformance, appointmentDesk, now, ...settings } = options;
   const selected = instanceDepartments(departments, settings);
   const combined = combineDepartments(selected);
   const pace = salesPace && selected.some((d) => d.id === "sales") ? [salesPaceReasoner({ memory, timeZone: salesPace.timeZone, ...(salesPace.settings ? { settings: salesPace.settings } : {}) })] : [];
@@ -105,6 +112,10 @@ export function createInstancePipeline(options: InstancePipelineOptions): BrainP
           }),
         ]
       : [];
+  const consults =
+    appointmentDesk && selected.some((d) => d.id === "clienteling" || d.id === "custom_orders")
+      ? [appointmentFollowUpReasoner({ memory, timeZone: appointmentDesk.timeZone, ...(appointmentDesk.conversionDays !== undefined ? { conversionDays: appointmentDesk.conversionDays } : {}) })]
+      : [];
   return new BrainPipeline({
     memory,
     documentation,
@@ -112,6 +123,6 @@ export function createInstancePipeline(options: InstancePipelineOptions): BrainP
     ...(now ? { now } : {}),
     ...(feedbackCooldownDays !== undefined ? { feedback: { cooldownDays: feedbackCooldownDays } } : {}),
     ...combined,
-    reasoners: [...combined.reasoners, ...pace, ...marketing, ...reviews, ...products],
+    reasoners: [...combined.reasoners, ...pace, ...marketing, ...reviews, ...products, ...consults],
   });
 }

@@ -303,6 +303,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       MARKETING_NO_SALES_DAYS: tuned(7, 7),
       REVIEW_ASK_DAYS: tuned(7, 7),
       PRODUCT_COVER_DAYS: tuned(14, 14),
+      APPOINTMENT_CONVERSION_DAYS: tuned(14, 14),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),

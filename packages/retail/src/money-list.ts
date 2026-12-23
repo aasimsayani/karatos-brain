@@ -9,6 +9,7 @@ import { CUSTOM_FUNNEL_RATES, type CustomFollowUp, type CustomFollowUpKind, type
 import { leadKindWords, stableDigest } from "./lead-desk.js";
 import { REVIEW_LOW_REPLY_DAYS, REVIEW_RATES, REVIEW_VALUE_CENTS, type ReplyNeeded, type ReviewAsk, type ReviewRateName } from "./review-desk.js";
 import { PRODUCT_RATES, type ProductCallout } from "./product-performance.js";
+import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from "./appointment-desk.js";
 import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
 /**
@@ -20,8 +21,9 @@ import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } 
  * custom deal funnel's follow-ups (quotes with no answer or about to run out,
  * accepted quotes with no deposit, custom leads with no quote), the review
  * desk's happy customers to ask for a review and 1 and 2 star reviews to
- * answer, and product performance's pieces to push and to restock before
- * they sell out.
+ * answer, product performance's pieces to push and to restock before
+ * they sell out, and the appointment desk's missed consults to rebook and
+ * kept consults to follow up.
  *
  * Each opportunity has an expected value (a base amount times a rate, both
  * named), an urgency from when it is due or runs out, and a score of value
@@ -114,6 +116,8 @@ export type MoneyRateName =
   | "dealClose"
   | "productPush"
   | "productRestock"
+  | "consultRebook"
+  | "consultClose"
   | CustomRateName
   | ReviewRateName;
 
@@ -131,6 +135,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   dealClose: { rate: 0.3, label: "of deals followed up near their close date close", from: "default" },
   productPush: PRODUCT_RATES.productPush,
   productRestock: PRODUCT_RATES.productRestock,
+  consultRebook: APPOINTMENT_RATES.consultRebook,
+  consultClose: APPOINTMENT_RATES.consultClose,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
   depositCollect: CUSTOM_FUNNEL_RATES.depositCollect,
   reviewAsk: REVIEW_RATES.reviewAsk,
@@ -165,6 +171,8 @@ export const MONEY_SOURCES = [
   "review_reply",
   "product_push",
   "product_restock",
+  "consult_rebook",
+  "consult_follow_up",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -324,6 +332,12 @@ export interface MoneyListInput {
    * or null (or absent) when the instance has no GA4 or storefront data. Each is valued with the same named rate.
    */
   productPerformance?: { push: readonly ProductCallout[]; restock: readonly ProductCallout[] } | null;
+  /**
+   * The appointment desk's missed consults to rebook and kept consults to follow up, with the rates they were valued
+   * with, or null (or absent) when no booking system has sent anything. A follow-up the custom deal funnel also lists
+   * (customFunnelFollowUpId) is left to the funnel's item, so it is listed once.
+   */
+  appointmentDesk?: { rebook: readonly AppointmentAction[]; followUp: readonly AppointmentAction[]; rates: { consultRebook: AppointmentRate; consultClose: AppointmentRate } } | null;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
@@ -560,6 +574,10 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
   if (input.customFunnel) {
     rates.quoteClose = { ...input.customFunnel.rates.quoteClose };
     rates.depositCollect = { ...input.customFunnel.rates.depositCollect };
+  }
+  if (input.appointmentDesk) {
+    rates.consultRebook = { ...input.appointmentDesk.rates.consultRebook };
+    rates.consultClose = { ...input.appointmentDesk.rates.consultClose };
   }
   // Leads the custom funnel follows up more closely: their gone-quiet follow-up gives way to the quote's.
   const funnelLeads = new Set([...(input.customFunnel?.quotedLeadIds ?? []), ...(input.customFunnel?.followUps ?? []).flatMap((f) => (f.leadId === null ? [] : [f.leadId]))]);
@@ -1040,6 +1058,36 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // The appointment desk: missed consults not rebooked, and kept consults with no quote, sale or follow-up. Keyed by
+  // the desk's own action id, so a consult marked done stays done. One the custom deal funnel also follows up is left
+  // to the funnel's item.
+  if (input.appointmentDesk) {
+    seen("consult_rebook");
+    seen("consult_follow_up");
+    for (const [source, list, words] of [
+      ["consult_rebook", input.appointmentDesk.rebook, { overdue: "rebook call was due", due: "call to rebook by", open: "" }],
+      ["consult_follow_up", input.appointmentDesk.followUp, { overdue: "follow-up was due", due: "follow up by", open: "" }],
+    ] as const) {
+      for (const a of list) {
+        if (a.customFunnelFollowUpId !== null) continue;
+        drafts.push({
+          source,
+          key: a.id,
+          record: { kind: "appointment", id: a.appointmentId, system: a.source },
+          customerRef: a.customerRef,
+          why: a.why,
+          nextStep: a.nextStep,
+          baseCents: a.baseCents,
+          baseLabel: a.baseLabel,
+          rateName: a.rateName === "consultRebook" ? "consultRebook" : "consultClose",
+          dueAt: Date.parse(a.dueAt),
+          words,
+          eventIds: a.eventIds,
+        });
+      }
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1178,6 +1226,8 @@ const SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   review_reply: "a 1 or 2 star review to answer",
   product_push: "a piece to push online",
   product_restock: "a strong seller to restock",
+  consult_rebook: "a missed consult to rebook",
+  consult_follow_up: "a kept consult to follow up",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1203,6 +1253,8 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   review_reply: "the review desk: review.updated rated 1 or 2 stars from the last 90 days with no reply (or none the platform reports)",
   product_push: "product performance: pieces whose GA4 purchase rate is 1.5 times the store's or more, with fewer views than the median piece",
   product_restock: "product performance: strong sellers (5 or more sold in 28 days) with under PRODUCT_COVER_DAYS of cover at that pace",
+  consult_rebook: "the appointment desk: appointment.no_show and appointment.canceled (not rescheduled) from Acuity Scheduling and Calendly, 3 to 30 days ago, with no later booking, sale or quote from the customer",
+  consult_follow_up: "the appointment desk: kept consults (not repair drop-offs) 2 to 30 days ago with no quote, sale, answer from the store or later booking, less those the custom deal funnel follows up",
 };
 
 /** The latest version of each record, by its id field. */

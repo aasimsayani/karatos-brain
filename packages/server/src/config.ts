@@ -51,6 +51,8 @@ import {
   MARKETING_NO_SALES_DAYS,
   PRODUCT_COVER_DAYS,
   PRODUCT_COVER_DAYS_RANGE,
+  APPOINTMENT_CONVERSION_DAYS,
+  APPOINTMENT_CONVERSION_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
   REVIEW_ASK_DAYS,
   REVIEW_ASK_DAYS_RANGE,
@@ -269,6 +271,8 @@ export const InstanceConfigSchema = z
   REVIEW_ASK_DAYS: z.coerce.number().int().min(REVIEW_ASK_DAYS_RANGE.min).max(REVIEW_ASK_DAYS_RANGE.max).default(REVIEW_ASK_DAYS),
   /** Days of cover, 3 to 90, under which product performance calls a strong seller out to restock before it sells out. See docs/product-performance.md. */
   PRODUCT_COVER_DAYS: z.coerce.number().int().min(PRODUCT_COVER_DAYS_RANGE.min).max(PRODUCT_COVER_DAYS_RANGE.max).default(PRODUCT_COVER_DAYS),
+  /** Days, 1 to 60, after a kept consult within which a sale or a quote counts as its conversion. See docs/appointment-desk.md. */
+  APPOINTMENT_CONVERSION_DAYS: z.coerce.number().int().min(APPOINTMENT_CONVERSION_DAYS_RANGE.min).max(APPOINTMENT_CONVERSION_DAYS_RANGE.max).default(APPOINTMENT_CONVERSION_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
   SALES_PACE_ALERT_PERCENT: z.coerce.number().int().min(10).max(90).default(PACE_ALERT_SHARE * 100),
   /**
@@ -558,6 +562,7 @@ export type TunableSetting =
   | "MARKETING_NO_SALES_DAYS"
   | "REVIEW_ASK_DAYS"
   | "PRODUCT_COVER_DAYS"
+  | "APPOINTMENT_CONVERSION_DAYS"
   | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
@@ -594,6 +599,7 @@ export function instanceLimits(
     MARKETING_NO_SALES_DAYS: plain(config.MARKETING_NO_SALES_DAYS, MARKETING_NO_SALES_DAYS),
     REVIEW_ASK_DAYS: plain(config.REVIEW_ASK_DAYS, REVIEW_ASK_DAYS),
     PRODUCT_COVER_DAYS: plain(config.PRODUCT_COVER_DAYS, PRODUCT_COVER_DAYS),
+    APPOINTMENT_CONVERSION_DAYS: plain(config.APPOINTMENT_CONVERSION_DAYS, APPOINTMENT_CONVERSION_DAYS),
     ...retail,
   };
 }
