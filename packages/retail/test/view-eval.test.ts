@@ -213,6 +213,42 @@ describe("evaluating views: stock, repairs, bench, payouts, custom orders and co
     expect(run({ ...spec, filters: [{ dimension: "system", values: ["square"] }] }, events).totals).toEqual({ stock_on_hand: 4 });
   });
 
+  it("counts the website's listings at each one's latest status, and leaves out the POS catalog and marketplaces", () => {
+    const listing = (id: string, source: string, at: string, payload: Record<string, unknown>, cleared = false) => stored(id, source, "product.updated", at, { title: "Ring", variants: [], ...payload }, cleared);
+    const events = [
+      listing("p1", "shopify", "2026-11-02T15:00:00.000Z", { productId: "shopify:product:1", status: "ACTIVE" }),
+      listing("p1b", "shopify", "2026-11-12T15:00:00.000Z", { productId: "shopify:product:1", status: "ARCHIVED" }),
+      listing("p2", "shopify", "2026-11-05T15:00:00.000Z", { productId: "shopify:product:2", status: "DRAFT" }),
+      listing("p3", "squarespace", "2026-11-06T15:00:00.000Z", { productId: "squarespace:product:3", visible: false }),
+      listing("p4", "woocommerce", "2026-11-06T15:00:00.000Z", { productId: "woocommerce:product:4", status: "publish" }),
+      listing("p5", "square", "2026-11-06T15:00:00.000Z", { productId: "square:item:5", status: "ACTIVE" }),
+      listing("p6", "etsy", "2026-11-06T15:00:00.000Z", { productId: "etsy:listing:6", status: "active" }),
+      listing("p7", "shopify", "2026-11-06T15:00:00.000Z", {}),
+      listing("p8", "shopify", "2026-11-06T15:00:00.000Z", { productId: "shopify:product:8" }, true),
+      listing("p9", "wix", "2026-11-06T15:00:00.000Z", { productId: "wix:product:9" }),
+    ];
+    const spec = base({ measures: ["listings"], dimension: "status", chart: "bar", period: { kind: "relative", name: "today" } });
+    const r = run(spec, events);
+    expect(r.totals).toEqual({ listings: 5 });
+    expect(r.uncounted).toBe(2);
+    expect(r.rows.map((row) => [row.key, row.values.listings]).sort()).toEqual([
+      ["archived", 1],
+      ["draft", 1],
+      ["hidden", 1],
+      ["publish", 1],
+      ["unknown", 1],
+    ]);
+    // As of Nov 10 the first product was still active.
+    const earlier = run({ ...spec, period: { kind: "fixed", from: "2026-11-10", to: "2026-11-10" } }, events);
+    expect(earlier.rows.find((row) => row.key === "active")?.values.listings).toBe(1);
+    expect(run({ ...spec, dimension: "system" }, events).rows.map((row) => [row.key, row.values.listings]).sort()).toEqual([
+      ["shopify", 2],
+      ["squarespace", 1],
+      ["wix", 1],
+      ["woocommerce", 1],
+    ]);
+  });
+
   it("counts open repairs from each ticket's latest status", () => {
     const events = [
       stored("t1", "repairshopr", "repair.received", "2026-11-01T15:00:00.000Z", { ticketId: "T1", estimateCents: 5000 }),

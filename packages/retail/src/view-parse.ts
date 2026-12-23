@@ -59,6 +59,7 @@ const MEASURE_WORDS: readonly [string, RegExp][] = [
   ["abandoned_checkout_value", /\b(?:value|worth|total|dollars?) of abandoned (?:checkouts?|carts?)\b|\babandoned (?:checkout|cart) (?:value|worth|dollars|revenue)\b/],
   ["abandoned_checkouts", /\babandoned (?:checkouts?|carts?)\b/],
   ["stock_adjusted", /\b(?:stock|inventory) adjust(?:ments?|ed)\b|\badjustments?\b|\bshrinkage\b/],
+  ["listings", /\b(?:online |website |web |store )?listings?\b|\blisted (?:products|pieces|items)\b/],
   ["stock_on_hand", /\b(?:stock|inventory)(?: on hand| levels?| counts?)?\b|\bon hand\b/],
   ["custom_order_quotes", /\bcustom (?:order )?quotes?\b/],
   ["custom_orders", /\bcustom (?:orders?|pieces|jobs|work)\b|\bcommissions\b/],

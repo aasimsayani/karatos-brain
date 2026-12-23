@@ -100,6 +100,18 @@ export function restOrder(o: Rest): ShopifyOrder {
   };
 }
 
+/** Text with its HTML tags dropped, as a scan, never a pattern: only whether any text is left matters. */
+function stripTags(html: string): string {
+  let out = "";
+  let inTag = false;
+  for (const ch of html.slice(0, 20_000)) {
+    if (ch === "<") inTag = true;
+    else if (ch === ">") inTag = false;
+    else if (!inTag) out += ch;
+  }
+  return out.replaceAll("&nbsp;", " ").trim();
+}
+
 export function restProduct(p: Rest): ShopifyProduct {
   const tags = typeof p.tags === "string" ? p.tags.split(",").map((t: string) => t.trim()).filter(Boolean) : (p.tags ?? []);
   return {
@@ -110,6 +122,10 @@ export function restProduct(p: Rest): ShopifyProduct {
     productType: p.product_type ?? null,
     tags,
     updatedAt: p.updated_at,
+    // The REST product says it is on the online store by published_at, and lists its images and body_html.
+    ...("published_at" in p ? { onlineStoreUrl: p.published_at ? `published:${String(p.published_at)}` : null } : {}),
+    ...(Array.isArray(p.images) ? { mediaCount: { count: p.images.length } } : {}),
+    ...("body_html" in p ? { description: typeof p.body_html === "string" ? stripTags(p.body_html) : null } : {}),
     variants: {
       nodes: ((p.variants ?? []) as Rest[]).map((v) => ({
         id: gid("ProductVariant", v.id),

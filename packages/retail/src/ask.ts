@@ -8,6 +8,7 @@ import { asksMoneyList, MONEY_SALE_TYPES, type MoneyList } from "./money-list.js
 import { asksCustomFollowUps, asksCustomFunnel, customFunnelLine, followUpsText, type CustomFunnel } from "./custom-funnel.js";
 import { asksReviewAsks, asksReviewDesk, asksReviewReplies, asksText, replyNeededText, reviewDeskLine, REVIEW_TYPES, type ReviewDesk } from "./review-desk.js";
 import { asksMarketingReturn, marketingAnswerText, marketingFacts, MARKETING_AD_TYPES, MARKETING_SALE_TYPES, type MarketingReturn } from "./marketing-return.js";
+import { asksCatalogGaps, catalogAnswerText, catalogFacts, CATALOG_TYPES, type CatalogGaps } from "./catalog-gaps.js";
 import { asksProductPerformance, productAnswerText, productFacts, PRODUCT_ANALYTICS_TYPES, PRODUCT_SALE_TYPES, type ProductPerformance } from "./product-performance.js";
 import {
   addDays,
@@ -49,7 +50,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -76,6 +77,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "lead_scorecard", example: "How are we doing on leads?", answers: "how well inquiries turn into sales: leads in, first reply times, answered within target, gone quiet, won and won revenue, by channel and kind, against the period before" },
   { intent: "marketing_return", example: "Is our advertising working?", answers: "which marketing brings in sales: ad spend, orders and revenue the store traced to each channel and campaign, return on ad spend and cost per order, beside what each platform reports, for the last 7 and 28 days against the period before" },
   { intent: "product_performance", example: "Which products should we push?", answers: "how each piece does online over the last 7 and 28 days: views, add-to-cart and purchase rates, units and revenue beside Google Analytics' figure, stock and days of cover, by category and metal, and which pieces to push, which pages to fix, which strong sellers to restock and what is dead weight, each with an estimate and a next step" },
+  { intent: "catalog_gaps", example: "What's not on the website?", answers: "what the store has in stock that isn't on the website (no listing, or a draft, archived, hidden or unpublished one), what shows sold out online while it is in the case, live listings missing a photo, price, description, metal or category, and live listings with stock the store doesn't have, each with its retail value, an estimate and a next step, by category and metal" },
   { intent: "awaiting_reply", example: "Who is waiting on a reply?", answers: "customers who wrote or called and haven't heard back" },
   { intent: "open_recommendations", example: "What's waiting on me?", answers: "open recommendations, highest dollar impact first" },
   { intent: "sync_health", example: "Is everything syncing?", answers: "connectors that failed, went stale, haven't run or aren't syncing" },
@@ -100,6 +102,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   lead_scorecard: ["forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked"],
   marketing_return: [...MARKETING_AD_TYPES, ...MARKETING_SALE_TYPES],
   product_performance: [...PRODUCT_ANALYTICS_TYPES, ...PRODUCT_SALE_TYPES],
+  catalog_gaps: [...CATALOG_TYPES],
   awaiting_reply: ["communication.message_logged", "communication.call_logged"],
   open_recommendations: [],
   sync_health: [],
@@ -226,6 +229,9 @@ function intentOf(text: string): AskIntent | null {
   if (found !== "sync_health" && asksMarketingReturn(text)) return "marketing_return";
   // "Which products should we push?" and "what's selling online?" are about product performance, before the words that
   // name sales or to-dos; a stock question ("which pieces are low on stock?") names none of its words and stays stock.
+  // "What's not on the website?" and "which pieces should we list online?" are about catalog gaps, before product
+  // performance (which names pieces online too) and the stock words ("sold out online" is the website's count, not a reorder).
+  if (found !== "sync_health" && asksCatalogGaps(text)) return "catalog_gaps";
   if (found !== "sync_health" && asksProductPerformance(text)) return "product_performance";
   // "What should we do today to make money?" asks for the money list, before the words that name sales or to-dos.
   if (found !== "sync_health" && asksMoneyList(text)) return "money_list";
@@ -403,6 +409,8 @@ export interface AskData {
   reviewDesk?: ReviewDesk;
   /** For marketing_return: the marketing return report as of now. */
   marketing?: MarketingReturn;
+  /** For catalog_gaps: the catalog gaps report as of now. */
+  catalog?: CatalogGaps;
   /** For product_performance: the product performance report as of now. */
   products?: ProductPerformance;
   /**
@@ -468,6 +476,8 @@ export interface AskAnswer {
   reviewDesk?: ReviewDesk;
   /** For marketing_return: the whole report the answer is drawn from. */
   marketing?: MarketingReturn;
+  /** For catalog_gaps: the whole report the answer is drawn from. */
+  catalog?: CatalogGaps;
   /** For product_performance: the whole report the answer is drawn from. */
   products?: ProductPerformance;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
@@ -927,6 +937,23 @@ function answerProducts(question: string, data: AskData, period: AskPeriod | und
   return { ...answer, products: report, facts: productFacts(report), text: [productAnswerText(report), ...answer.notes].join("\n") };
 }
 
+// Catalog gaps ----------------------------------------------------------------
+
+function answerCatalog(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "catalog_gaps", "answered"), ...(period ? { period } : {}) };
+  const report = data.catalog;
+  if (!report || report.status === "no_data") {
+    return {
+      ...answer,
+      status: "no_data",
+      ...(report ? { catalog: report } : {}),
+      text: "Nothing to compare yet: catalog gaps need both the website's catalog (Shopify, WooCommerce, BigCommerce, Wix or Squarespace) and the store's own stock (a point of sale or inventory system) to have synced.",
+    };
+  }
+  if (period) answer.notes.push(`Catalog gaps are worked out from the latest readings as of now; the period asked about (${period.label}) doesn't narrow them.`);
+  return { ...answer, catalog: report, facts: catalogFacts(report), text: [catalogAnswerText(report), ...answer.notes].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 // Coverage ----------------------------------------------------------------------
@@ -943,6 +970,7 @@ export const ASK_INTENT_FEEDS: Readonly<Partial<Record<AskIntent, FeedId>>> = {
   custom_funnel: "custom_deals",
   review_desk: "reviews",
   product_performance: "products",
+  catalog_gaps: "catalog",
 };
 
 /** What a connected, synced instance with nothing in it says, in place of "nothing has synced". */
@@ -956,6 +984,7 @@ const ZERO_WORDS: Readonly<Partial<Record<AskIntent, string>>> = {
   custom_funnel: "0 custom inquiries, quotes or custom orders in the last 90 days.",
   review_desk: "0 reviews in the last year.",
   product_performance: "0 product views and 0 online sales in the last 28 days.",
+  catalog_gaps: "0 pieces to compare: neither the website nor the store's stock system has sent a piece yet.",
 };
 
 /** The answer when nothing that feeds it is connected, or nothing connected has synced: no figure, never 0. */
@@ -981,6 +1010,7 @@ function coveredAnswer(answer: AskAnswer, data: AskData, coverage: FeedCoverage)
     review_desk: data.reviewDesk !== undefined,
     marketing_return: data.marketing !== undefined,
     product_performance: data.products !== undefined,
+    catalog_gaps: data.catalog !== undefined,
     awaiting_reply: !data.latestSynced,
   };
   const nothingEver = answer.status === "no_data" && empty[intent] === true;
@@ -1020,6 +1050,7 @@ function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent
   if (intent === "lead_scorecard") return answerLeadScorecard(question, data, period);
   if (intent === "marketing_return") return answerMarketing(question, data, period);
   if (intent === "product_performance") return answerProducts(question, data, period);
+  if (intent === "catalog_gaps") return answerCatalog(question, data, period);
   if (intent === "leads") return { ...answerLeads(question, data, period), ...(period ? { period } : {}) };
   const answer = answerFindings(question, intent, data, period);
   return period ? { ...answer, period } : answer;

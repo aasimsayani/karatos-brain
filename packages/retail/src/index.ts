@@ -36,6 +36,7 @@ export * from "./lead-scorecard.js";
 export * from "./money-list.js";
 export * from "./marketing-return.js";
 export * from "./product-performance.js";
+export * from "./catalog-gaps.js";
 export * from "./custom-funnel.js";
 export * from "./review-desk.js";
 export * from "./durable-history.js";

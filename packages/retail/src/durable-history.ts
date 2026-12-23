@@ -3,6 +3,7 @@ import { BRIEF_SALE_TYPES } from "./brief.js";
 import { MARKETING_AD_TYPES, MARKETING_ANALYTICS_TYPES, MARKETING_EMAIL_TYPES, MARKETING_SALE_TYPES } from "./marketing-return.js";
 import { MONEY_DEAL_TYPES, MONEY_PRODUCT_TYPES } from "./money-list.js";
 import { REVIEW_ORDER_TYPES, REVIEW_RETURN_TYPES, REVIEW_SALE_TYPES, REVIEW_TICKET_TYPES, REVIEW_TYPES } from "./review-desk.js";
+import { CATALOG_SALE_TYPES, CATALOG_TYPES } from "./catalog-gaps.js";
 import { PRODUCT_ANALYTICS_TYPES, PRODUCT_CATALOG_TYPES, PRODUCT_SALE_TYPES } from "./product-performance.js";
 import { PACE_CHECKOUT_TYPES, PACE_INTENT_TYPES, PACE_ORDER_TYPES, PACE_SALE_TYPES, PACE_STOCK_TYPES } from "./sales-pace.js";
 import { VIEW_MEASURES } from "./views.js";
@@ -15,7 +16,8 @@ import { VIEW_MEASURES } from "./views.js";
  * and deals, marketing return eight weeks of ad rows, sales and analytics,
  * the review desk a year of reviews and half a year of sales, orders,
  * returns and help desk tickets, product performance eight weeks of GA4
- * product rows and a year of sales and the catalog, and views, ask and the
+ * product rows and a year of sales and the catalog, catalog gaps a year of
+ * the catalog and stock readings, and views, ask and the
  * brief any period asked for.
  *
  * For each event type one of them reads, only the fields it reads are kept:
@@ -44,9 +46,25 @@ export const DURABLE_FIELDS: KeepPolicy = {
   // Sales pace's stock, the money list's pieces (bridal anniversaries, back in stock), product performance's catalog
   // (which product and variant a GA4 item is, whether a storefront still lists it, its category and metal): catalog
   // facts and stock readings.
-  "product.updated": ["productId", "title", "status", "productType", "tags", { field: "variants", fields: ["sku", "variantId", "priceCents", "inventoryQuantity"] }],
-  "inventory.counted": ["sku", "title", "onHand"],
-  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "category", "metal"],
+  // Catalog gaps: whether the website shows a listing (its status, Squarespace's visible flag, Shopify's online-store
+  // publishing), how many photos it has and whether it has a description (never the description itself), the cost a
+  // POS gives, Squarespace's name and stock, and the location a count is for.
+  "product.updated": [
+    "productId",
+    "title",
+    "name",
+    "status",
+    "visible",
+    "published",
+    "imageCount",
+    "described",
+    "costCents",
+    "productType",
+    "tags",
+    { field: "variants", fields: ["sku", "variantId", "priceCents", "inventoryQuantity", "stock"] },
+  ],
+  "inventory.counted": ["sku", "title", "onHand", "locationId", "location"],
+  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal"],
   "inventory.adjusted": ["sku", "delta", "reason"],
   // Sales pace's recoverable sales, for an instance whose window is shorter than the two weeks they look back.
   "order.updated": [
@@ -111,6 +129,8 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...PRODUCT_ANALYTICS_TYPES,
     ...PRODUCT_SALE_TYPES,
     ...PRODUCT_CATALOG_TYPES,
+    ...CATALOG_TYPES,
+    ...CATALOG_SALE_TYPES,
     ...MONEY_PRODUCT_TYPES,
     ...MONEY_DEAL_TYPES,
     ...MARKETING_AD_TYPES,

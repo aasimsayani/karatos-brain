@@ -18,6 +18,9 @@ import {
   MARKETING_EMAIL_TYPES,
   MARKETING_SALE_TYPES,
   MONEY_SOURCE_GROUPS,
+  MONEY_SOURCE_NEEDS_EVERY,
+  CATALOG_TYPES,
+  CATALOG_WEBSITES,
   MONEY_SOURCES,
   REVIEW_TYPES,
   notConnectedText,
@@ -178,6 +181,43 @@ describe("a set of figures", () => {
     expect(all.text.split("\n")[0]).toContain("a figure that is not connected is unknown, never 0");
     expect(all.text).toContain("- Leads: not connected: lead forms, Quo, booking, messages.");
     expect(coverageSnapshot(all.feeds)).toBe(all.text);
+  });
+
+  it("needs both the website and the store's stock for catalog gaps, and says which isn't connected", () => {
+    const synced = (ids: string[]) => facts({ enabled: ids, scheduled: ids, imported: Object.fromEntries(ids.map((id) => [id, hoursAgo(5)])), runs: ids.map((id) => ({ id, outcome: "succeeded" as const, finishedAt: hoursAgo(1) })) });
+    const none = feedCoverage("catalog", facts());
+    expect(none).toMatchObject({ state: "not_connected", shown: false });
+    expect(none.text).toBe("Catalog gaps: not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace), point of sale or inventory. No figure is shown, not 0: nothing that would count it is connected.");
+    const site = feedCoverage("catalog", synced(["shopify"]));
+    expect(site).toMatchObject({ state: "not_connected", shown: false });
+    expect(site.connected.map((s) => s.id)).toEqual(["shopify"]);
+    expect(site.notConnected.map((n) => n.group)).toEqual(["stock"]);
+    expect(site.text).toBe("Catalog gaps: not connected: point of sale or inventory. No figure is shown, not 0: it compares one kind of system with another, and Shopify alone can't say.");
+    expect(withheldStatus(site)).toBe("not_connected");
+    const pos = feedCoverage("catalog", synced(["square", "netsuite"]));
+    expect(pos.notConnected.map((n) => n.group)).toEqual(["website"]);
+    expect(pos.text).toBe("Catalog gaps: not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace). No figure is shown, not 0: it compares one kind of system with another, and NetSuite and Square alone can't say.");
+    // A marketplace is not the website.
+    expect(feedCoverage("catalog", synced(["etsy", "square"])).notConnected.map((n) => n.group)).toEqual(["website"]);
+    const both = feedCoverage("catalog", synced(["woocommerce", "inventory_pos"]));
+    expect(both).toMatchObject({ state: "synced", shown: true, notConnected: [] });
+    expect(both.text).toContain("so a 0 is a real 0");
+    // Both connected, one not synced yet: connected, with no figure yet.
+    const waiting = feedCoverage("catalog", facts({ enabled: ["shopify", "square"], scheduled: ["shopify", "square"], imported: { shopify: hoursAgo(5) }, runs: [{ id: "shopify", outcome: "succeeded", finishedAt: hoursAgo(1) }] }));
+    expect(waiting).toMatchObject({ state: "synced", shown: true, notConnected: [] });
+    // Feeds that don't compare two systems keep taking the best of what feeds them.
+    expect(feedCoverage("products", synced(["shopify"]))).toMatchObject({ state: "synced", shown: true });
+    expect(FEEDS.catalog.needsEvery).toBe(true);
+    expect(Object.values(FEEDS).filter((f) => f.needsEvery).map((f) => f.id)).toEqual(["catalog"]);
+    expect([...SOURCE_GROUPS.website.integrations]).toEqual([...CATALOG_WEBSITES]);
+    for (const t of FEEDS.catalog.eventTypes) expect(CATALOG_TYPES).toContain(t);
+    // Every point of sale is a stock source.
+    for (const id of SOURCE_GROUPS.pos.integrations) expect(SOURCE_GROUPS.stock.integrations).toContain(id);
+  });
+
+  it("marks the catalog money list sources as needing both sides", () => {
+    expect([...MONEY_SOURCE_NEEDS_EVERY].sort()).toEqual(["catalog_sold_out_online", "catalog_unlisted"]);
+    for (const s of MONEY_SOURCE_NEEDS_EVERY) expect(MONEY_SOURCE_GROUPS[s]!.length).toBeGreaterThan(1);
   });
 
   it("missing names only what isn't connected or synced", () => {

@@ -350,6 +350,11 @@
                   "14k"
                 ],
                 "updatedAt": "2026-01-04T12:00:00Z",
+                "onlineStoreUrl": "https://example-store.myshopify.com/products/test-solitaire-ring",
+                "mediaCount": {
+                  "count": 2
+                },
+                "description": "A test solitaire ring in fourteen karat go",
                 "variants": {
                   "nodes": [
                     {

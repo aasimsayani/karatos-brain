@@ -19,6 +19,8 @@ On an instance with an ad connector (Google Ads, Meta Ads, TikTok Ads) or an ema
 
 On an instance with Google Analytics product rows or online sales, an **Online products** section follows ([product performance](product-performance.md), `brief.products`): the last 28 days in one line (product views, add-to-cart and purchase rates, units and revenue beside what Google Analytics reports, and how many pieces there are to push, fix, restock and clear), then the five callouts with the most at stake, each with why, the next step and its estimate. It is worked out as of when the brief is built, and left out when neither Google Analytics nor an online storefront has data, so a store without them isn't told so every day. A strong seller the selling-out rule raised (`inventory.selling-out`) is listed under what is waiting on you.
 
+On an instance with both a website store and a point of sale or inventory system connected, a **Catalog gaps** section follows ([catalog gaps](catalog-gaps.md), `brief.catalog`): how many pieces are in stock but not online, sold out online but in the case, listed with gaps and online but not in stock, then the five gaps with the most at stake, each with why, the next step and its value. With either side not connected it is left out, and the coverage lines say which isn't. A high-value piece the catalog gap rule raised (`inventory.catalog-gap`) is listed under what is waiting on you.
+
 The brief only reports what was synced. It never estimates a missing figure. When the instance has no data, the brief says so in words and shows no zeros.
 
 ## Where it comes from

@@ -92,6 +92,7 @@ A recommendation with no honest number carries no `impact`: compliance reminders
 | `inventory.aged-stock` | saves | Cost on hand times a year's carrying rate |
 | `inventory.reorder` | makes | A month of sales at the last 60 days' pace, times margin |
 | `inventory.selling-out` (one piece) | makes | A month of sales at the last 28 days' pace, times 50%: a strong seller with under `PRODUCT_COVER_DAYS` of cover, from [product performance](../product-performance.md#the-selling-out-rule). A piece the reorder rule raises is left to it |
+| `inventory.catalog-gap` (one piece) | makes | Its stock at retail times the chance of an online sale within 30 days (5%, or the store's own online sell-through once it has 20 online sales in 28 days): a piece worth `CATALOG_GAP_MIN_CENTS` or more in stock but not on the website for 7 days, from [catalog gaps](../catalog-gaps.md#the-catalog-gap-rule) |
 | `inventory.stock-agreement` (one item) | protects | The pieces the counts disagree by, at the cost of the latest receipt, when one is known |
 | `clienteling.upcoming-occasions` | makes | Occasion sale rate times average order times margin |
 | `clienteling.lapsed-vip` | makes | Win-back rate times their average order times margin |
@@ -172,6 +173,8 @@ What the records allow, and what they don't:
 - A system's last read is the latest count it stored. A system whose sync has stopped keeps its last counts, and when nothing changed in it for a day, its counts are no longer compared with a system read since.
 - Places are added up from their latest count, so a location that stops reporting an item keeps its last count in that system's total.
 - Like every rule, the check sees the most recent signals in the reasoning window, so in a large catalog the items compared are those counted most recently.
+
+[Catalog gaps](../catalog-gaps.md) compares the same counts the other way round: the store's own systems against what the website lists, with the same SKU matching, the same 24-hour window and the same 5% share (at most 2 units), to find pieces in stock but not online, sold out online but in the case, and online but not in stock anywhere. Its rule, `inventory.catalog-gap`, raises a piece worth `CATALOG_GAP_MIN_CENTS` ($500 by default) or more that has been in stock but not online for 7 days.
 
 ## Retail day limits
 

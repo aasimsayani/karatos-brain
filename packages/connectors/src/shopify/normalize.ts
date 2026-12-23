@@ -83,6 +83,14 @@ export interface ShopifyProduct {
   tags: string[];
   updatedAt: string;
   variants: { nodes: ShopifyVariant[] };
+  /**
+   * Read for catalog gaps, never kept as they are: the online store URL only says whether the product is published to
+   * the Online Store channel (null when it isn't), the media count how many photos and videos it has, and the
+   * description (cut short) only whether it has one. Absent on records read before they were asked for.
+   */
+  onlineStoreUrl?: string | null;
+  mediaCount?: { count: number } | null;
+  description?: string | null;
 }
 
 export interface ShopifyCustomer {
@@ -256,6 +264,7 @@ export function productEvents(product: ShopifyProduct, receivedAt: string): Shop
       vendor: product.vendor,
       productType: product.productType,
       tags: product.tags ?? [],
+      ...listingFacts(product),
       variants: (product.variants?.nodes ?? []).map((v) => ({
         variantId: `shopify:variant:${legacyId(v.id)}`,
         sku: lineSku({ id: v.id, sku: v.sku, variant: { id: v.id } }),
@@ -264,6 +273,19 @@ export function productEvents(product: ShopifyProduct, receivedAt: string): Shop
       })),
     }),
   ];
+}
+
+/**
+ * What catalog gaps reads of a listing, each only when the product record carries it: whether it is published to the
+ * online store, how many photos it has, and whether it has a description. The URL and the description aren't kept.
+ */
+export function listingFacts(product: ShopifyProduct): { published?: boolean; imageCount?: number; described?: boolean } {
+  const count = product.mediaCount?.count;
+  return {
+    ...(product.onlineStoreUrl !== undefined ? { published: typeof product.onlineStoreUrl === "string" && product.onlineStoreUrl.trim() !== "" } : {}),
+    ...(typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? { imageCount: count } : {}),
+    ...(product.description !== undefined ? { described: typeof product.description === "string" && product.description.trim() !== "" } : {}),
+  };
 }
 
 /**

@@ -1,5 +1,6 @@
 import { durableEvent, payloadGone, type StoredEvent } from "@karatos/core";
 import type { AskPeriod } from "./ask.js";
+import { CATALOG_WEBSITES } from "./catalog-gaps.js";
 import { addDays, dayBounds, localDay } from "./brief.js";
 import { measureById, VIEW_DEFAULT_LIMIT, VIEW_MAX_EVENTS, VIEW_SNAPSHOT_LOOKBACK_DAYS, type ViewDimension, type ViewMeasure, type ViewSpec, type ViewUnit } from "./views.js";
 
@@ -204,6 +205,21 @@ function snapshotParts(measure: ViewMeasure, events: readonly StoredEvent[], at:
       latest.set(`${e.source}\u0000${sku}`, e);
     }
     return { items: [...latest.values()].map((e) => ({ part: { at, dims: { system: e.source, sku: str(e.payload.sku)! }, amount: e.payload.onHand as number, count: 0 }, events: [e] })), uncounted };
+  }
+  if (measure.id === "listings") {
+    // Each website product at its latest status; the store's own POS catalog isn't a listing.
+    const latest = new Map<string, StoredEvent>();
+    for (const e of events) {
+      if (!(CATALOG_WEBSITES as readonly string[]).includes(e.source)) continue;
+      const product = payloadGone(e) ? undefined : str(e.payload.productId);
+      if (!product) {
+        uncounted++;
+        continue;
+      }
+      latest.set(`${e.source}\u0000${product}`, e);
+    }
+    const statusOf = (e: StoredEvent) => (e.payload.visible === false ? "hidden" : (str(e.payload.status)?.toLowerCase() ?? "unknown"));
+    return { items: [...latest.values()].map((e) => ({ part: { at, dims: { system: e.source, status: statusOf(e) }, amount: 1, count: 0 }, events: [e] })), uncounted };
   }
   // open_repairs: each ticket received in the lookback, at its latest status.
   const tickets = new Map<string, { status: string; events: StoredEvent[] }>();

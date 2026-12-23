@@ -17,6 +17,8 @@ A request about ads, advertising, marketing, campaigns, ROAS or ad spend ("is ou
 
 A request about which pieces to push, fix or restock, or how pieces sell online ("which products should we push?", "what's selling online?"), gets [product performance](product-performance.md) after those: the line on the last 28 days and the whole report, with Google Analytics' views and purchases beside the store's own sales. If it can't be read, the request goes ahead without it.
 
+A request about what is in stock but not on the website, which pieces to list online, or what a listing is missing ("what's not on the website?", "which pieces should we list online?") gets [catalog gaps](catalog-gaps.md): the report in words, after the coverage line. With the website store or the point of sale not connected it gets only the line saying which isn't, never a 0.
+
 `GET /v1/agents/conversations` and `GET /v1/agents/conversations/:id` (instance key) show every request, its steps, their status and pending approvals.
 
 Run `STAGING_DB_URL=postgresql://… npm run agent-runtime:staging` after `npm run build` to see all of it against a real Postgres, with stand-ins for Slack and the model providers: it kills the instance mid-request, restarts it, and checks the request still finishes with nothing posted twice.

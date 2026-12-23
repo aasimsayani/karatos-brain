@@ -136,6 +136,23 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("inventory_pos", "inventory.received", ago(35), { sku: "CHAIN-5", title: "Rope Chain", category: "necklace", metal: "gold", costCents: 20_000, retailPriceCents: 55_000, quantity: 3 });
   push("inventory_pos", "inventory.adjusted", ago(50), { sku: "EAR-4", delta: -1, reason: "damage" });
   push("inventory_pos", "inventory.adjusted", ago(20), { sku: "RING-1", delta: 2, reason: "count" });
+  // Catalog gaps: the website's listings against the store's own counts. Hoops show 0 online while two of the store's
+  // locations have them, with no photo or description; a sapphire ring is active but not on the online store; a pair
+  // counted by case name alone isn't on the website at all; a Clover item with its cost isn't either; a Squarespace
+  // cuff is hidden and its bangle shows stock the store doesn't have.
+  push("shopify", "product.updated", ago(40), { productId: "shopify:product:hoop", title: "Gold Hoop Earrings", status: "ACTIVE", published: true, imageCount: 0, described: false, productType: "Earrings", tags: [], variants: [{ sku: "HOOP-11", variantId: "shopify:variant:5501", priceCents: 40_000, inventoryQuantity: 0 }] });
+  push("shopify", "product.updated", ago(40), { productId: "shopify:product:saph", title: "Sapphire Ring", status: "ACTIVE", published: false, imageCount: 2, described: true, productType: "Rings", tags: ["14k gold"], variants: [{ sku: "SAPH-12", variantId: "shopify:variant:5502", priceCents: 120_000, inventoryQuantity: 1 }] });
+  push("inventory_pos", "inventory.counted", ago(39), { sku: "HOOP-11", onHand: 2, locationId: "pos:location:main" });
+  push("inventory_pos", "inventory.counted", ago(39), { sku: "HOOP-11", onHand: 1, locationId: "pos:location:mall" });
+  push("inventory_pos", "inventory.counted", ago(39), { sku: "SAPH-12", onHand: 1 });
+  push("inventory_pos", "inventory.received", ago(45), { sku: "LOC-13", title: "Opal Studs", category: "earrings", costCents: 15_000, retailPriceCents: 45_000, quantity: 1 });
+  push("inventory_pos", "inventory.counted", ago(39), { sku: "LOC-13", onHand: 1, location: "front case" });
+  push("inventory_pos", "inventory.counted", ago(39), { sku: "LOC-13", onHand: 1, location: "back case" });
+  push("clover", "product.updated", ago(38), { productId: "clover:item:c14", title: "Garnet Pendant", status: "active", costCents: 8_000, variants: [{ variantId: "clover:item:c14", sku: "CLV-14", priceCents: 25_000, inventoryQuantity: 1 }] });
+  push("squarespace", "product.updated", ago(40), { system: "Squarespace", productId: "squarespace:product:sq15", name: "Silver Cuff", visible: false, variants: [{ variantId: "squarespace:variant:sq15", sku: "SQ-15", priceCents: 30_000, stock: 2 }] });
+  push("squarespace", "product.updated", ago(40), { system: "Squarespace", productId: "squarespace:product:sq16", name: "Silver Bangle", visible: true, variants: [{ variantId: "squarespace:variant:sq16", sku: "SQ-16", priceCents: 20_000, stock: 3 }] });
+  push("inventory_pos", "inventory.counted", ago(39), { sku: "SQ-15", onHand: 2 });
+  push("inventory_pos", "inventory.counted", ago(39), { sku: "SQ-16", onHand: 0 });
 
   // ---------------------------------------------------------------------------
   // Orders waiting on payment, on each system sales pace reads, and one cancelled.
