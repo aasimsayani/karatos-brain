@@ -3,6 +3,7 @@ import { BrainPipeline, InMemoryCustomDealStore, InMemoryDashboardStore, InMemor
 import { PostgresMemoryStore } from "@karatos/store-postgres";
 import { combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
 import {
+  createAppointmentDesk,
   createCustomFunnel,
   createDashboardService,
   createMoneyList,
@@ -61,7 +62,7 @@ function viewSpecs(): ViewSpec[] {
 
 const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
 const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
-const QUESTIONS = ["How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?"];
+const QUESTIONS = ["How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "How do consultations convert?", "Who's coming in on Sunday?"];
 
 /** Every fixed report, as JSON, on the clock the history was built for. */
 async function reports(memory: MemoryStore): Promise<Record<string, string>> {
@@ -75,14 +76,27 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   // The review desk reads a year of reviews and half a year of orders, refunds and tickets, raw.
   const desk = createReviewDesk({ memory, store: new InMemoryReviewAskStore(), organizationId: ORG, timeZone: TZ, now });
   out["review desk"] = JSON.stringify(await desk.report());
+  // The appointment desk reads 400 days of bookings, raw, and the funnel's follow-ups.
+  const appointments = createAppointmentDesk({ ...sources, customFunnel: () => funnel.forMoneyList() });
+  out["appointment desk"] = JSON.stringify(await appointments.report());
   out["money list"] = JSON.stringify(
-    await createMoneyList({ memory, store: new InMemoryMoneyListStore(), organizationId: ORG, timeZone: TZ, now, customFunnel: () => funnel.forMoneyList(), reviewDesk: () => desk.forMoneyList(), productPerformance: () => productsForMoneyList(sources) }).list(500),
+    await createMoneyList({
+      memory,
+      store: new InMemoryMoneyListStore(),
+      organizationId: ORG,
+      timeZone: TZ,
+      now,
+      customFunnel: () => funnel.forMoneyList(),
+      reviewDesk: () => desk.forMoneyList(),
+      productPerformance: () => productsForMoneyList(sources),
+      appointmentDesk: () => appointments.forMoneyList(),
+    }).list(500),
   );
   out["marketing return"] = JSON.stringify(await readMarketingReturn(sources));
   out["product performance"] = JSON.stringify(await readProductPerformance(sources, { calloutsShown: 1000 }));
   out["thresholds"] = JSON.stringify(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90));
   for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief(sources, day));
-  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report() }, q));
+  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report(), appointmentReport: () => appointments.report() }, q));
   const views = createDashboardService({ memory, organizationId: ORG, timeZone: TZ, store: new InMemoryDashboardStore(), departments: DEPARTMENTS, now, log: () => undefined });
   for (const spec of viewSpecs()) out[`view ${spec.title}`] = JSON.stringify(await views.evaluate(spec));
   return out;
@@ -139,6 +153,22 @@ describe("durable history: reports give the same answer after retention clears p
       expect(desk.excluded).toEqual({ complaint: 4, return_or_refund: 4, low_review: 1, already_reviewed: 1, already_asked: 0, no_consent: 0 });
       expect(desk.replyNeeded.length).toBeGreaterThan(0);
       expect(before["money list"]).toContain('"source":"review_ask"');
+      // The appointment desk too: consults kept, missed and moved, one still to come, and who to rebook and follow up.
+      const appointments = JSON.parse(before["appointment desk"]!) as {
+        last90: { current: { booked: number; kept: number; noShow: number; cancelled: number; rescheduled: number; converted: number } };
+        upcoming: { items: { key: string; location: string | null; durationMinutes: number | null }[] };
+        actions: { rebook: { appointmentId: string; dueAt: string }[]; followUp: { appointmentId: string }[]; prepare: { appointmentId: string }[] };
+      };
+      expect(appointments.last90.current).toMatchObject({ booked: 7, kept: 5, noShow: 1, cancelled: 1, rescheduled: 4, converted: 4 });
+      expect(appointments.upcoming.items).toMatchObject([{ key: "calendly:cal-6", location: "phone", durationMinutes: 60 }]);
+      expect(appointments.actions.rebook.map((a) => [a.appointmentId, a.dueAt])).toEqual([
+        ["cal-5", "2026-12-18T16:00:00.000Z"],
+        ["cal-4", "2026-12-12T15:00:00.000Z"],
+      ]);
+      expect(appointments.actions.followUp.map((a) => a.appointmentId)).toEqual(["cal-7"]);
+      expect(appointments.actions.prepare.map((a) => a.appointmentId)).toEqual(["cal-6"]);
+      expect(before["money list"]).toContain('"source":"consult_rebook"');
+      expect(before["money list"]).toContain('"source":"consult_follow_up"');
       const result = await purge(memory, days, DURABLE_FIELDS);
       expect(result!.events).toBeGreaterThan(days === 30 ? posted / 2 : posted * 0.9);
       // Every cleared event of a type a report reads kept its fields.
@@ -184,7 +214,7 @@ describe("durable history: reports give the same answer after retention clears p
     await ingest(memory);
     await purge(memory, 30, DURABLE_FIELDS);
     const inMemory = await reports(memory);
-    for (const key of ["pace 2026-12-18", "money list", "custom funnel", "marketing return", "brief 2026-10-15", "review desk"]) expect(inMemory[key], key).toBe(after[key]);
+    for (const key of ["pace 2026-12-18", "money list", "custom funnel", "marketing return", "brief 2026-10-15", "review desk", "appointment desk"]) expect(inMemory[key], key).toBe(after[key]);
   }, 120_000);
 
   it("without the policy, the reports shrink: the bug this fixes", async () => {
@@ -194,7 +224,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "appointment desk", "ask How do consultations convert?"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);

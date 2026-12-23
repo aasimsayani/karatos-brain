@@ -24,6 +24,8 @@ Each one carries the appointment's id, its type's id and name, its kind (bridal,
 
 **Privacy.** Names, email addresses, phone numbers, calendar names, notes, intake form answers, labels, the location, certificate codes and the confirmation link are never kept. The client's email address and phone number are used only to make customer references, made exactly the way custom forms and Calendly make them, so a booking, a form submission and a Klaviyo profile from the same address name the same customer. The type's name is kept only when it doesn't hold any word of the client's name or email address, the check Calendly makes of an event's title.
 
+**The appointment desk.** These events are what the [appointment desk](../appointment-desk.md) reads: who is coming in, how consults turned out and which to rebook or follow up. It needs nothing more from Acuity. Acuity names no reschedule: a moved appointment keeps its id with a new start, which the desk sees as a reschedule when it read the appointment before and after. And it names no cancel time, so the desk dates a cancellation by the earlier of its start and when it was first read cancelled. A no-show marked more than 60 days after the appointment isn't seen.
+
 **Writes.** Cancelling an appointment is declared behind the write gate, needing approval each time and at most five a day, and turned down while writes are off. The client has no way to send it.
 
 **Webhooks.** None yet; the scheduled sync polls.

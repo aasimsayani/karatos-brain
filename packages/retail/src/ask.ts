@@ -8,6 +8,7 @@ import { asksMoneyList, MONEY_SALE_TYPES, type MoneyList } from "./money-list.js
 import { asksCustomFollowUps, asksCustomFunnel, customFunnelLine, followUpsText, type CustomFunnel } from "./custom-funnel.js";
 import { asksReviewAsks, asksReviewDesk, asksReviewReplies, asksText, replyNeededText, reviewDeskLine, REVIEW_TYPES, type ReviewDesk } from "./review-desk.js";
 import { asksMarketingReturn, marketingAnswerText, marketingFacts, MARKETING_AD_TYPES, MARKETING_SALE_TYPES, type MarketingReturn } from "./marketing-return.js";
+import { APPOINTMENT_EVENT_TYPES, appointmentActionsText, appointmentDeskLine, asksAppointments, asksWhoIsComing, upcomingText, type AppointmentDesk } from "./appointment-desk.js";
 import { asksProductPerformance, productAnswerText, productFacts, PRODUCT_ANALYTICS_TYPES, PRODUCT_SALE_TYPES, type ProductPerformance } from "./product-performance.js";
 import {
   addDays,
@@ -49,7 +50,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "appointments" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -65,6 +66,7 @@ export const ASK_FINDINGS_SHOWN = 10;
 
 /** What the instance can answer, with a question that asks it. Listed when a question isn't understood. */
 export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answers: string }[] = [
+  { intent: "appointments", example: "Who's coming in today?", answers: "the appointment desk: who is coming in today or in the next 7 days and what for, with what the store knows that helps it prepare, and how consultations convert (\"how do consultations convert?\"): bookings, kept, no-shows, cancellations and reschedules over the last 30 and 90 days, conversion to a sale or a quote, the average sale after a consult by type and booking source, and the consults to rebook, follow up and prepare for, each with an expected value" },
   { intent: "custom_funnel", example: "How are custom deals converting?", answers: "the custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days, with conversion, median days between steps, average quote, deposit share, conversion by source and won value, and the quotes and deals to follow up, each with an expected value" },
   { intent: "review_desk", example: "How are our reviews?", answers: "the review desk: reviews on Google and the website over the last 30 and 90 days against the period before, per platform and overall, with the average rating and its trend, the share of 1 and 2 star reviews, the median time to reply, reviews still unanswered and reviews per 100 orders, then the reviews to reply to and the happy customers to ask for one (\"who should we ask for a review?\")" },
   { intent: "money_list", example: "What should we do today to make money?", answers: "the money list: the specific actions most likely to bring in revenue today, each with its customer, why, an expected value and its formula, how urgent it is and a next step" },
@@ -89,6 +91,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
  * instance that has none of them is told nothing has synced for it.
  */
 export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
+  appointments: APPOINTMENT_EVENT_TYPES,
   custom_funnel: ["custom_quote.sent", "custom_quote.status_changed", "custom_order.created"],
   review_desk: REVIEW_TYPES,
   money_list: MONEY_SALE_TYPES,
@@ -213,6 +216,9 @@ export function fileSearchText(question: string): string {
 }
 
 function intentOf(text: string): AskIntent | null {
+  // "Who's coming in today?" and "how do consultations convert?" are about the appointment desk, before the custom deal
+  // funnel and the words that name sales or to-dos, unless the question asks whether something is syncing or names leads.
+  if (asksAppointments(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "appointments";
   // "How are custom deals converting?" and "which quotes need a follow-up?" are about the custom deal funnel, before the
   // scorecard and the words that name leads, deposits or sales, unless the question asks whether something is syncing.
   if (asksCustomFunnel(text) && !INTENT_WORDS[0]![1].test(text)) return "custom_funnel";
@@ -405,6 +411,8 @@ export interface AskData {
   marketing?: MarketingReturn;
   /** For product_performance: the product performance report as of now. */
   products?: ProductPerformance;
+  /** For appointments: the appointment desk as of now. Absent when the instance has none. */
+  appointments?: AppointmentDesk;
   /**
    * Which systems feed the intent's figures and how their syncs stand (see coverage.ts). Absent: answered from the
    * data alone, as before. Not shown: the answer gives no figure and names what isn't connected. Connected and synced:
@@ -470,6 +478,8 @@ export interface AskAnswer {
   marketing?: MarketingReturn;
   /** For product_performance: the whole report the answer is drawn from. */
   products?: ProductPerformance;
+  /** For appointments: the whole desk the answer is drawn from. */
+  appointments?: AppointmentDesk;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   /** Which systems feed this answer's figures, when the server worked it out: not connected, not synced, or synced. */
@@ -927,6 +937,42 @@ function answerProducts(question: string, data: AskData, period: AskPeriod | und
   return { ...answer, products: report, facts: productFacts(report), text: [productAnswerText(report), ...answer.notes].join("\n") };
 }
 
+// Appointment desk ------------------------------------------------------------
+
+function answerAppointments(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "appointments", "answered"), ...(period ? { period } : {}) };
+  const desk = data.appointments;
+  if (!desk) return { ...answer, status: "no_data", text: "The appointment desk isn't set up on this instance." };
+  if (desk.status === "no_data") return { ...answer, status: "no_data", appointments: desk, text: "Nothing has synced for that yet: no bookings have come in. Connect Acuity Scheduling or Calendly to see who is coming in and how consultations convert." };
+  const today = localDay(Date.parse(data.generatedAt), data.timeZone);
+  // A one-day question ("who's coming in today?", "tomorrow" isn't a period, so it gets the week) lists that day.
+  const day = period && period.days === 1 ? period.fromDay : null;
+  if (period && day === null) answer.notes.push(`The appointment desk covers the next ${desk.upcoming.days} days and the last 30 and 90 days against the period before; the period asked about (${period.label}) doesn't narrow it.`);
+  const items = day === null ? desk.upcoming.items : desk.upcoming.items.filter((u) => localDay(Date.parse(u.startAt), data.timeZone) === day);
+  const facts: AskFact[] = [];
+  const upcomingCite: Citation = { eventIds: [...new Set(items.flatMap((u) => u.eventIds))], systems: sortedUnique(items.map((u) => u.source)) };
+  if (has(upcomingCite)) facts.push({ label: day === null ? `appointments in the next ${desk.upcoming.days} days` : `appointments on ${day}`, value: items.length, unit: "count", citation: upcomingCite });
+  const p = desk.last30.current;
+  if (has(p.citation)) {
+    facts.push({ label: "bookings, last 30 days", value: p.booked, unit: "count", citation: p.citation });
+    facts.push({ label: "kept, last 30 days", value: p.kept, unit: "count", citation: p.citation });
+    facts.push({ label: "no-shows, last 30 days", value: p.noShow, unit: "count", citation: p.citation });
+    if (p.averageSaleCents !== null) facts.push({ label: "average sale after a kept consult, last 30 days", value: p.averageSaleCents, unit: "cents", citation: p.citation });
+  }
+  const upcoming =
+    day === null
+      ? upcomingText(items, desk.upcoming.days)
+      : items.length
+        ? [`${plural(items.length, "appointment")} on ${day === today ? `today, ${day}` : day}:`, ...items.map((u) => `- ${u.text}`)].join("\n")
+        : `No appointments booked for ${day === today ? `today, ${day}` : day}.`;
+  // "Who's coming in today?" leads with who is coming and what to prepare; "how do consultations convert?" with the desk.
+  const text =
+    day !== null || asksWhoIsComing(question)
+      ? [upcoming, appointmentActionsText("prepare", desk.actions.prepare), appointmentDeskLine(desk)]
+      : [desk.text];
+  return { ...answer, appointments: desk, facts, text: [...text, ...answer.notes].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 // Coverage ----------------------------------------------------------------------
@@ -943,6 +989,7 @@ export const ASK_INTENT_FEEDS: Readonly<Partial<Record<AskIntent, FeedId>>> = {
   custom_funnel: "custom_deals",
   review_desk: "reviews",
   product_performance: "products",
+  appointments: "appointments",
 };
 
 /** What a connected, synced instance with nothing in it says, in place of "nothing has synced". */
@@ -956,6 +1003,7 @@ const ZERO_WORDS: Readonly<Partial<Record<AskIntent, string>>> = {
   custom_funnel: "0 custom inquiries, quotes or custom orders in the last 90 days.",
   review_desk: "0 reviews in the last year.",
   product_performance: "0 product views and 0 online sales in the last 28 days.",
+  appointments: "0 bookings in the last 90 days and 0 appointments in the next 7.",
 };
 
 /** The answer when nothing that feeds it is connected, or nothing connected has synced: no figure, never 0. */
@@ -981,6 +1029,7 @@ function coveredAnswer(answer: AskAnswer, data: AskData, coverage: FeedCoverage)
     review_desk: data.reviewDesk !== undefined,
     marketing_return: data.marketing !== undefined,
     product_performance: data.products !== undefined,
+    appointments: data.appointments !== undefined,
     awaiting_reply: !data.latestSynced,
   };
   const nothingEver = answer.status === "no_data" && empty[intent] === true;
@@ -1009,6 +1058,7 @@ export function answerQuestion(question: string, route: AskRoute, data: AskData)
 
 function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent" }>, data: AskData): AskAnswer {
   const { intent, period } = route;
+  if (intent === "appointments") return answerAppointments(question, data, period);
   if (intent === "custom_funnel") return answerCustomFunnel(question, data, period);
   if (intent === "review_desk") return answerReviewDesk(question, data, period);
   if (intent === "money_list") return answerMoneyList(question, data, period);

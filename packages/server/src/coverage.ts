@@ -119,6 +119,7 @@ export const COVERAGE_ZERO_TEXT = {
   customFunnel: "Custom deal funnel: 0 custom inquiries, quotes or custom orders in the last 90 days.",
   reviews: "Review desk: 0 reviews in the last year.",
   products: "Product performance: 0 product views and 0 online sales in the last 28 days.",
+  appointments: "Appointment desk: 0 bookings in the last 90 days and 0 appointments in the next 7.",
 } as const;
 
 /**

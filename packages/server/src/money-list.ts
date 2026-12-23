@@ -51,6 +51,8 @@ export interface MoneyListOptions {
   customFunnel?: () => Promise<NonNullable<MoneyListInput["customFunnel"]>>;
   /** The review desk's customers to ask and reviews to reply to. Absent: the list has no review asks or replies in it. */
   reviewDesk?: () => Promise<NonNullable<MoneyListInput["reviewDesk"]>>;
+  /** The appointment desk's consults to rebook and follow up. Absent: the list has none of them in it. */
+  appointmentDesk?: () => Promise<MoneyListInput["appointmentDesk"]>;
   /** Product performance's pieces to push and to restock. Absent: the list has none of them in it. */
   productPerformance?: () => Promise<MoneyListInput["productPerformance"]>;
 }
@@ -94,7 +96,7 @@ export function createMoneyList(options: MoneyListOptions) {
   async function build(at: Date, actions: readonly MoneyListAction[], limit: number): Promise<MoneyList> {
     const nowMs = at.getTime();
     const today = localDay(nowMs, tz);
-    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance] = await Promise.all([
+    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, appointmentDesk] = await Promise.all([
       readSalesPace({ memory: options.memory, organizationId: org, timeZone: tz, now: () => at, recoverableShown: Number.MAX_SAFE_INTEGER, ...(options.pace ? { settings: options.pace } : {}) }, today),
       // Sales by their signals, which outlast raw-data retention: a year-old purchase still counts.
       options.memory.recentSignals(org, MONEY_SALE_SIGNAL_LIMIT + 1, MONEY_SALE_SIGNAL_KINDS),
@@ -106,6 +108,7 @@ export function createMoneyList(options: MoneyListOptions) {
       options.customFunnel ? options.customFunnel() : Promise.resolve(null),
       options.reviewDesk ? options.reviewDesk() : Promise.resolve(null),
       options.productPerformance ? options.productPerformance() : Promise.resolve(null),
+      options.appointmentDesk ? options.appointmentDesk() : Promise.resolve(null),
     ]);
     const links = customerLinks(identities);
     return buildMoneyList({
@@ -122,6 +125,7 @@ export function createMoneyList(options: MoneyListOptions) {
       customFunnel,
       reviewDesk,
       productPerformance: productPerformance ?? null,
+      appointmentDesk: appointmentDesk ?? null,
       customerOf: (ref) => links.find(ref),
       actions,
       limit,

@@ -20,6 +20,7 @@ import {
   type BriefReviewDesk,
   type BriefMarketingReturn,
   type BriefProductPerformance,
+  type BriefAppointments,
   type InstanceCoverage,
 } from "@karatos/retail";
 import { readBriefPace } from "./sales-pace.js";
@@ -80,6 +81,11 @@ export interface BriefSources {
    */
   products?: () => Promise<BriefProductPerformance | null>;
   /**
+   * The appointment desk's Today's appointments for a brief's day (the morning after it), shown when a booking system
+   * is connected. Absent: no appointments section. One that fails leaves it out and is logged.
+   */
+  appointments?: (day: string) => Promise<BriefAppointments | null>;
+  /**
    * Which systems feed each section and how their syncs stand (see coverage.ts). Given, a section nothing connected
    * feeds is null and says "not connected: …" in place of 0. One that fails is logged and the brief is built without it.
    */
@@ -109,7 +115,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, coverage] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, appointments, coverage] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -157,6 +163,12 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    sources.appointments
+      ? sources.appointments(addDays(date, 1)).catch((error: unknown) => {
+          console.error(`brief ${date}: the appointment desk couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
+          return null;
+        })
+      : null,
     sources.coverage
       ? sources.coverage().catch((error: unknown) => {
           console.error(`brief ${date}: coverage couldn't be read (${error instanceof Error ? error.name : "unknown error"}), so sections are shown as worked out`);
@@ -183,6 +195,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(reviewDesk ? { reviewDesk } : {}),
     ...(marketing ? { marketing } : {}),
     ...(products ? { products } : {}),
+    ...(appointments ? { appointments } : {}),
     ...(coverage ? { coverage } : {}),
   });
 }

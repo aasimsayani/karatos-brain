@@ -6,6 +6,7 @@ import { REVIEW_ORDER_TYPES, REVIEW_RETURN_TYPES, REVIEW_SALE_TYPES, REVIEW_TICK
 import { PRODUCT_ANALYTICS_TYPES, PRODUCT_CATALOG_TYPES, PRODUCT_SALE_TYPES } from "./product-performance.js";
 import { PACE_CHECKOUT_TYPES, PACE_INTENT_TYPES, PACE_ORDER_TYPES, PACE_SALE_TYPES, PACE_STOCK_TYPES } from "./sales-pace.js";
 import { VIEW_MEASURES } from "./views.js";
+import { APPOINTMENT_EVENT_TYPES } from "./appointment-desk.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -16,7 +17,8 @@ import { VIEW_MEASURES } from "./views.js";
  * the review desk a year of reviews and half a year of sales, orders,
  * returns and help desk tickets, product performance eight weeks of GA4
  * product rows and a year of sales and the catalog, and views, ask and the
- * brief any period asked for.
+ * brief any period asked for, and the appointment desk 400 days of bookings
+ * (Calendly dates a booking when it was made, often well before the consult).
  *
  * For each event type one of them reads, only the fields it reads are kept:
  * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
@@ -29,12 +31,27 @@ import { VIEW_MEASURES } from "./views.js";
  * keeps its rating, platform, whether and when the store replied, and the
  * keyed customer references it links, never its text, title, reviewer or
  * photos; a help desk ticket keeps its status and keyed references, never
- * its subject or messages. Everything
+ * its subject or messages. A booking keeps its id, system, kind and type name
+ * (which the booking connectors keep only when it names no person), status,
+ * times, whether and how it was moved, and its keyed customer references,
+ * never a name, an email address, a phone number or an answer. Everything
  * else in a payload is cleared as before. See docs/architecture/data-retention.md.
  */
 
 const SALE_LINE: KeptField = { field: "lines", fields: ["sku", "quantity", "unitPriceCents", "discountCents"] };
 const ATTRIBUTION: KeptField = { field: "attribution", fields: ["utmSource", "utmMedium", "utmCampaign", "referrerHost", "landingPath", "clickId", "sourceName"] };
+
+/**
+ * What a booking keeps, for the appointment desk: its latest version is read, so each status keeps what the desk reads
+ * from a version of that status. A booked one: what it is, when and where, who, and the booking it replaces. A
+ * cancelled one: whether it was moved, to which booking, and when it was cancelled. A no-show: when it was marked.
+ */
+const APPOINTMENT_COMMON = ["system", "appointmentId", "kind", "title", "startAt", "customerRefs"];
+const APPOINTMENT_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  "appointment.booked": [...APPOINTMENT_COMMON, "endAt", "durationMinutes", "location", "replacesAppointmentId"],
+  "appointment.canceled": [...APPOINTMENT_COMMON, "rescheduled", "replacesAppointmentId", "replacedByAppointmentId", "canceledAt"],
+  "appointment.no_show": [...APPOINTMENT_COMMON, "noShowAt"],
+};
 
 export const DURABLE_FIELDS: KeepPolicy = {
   // Sales pace, the brief, ask, views, thresholds and marketing return (which credits online orders by attribution).
@@ -95,6 +112,10 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "review.updated": ["reviewId", "publisher", "rating", "awaitingReply", "repliedAt", "publishedAt", "published", "hidden", "status", "customerRefs"],
   "payment.refund_updated": ["orderId", "saleId", "customerId", "status"],
   "communication.ticket_updated": ["ticketId", "status", "spam", "trashed", "satisfactionScore", "satisfaction", "customerRefs", "requester"],
+  // The appointment desk: each booking's shape, outcome and keyed customer references, never the person.
+  "appointment.booked": APPOINTMENT_FIELDS["appointment.booked"]!,
+  "appointment.canceled": APPOINTMENT_FIELDS["appointment.canceled"]!,
+  "appointment.no_show": APPOINTMENT_FIELDS["appointment.no_show"]!,
 };
 
 /**
@@ -123,6 +144,7 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...REVIEW_ORDER_TYPES,
     ...REVIEW_RETURN_TYPES,
     ...REVIEW_TICKET_TYPES,
+    ...APPOINTMENT_EVENT_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

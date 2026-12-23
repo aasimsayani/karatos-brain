@@ -32,6 +32,12 @@ import {
   PRODUCT_CATALOG_DAYS,
   PRODUCT_COVER_DAYS,
   PRODUCT_COVER_DAYS_RANGE,
+  APPOINTMENT_CALIBRATION_LINK_DAYS,
+  APPOINTMENT_CONVERSION_DAYS,
+  APPOINTMENT_CONVERSION_DAYS_RANGE,
+  APPOINTMENT_EVENT_TYPES,
+  APPOINTMENT_HISTORY_DAYS,
+  appointmentConversionLags,
   REPAIR_PICKUP_REMINDER_DAYS,
   REPAIR_UNCLAIMED_DAYS,
   REPLY_BUSINESS_HOURS,
@@ -76,6 +82,7 @@ export const CALIBRATED_SETTINGS = [
   "CUSTOM_QUOTE_FOLLOWUP_DAYS",
   "REVIEW_ASK_DAYS",
   "PRODUCT_COVER_DAYS",
+  "APPOINTMENT_CONVERSION_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -133,6 +140,8 @@ export interface ThresholdSettings {
   reviewAskDays?: number;
   /** PRODUCT_COVER_DAYS. Absent: 14. */
   productCoverDays?: number;
+  /** APPOINTMENT_CONVERSION_DAYS. Absent: 14. */
+  appointmentConversionDays?: number;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -701,6 +710,8 @@ export interface ThresholdInput {
   reviewOrderEvents?: readonly StoredEvent[];
   /** Stock readings (product.updated and inventory.counted) from a year before the period to now, for PRODUCT_COVER_DAYS. Absent: none. */
   stockEvents?: readonly StoredEvent[];
+  /** Booking events from APPOINTMENT_HISTORY_DAYS before the period to now, for APPOINTMENT_CONVERSION_DAYS. Absent: none. */
+  appointmentEvents?: readonly StoredEvent[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -1023,6 +1034,25 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // How long the store's kept consults took to turn into a sale or a quote: a window shorter than that counts a consult
+  // that did convert as one that didn't.
+  const consultLags = appointmentConversionLags(input.appointmentEvents ?? [], [...(input.replySignals ?? []), ...(input.quoteSignals ?? [])], from, to, now, settings.storeHours.timeZone);
+  suggestions.push(
+    suggestion({
+      setting: "APPOINTMENT_CONVERSION_DAYS",
+      unit: "days",
+      current: settings.appointmentConversionDays ?? APPOINTMENT_CONVERSION_DAYS,
+      sample: consultLags,
+      judged: consultLags,
+      raises: (days, limit) => days > limit,
+      suggest: (p90) => clamp(Math.ceil(p90), APPOINTMENT_CONVERSION_DAYS_RANGE),
+      shown: (n) => n,
+      what: "kept consults that converted after the window, so are counted as not converted",
+      basis: `Whole days from a consult kept in the period (an Acuity Scheduling or Calendly booking neither cancelled nor a no-show) to the customer's first sale or quote, matched by identity, within ${APPOINTMENT_CALIBRATION_LINK_DAYS} days; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from ${APPOINTMENT_CONVERSION_DAYS_RANGE.min} to ${APPOINTMENT_CONVERSION_DAYS_RANGE.max} days, so the conversion window takes in nine in ten of the store's own consults that converted.`,
+      tooFew: "kept consults followed by a sale or a quote",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -1054,7 +1084,7 @@ export async function readThresholdSuggestions(
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
   const timeZone = settings.storeHours.timeZone;
-  const [sales, first, ads, reviews, reviewOrders, stock] = memory.eventsBetween
+  const [sales, first, ads, reviews, reviewOrders, stock, appointments] = memory.eventsBetween
     ? await Promise.all([
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, dayBounds(addDays(period.startDay, -7 * PACE_BASELINE_WEEKS), timeZone).from, period.to, THRESHOLD_SIGNAL_LIMIT),
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, new Date(0).toISOString(), period.to, 1),
@@ -1064,8 +1094,10 @@ export async function readThresholdSuggestions(
         memory.eventsBetween(organizationId, REVIEW_ORDER_TYPES, new Date(Date.parse(period.from) - REVIEW_LINK_DAYS * DAY_MS).toISOString(), new Date(Date.parse(period.to) + 1).toISOString(), THRESHOLD_SIGNAL_LIMIT),
         // Stock readings from a year before the period, so a piece already out when the period starts isn't counted as newly out.
         memory.eventsBetween(organizationId, ["product.updated", "inventory.counted"], new Date(Date.parse(period.from) - PRODUCT_CATALOG_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
+        // Bookings: Calendly dates one when it was made, which can be long before the consult; Acuity when it starts.
+        memory.eventsBetween(organizationId, APPOINTMENT_EVENT_TYPES, new Date(Date.parse(period.from) - APPOINTMENT_HISTORY_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
       ])
-    : [[], [], [], [], [], []];
+    : [[], [], [], [], [], [], []];
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
@@ -1080,11 +1112,12 @@ export async function readThresholdSuggestions(
     stockEvents: stock.filter((e) => e.organizationId === organizationId),
     saleEvents: sales.filter((e) => e.organizationId === organizationId),
     reviewEvents: reviews.filter((e) => e.organizationId === organizationId),
+    appointmentEvents: appointments.filter((e) => e.organizationId === organizationId),
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, reviews, reviewOrders, stock].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, reviews, reviewOrders, stock, appointments].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

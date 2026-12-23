@@ -9,6 +9,7 @@ import type { BriefMoneyList } from "./money-list.js";
 import type { BriefCustomFunnel } from "./custom-funnel.js";
 import { withheldStatus, type FeedCoverage, type FeedId, type InstanceCoverage } from "./coverage.js";
 import type { BriefReviewDesk } from "./review-desk.js";
+import type { BriefAppointments } from "./appointment-desk.js";
 
 /**
  * The daily brief: a short morning summary of one store day, worked out only
@@ -216,6 +217,11 @@ export interface DailyBriefInput {
   /** Product performance as of the brief's build (see product-performance.ts); absent without GA4 or storefront data. */
   products?: BriefProductPerformance;
   /**
+   * The appointment desk's Today's appointments section (see appointment-desk.ts). Shown when a booking system is
+   * connected: left out when coverage says none is, and, without coverage, when no booking has ever come in.
+   */
+  appointments?: BriefAppointments;
+  /**
    * Which systems feed each section and how their syncs stand (see coverage.ts). Absent: every section is shown as
    * worked out. Given: a section nothing connected feeds is null and says "not connected: …" instead of 0.
    */
@@ -363,6 +369,8 @@ export interface DailyBrief {
   marketing?: BriefMarketingReturn | null;
   /** Which pieces to push, fix and restock online, when there are GA4 product views or online sales. Null when not connected. */
   products?: BriefProductPerformance | null;
+  /** Today's appointments: who is coming in on the morning the brief is read, and the consults to rebook or follow up. Only when a booking system is connected; null when it hasn't synced. */
+  appointments?: BriefAppointments | null;
   /**
    * Which systems feed each section and how their syncs stand: not connected, connected but not synced (or failed,
    * or stale), or connected and synced. Absent when the server didn't give it. See docs/coverage.md.
@@ -701,6 +709,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   withheld("Marketing return", "marketing", brief.marketing);
   if (brief.products) lines.push("", "Online products", brief.products.text);
   withheld("Online products", "products", brief.products);
+  if (brief.appointments) lines.push("", "Today's appointments", brief.appointments.text);
+  withheld("Today's appointments", "appointments", brief.appointments);
   lines.push("", "Waiting on you");
   if (!brief.waiting.length) lines.push("No open recommendations.");
   lines.push(...brief.waiting.map(findingText));
@@ -732,6 +742,10 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
   /** A section nothing connected feeds is null, never a 0; one with coverage shown stands as it was worked out. */
   const gate = <T>(feed: FeedId, value: T | undefined): T | null | undefined => (cov && !cov[feed].shown ? null : value);
   const leadsIn = gate("leads", input.leads);
+  // Today's appointments only when a booking system is connected: none connected leaves the section out altogether,
+  // and without coverage, a desk no booking has ever reached is left out too.
+  const appointments =
+    input.appointments === undefined || (cov?.appointments ? cov.appointments.state === "not_connected" : input.appointments.status === "no_data") ? undefined : cov?.appointments && !cov.appointments.shown ? null : input.appointments;
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
   const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined;
@@ -755,6 +769,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("reviewDesk", gate("reviews", input.reviewDesk)),
     ...withSection("marketing", gate("marketing", input.marketing)),
     ...withSection("products", gate("products", input.products)),
+    ...withSection("appointments", appointments),
     ...(cov ? { coverage: cov } : {}),
   };
   return { ...brief, text: render(brief) };

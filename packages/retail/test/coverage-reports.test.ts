@@ -245,3 +245,41 @@ describe("ask by coverage", () => {
     expect(ask("what leads are waiting?", "leads", "synced", (({ leads: _leads, ...rest }) => rest)(reports)).text).toContain("isn't set up");
   });
 });
+
+describe("the brief's Today's appointments by coverage", () => {
+  const appointments = {
+    date: "2026-11-18",
+    status: "ok" as const,
+    count: 1,
+    today: [],
+    line: "Consults, last 30 days: …",
+    actions: [],
+    actionCount: 0,
+    actionValueCents: 0,
+    text: "1 appointment on 2026-11-18:\n- 2026-11-18 2:00 PM: bridal appointment on Calendly with a new contact.",
+  };
+
+  it("leaves the section out when no booking system is connected, and when, without coverage, none has ever come in", () => {
+    const none = buildDailyBrief(briefInput({ appointments, coverage: instanceCoverage(STATES.not_connected) }));
+    expect(none.appointments).toBeUndefined();
+    expect(none.text).not.toContain("Today's appointments");
+    const bare = buildDailyBrief(briefInput({ appointments: { ...appointments, status: "no_data", count: 0, text: "No appointments booked for 2026-11-18." } }));
+    expect(bare.appointments).toBeUndefined();
+    expect(buildDailyBrief(briefInput()).appointments).toBeUndefined();
+  });
+
+  it("says it can't count yet when a booking system is connected but hasn't synced, never 0", () => {
+    const brief = buildDailyBrief(briefInput({ appointments, coverage: instanceCoverage(STATES.not_synced) }));
+    expect(brief.appointments).toBeNull();
+    expect(brief.text).toContain("Today's appointments\nAppointments: connected, not synced yet:");
+  });
+
+  it("shows the section once a booking system has synced, even with none booked: a real 0", () => {
+    const brief = buildDailyBrief(briefInput({ appointments, coverage: instanceCoverage(STATES.synced) }));
+    expect(brief.appointments).toEqual(appointments);
+    expect(brief.text).toContain(`Today's appointments\n${appointments.text}`);
+    const empty = { ...appointments, status: "no_data" as const, count: 0, text: "No appointments booked for 2026-11-18." };
+    expect(buildDailyBrief(briefInput({ appointments: empty, coverage: instanceCoverage(STATES.synced) })).text).toContain("Today's appointments\nNo appointments booked for 2026-11-18.");
+    expect(feedCoverage("appointments", STATES.synced).text).toBe("Appointments: connected and synced (Calendly), so a 0 is a real 0.");
+  });
+});
