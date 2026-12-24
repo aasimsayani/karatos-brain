@@ -212,7 +212,7 @@ describe("threshold suggestions from the store's history", () => {
 
     // An empty store: no suggestion anywhere, every one with a reason.
     const empty = await readThresholdSuggestions(new InMemoryStore(), ORG, SETTINGS, NOW, 180);
-    expect(empty.suggestions).toHaveLength(24);
+    expect(empty.suggestions).toHaveLength(25);
     for (const s of empty.suggestions) {
       expect(s.suggested, s.setting).toBeNull();
       expect(s.reason, s.setting).toMatch(/^there are no /);

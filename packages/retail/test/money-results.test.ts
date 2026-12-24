@@ -464,6 +464,20 @@ describe("money list results: what the list showed", () => {
     expect(shown[1]!.recordId).toHaveLength(300);
     expect(shown[1]!.customerRef).toBeNull();
   });
+
+  it("doesn't keep an audience campaign, which names no one customer: audiences measure what it brought in", () => {
+    const list = {
+      organizationId: ORG,
+      items: [
+        {
+          id: "ml_a1b2c3d4e5f6a7b3",
+          opportunities: [{ id: "mop_a1b2c3d4e5f6a7b3", source: "audience_campaign", record: { kind: "audience", id: "second_purchase", system: null }, customerRef: null, baseCents: 50_000, valueCents: 1_500 }],
+        },
+      ],
+    } as never;
+    expect(shownFromList(list, NOW)).toEqual([]);
+    expect(resultNeeds({ source: "audience_campaign", recordKind: "audience", recordId: "second_purchase", customerRef: "c" }, (r) => r)).toBeNull();
+  });
 });
 
 describe("money list results: calibration", () => {

@@ -27,6 +27,7 @@ Each source has one kind of outcome, matched by customer identity, or by the rec
 | `review_ask` | A review posted by the customer | The customer | None |
 | `review_reply` | A reply to the review | The review | None |
 | `consult_rebook` | A new booking by the customer. The booking that was missed never counts | The customer | None |
+| `audience_campaign` | Not followed here: the entry is a whole segment, not one customer or record, so it isn't kept as shown and never counts as an action that didn't work. [Audiences](audiences.md) measure what a campaign to the segment brought in, from the sends | None | None |
 
 A sale and an order paid for the same order are one outcome, so neither is counted twice. An outcome with no money still counts as converted, but adds no dollars.
 

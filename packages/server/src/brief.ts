@@ -22,6 +22,7 @@ import {
   type BriefProductPerformance,
   type BriefCatalogGaps,
   type BriefAppointments,
+  type BriefAudiences,
   type BriefMoneyResults,
   type InstanceCoverage,
 } from "@karatos/retail";
@@ -94,6 +95,11 @@ export interface BriefSources {
    */
   appointments?: (day: string) => Promise<BriefAppointments | null>;
   /**
+   * Audiences' Monday line for the morning a brief is read (the day after it): the two biggest segments by value. Null
+   * on other days. Absent: no audiences line. One that fails leaves it out and is logged.
+   */
+  audiences?: (day: string) => Promise<BriefAudiences | null>;
+  /**
    * Money list results' weekly "What the money list brought in" for a brief's day: on the store's first open day of the
    * week, when anything marked done in the last 7 days settled or was credited. Absent: no such section. One that
    * fails leaves it out and is logged.
@@ -129,7 +135,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, moneyResults, coverage] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, moneyResults, coverage] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -189,6 +195,13 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    // Audiences on Mondays: the morning the brief is read, the day after the day it covers.
+    sources.audiences
+      ? sources.audiences(addDays(date, 1)).catch((error: unknown) => {
+          console.error(`brief ${date}: audiences couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so they are left out`);
+          return null;
+        })
+      : null,
     sources.moneyResults
       ? sources.moneyResults(date).catch((error: unknown) => {
           console.error(`brief ${date}: money list results couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so they are left out`);
@@ -223,6 +236,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(products ? { products } : {}),
     ...(catalog ? { catalog } : {}),
     ...(appointments ? { appointments } : {}),
+    ...(audiences ? { audiences } : {}),
     ...(moneyResults ? { moneyResults } : {}),
     ...(coverage ? { coverage } : {}),
   });

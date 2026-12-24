@@ -29,6 +29,7 @@ import { MoneyListError, type MoneyListService } from "./money-list.js";
 import type { MoneyResultsService } from "./money-results.js";
 import type { ReviewDeskService } from "./review-desk.js";
 import type { AppointmentDeskService } from "./appointment-desk.js";
+import { AudienceExportLimitError, coverAudienceSegments, type AudiencesService } from "./audiences.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
@@ -166,6 +167,13 @@ export interface BrainAppOptions {
    */
   appointments?: AppointmentDeskService;
   /**
+   * Audiences at GET /v1/audiences and GET /v1/audiences/:id/export.csv, a Monday line in the daily brief, the money
+   * list's one audience entry and "who should we email?" in /v1/ask. KaratOS never sends a campaign and never pushes a
+   * list into an email or text tool. Instance key only; every export is recorded in the audit log and rate-limited.
+   * Without it the routes answer 503. See docs/audiences.md.
+   */
+  audiences?: AudiencesService;
+  /**
    * Marketing return's settings, for GET /v1/marketing/return, the brief's marketing section, marketing questions to
    * /v1/ask and the spend-without-sales rule: MARKETING_NO_SALES_DAYS, and the store's hours for the weekly brief day.
    * The report itself needs only the store's own events, so it answers without this, with the defaults. Read-only.
@@ -216,7 +224,21 @@ export const API_SECURITY_HEADERS = {
   "strict-transport-security": "max-age=31536000; includeSubDomains",
 };
 
+/** A body sent as it is, with its own content type and headers, for a route whose answer isn't JSON (a CSV export). */
+export class RawReply {
+  constructor(
+    readonly contentType: string,
+    readonly body: string,
+    readonly headers: Readonly<Record<string, string>> = {},
+  ) {}
+}
+
 function send(res: ServerResponse, status: number, body: unknown): void {
+  if (body instanceof RawReply) {
+    res.writeHead(status, { ...API_SECURITY_HEADERS, ...body.headers, "content-type": body.contentType, "content-length": Buffer.byteLength(body.body) });
+    res.end(body.body);
+    return;
+  }
   const json = JSON.stringify(body);
   res.writeHead(status, { ...API_SECURITY_HEADERS, "content-type": "application/json", "content-length": Buffer.byteLength(json) });
   res.end(json);
@@ -673,6 +695,9 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/reviews$/, async () => [200, await ops.reviews()]],
     // Instance key only: it is worked out from the store's own bookings, sales, quotes, repairs and leads.
     ["GET", /^\/v1\/appointments$/, async () => [200, await ops.appointments()]],
+    // Instance key only, never the support key: an export carries customers' contact details. Each export is audited.
+    ["GET", /^\/v1\/audiences$/, async () => [200, await ops.audiences()]],
+    ["GET", /^\/v1\/audiences\/([^/]+)\/export\.csv$/, async (_req, [id], url) => exportAudience(options, idFrom(id!), url.searchParams.get("by"))],
     ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
@@ -706,6 +731,30 @@ async function markMoneyList(options: BrainAppOptions, req: IncomingMessage, id:
     return [200, marked];
   } catch (error) {
     if (error instanceof MoneyListError) throw new HttpError(error.status, error.message);
+    throw error;
+  }
+}
+
+/**
+ * GET /v1/audiences/:id/export.csv: one segment as a CSV, with only email and/or phone as stored, a first name if
+ * stored, the segment id and the reason code, for customers who agreed where consent is tracked. Each export is
+ * recorded in the audit log (who, when, which segment, how many rows); past the hourly limit it answers 429.
+ */
+async function exportAudience(options: BrainAppOptions, id: string, by: string | null): Promise<[number, unknown]> {
+  if (!options.audiences) throw new HttpError(503, "audiences aren't set up on this instance");
+  try {
+    const out = await options.audiences.exportSegment(id, by ?? "");
+    if (!out) throw new HttpError(404, "no audience has that id");
+    return [
+      200,
+      new RawReply("text/csv; charset=utf-8", out.csv, {
+        "content-disposition": `attachment; filename="${out.segmentId}.csv"`,
+        "x-audience-rows": String(out.rows),
+        "x-audience-without-contact": String(out.withoutContact),
+      }),
+    ];
+  } catch (error) {
+    if (error instanceof AudienceExportLimitError) return [429, new RawReply("application/json", JSON.stringify({ error: error.message }), { "retry-after": String(error.retryAfterSeconds) })];
     throw error;
   }
 }
@@ -791,6 +840,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.customFunnel ? { customFunnelReport: () => options.customFunnel!.report() } : {}),
     ...(options.reviews ? { reviewDeskReport: () => options.reviews!.report() } : {}),
     ...(options.appointments ? { appointmentReport: () => options.appointments!.report() } : {}),
+    ...(options.audiences ? { audienceReport: () => options.audiences!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
     catalogReport: () => readCatalogGaps(catalogSources()),
@@ -854,6 +904,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.customFunnel ? { customFunnel: () => options.customFunnel!.brief() } : {}),
           ...(options.reviews ? { reviewDesk: () => options.reviews!.brief() } : {}),
           ...(options.appointments ? { appointments: (day: string) => options.appointments!.brief(day) } : {}),
+          ...(options.audiences ? { audiences: (day: string) => options.audiences!.brief(day) } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
           catalog: () => readBriefCatalog(catalogSources(at)),
@@ -955,6 +1006,20 @@ export function brainOperations(options: BrainAppOptions) {
      * against the period before, and the consults to rebook, follow up and prepare for. Read-only: nothing is booked,
      * cancelled or sent.
      */
+    /**
+     * Audiences: the store's own customers in campaign segments, each with its size, value, campaign theme, send window
+     * and later campaigns' results, and the latest exports. KaratOS sends nothing.
+     */
+    async audiences() {
+      if (!options.audiences) throw new HttpError(503, "audiences aren't set up on this instance");
+      const [report, coverage, sends, exports] = await Promise.all([options.audiences.report(), feed("audiences"), feed("campaign_sends"), options.audiences.exports()]);
+      return {
+        audiences: coverReport(coverAudienceSegments(report, coverage, sends), coverage, COVERAGE_ZERO_TEXT.audiences),
+        exports: exports.map((e) => ({ segmentId: e.segmentId, rows: e.rows, withoutContact: e.withoutContact, actor: e.actor, at: e.at })),
+        ...(coverage ? { coverage } : {}),
+        ...(sends ? { sendsCoverage: sends } : {}),
+      };
+    },
     async appointments() {
       if (!options.appointments) throw new HttpError(503, "the appointment desk isn't set up on this instance");
       const [appointments, coverage] = await Promise.all([options.appointments.report(), feed("appointments")]);

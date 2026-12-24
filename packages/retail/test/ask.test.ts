@@ -146,6 +146,31 @@ describe("routeQuestion: what is asked", () => {
     expect(ASK_QUESTIONS.find((q) => q.intent === "custom_funnel")!.example).toBe("How are custom deals converting?");
   });
 
+  it("sends who to email, text or win back to audiences, and leaves the rest where they were", () => {
+    const cases: [string, string][] = [
+      ["Who should we email?", "audiences"],
+      ["Which customers should we win back?", "audiences"],
+      ["Who should we text this week?", "audiences"],
+      ["Which customers should we send a campaign to?", "audiences"],
+      ["Show me our audiences", "audiences"],
+      ["Build a winback list", "audiences"],
+      ["What segments do we have?", "audiences"],
+      // Each keeps its own answer.
+      ["Who should we ask for a review?", "review_desk"],
+      ["Is Klaviyo syncing?", "sync_health"],
+      ["Which connectors failed?", "sync_health"],
+      ["How are we pacing today?", "pace"],
+      ["Which leads are waiting?", "leads"],
+      ["Who is waiting on a reply?", "awaiting_reply"],
+      ["Which marketing brings in sales?", "marketing_return"],
+      ["What should we do today to make money?", "money_list"],
+      ["Which quotes need a follow-up?", "custom_funnel"],
+      ["Who's coming in tomorrow?", "appointments"],
+      ["What sold this week?", "sales"],
+    ];
+    for (const [q, want] of cases) expect(intent(q), q).toBe(want);
+  });
+
   it("doesn't guess at questions it has no answer for", () => {
     for (const q of ["What's the weather?", "Who are my best customers?", "hello", "", "   ", "?!", "how many employees do we have"]) expect(intent(q), q).toBe("unsupported");
   });

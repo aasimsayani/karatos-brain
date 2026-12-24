@@ -17,3 +17,4 @@ export * from "./money-results.js";
 export * from "./custom-funnel.js";
 export * from "./review-desk.js";
 export * from "./webhook-replay.js";
+export * from "./audience-exports.js";

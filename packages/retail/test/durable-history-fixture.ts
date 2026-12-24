@@ -363,5 +363,30 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   acuity("booked", 40, "acu-2", 33, { kind: "appraisal", title: "Appraisal", customerRefs: ["shopify:customer:c4"] });
   acuity("booked", 36, "acu-2", 31, { kind: "appraisal", title: "Appraisal", customerRefs: ["shopify:customer:c4"] });
 
+  // ---------------------------------------------------------------------------
+  // Audiences: first-time buyers, a profile with contact details (cleared by retention), consent changes from Klaviyo
+  // and Attentive (by profile and by contact references, dated when they changed, one transactional), a Mailchimp
+  // campaign to an audience and one only scheduled, and an Attentive one-time campaign sent to two subscribers.
+  const au = (n: number) => `shopify:customer:au${n}`;
+  const first = (n: number, d: number, cents = 40_000) => sale(ago(d), "square", "store", au(n), [{ sku: "PEND-3", quantity: 1, unitPriceCents: cents, discountCents: 0 }], null, `square:order:au${n}-${d}`);
+  for (const [n, d] of [[1, 50], [2, 45], [3, 48], [4, 52], [5, 44], [6, 60], [7, 70]] as const) first(n, d);
+  first(6, 25, 30_000);
+  push("pos", "customer.profile_updated", ago(300), { customerId: au(1), name: "Audience Example", firstName: "Audience", email: "au1@example.test", phone: "212-555-0111", marketingConsent: true });
+  push("pos", "customer.profile_updated", ago(200), { customerId: au(2), name: "Audience Two", marketingConsent: true });
+  push("attentive", "marketing.consent_changed", ago(100), { contactRefs: [au(2)], channel: "email", consent: "unsubscribed", changedAt: ago(100) });
+  push("pos", "customer.profile_updated", ago(150), { customerId: au(3), name: "Audience Three", marketingConsent: false });
+  push("klaviyo", "marketing.consent_changed", ago(10), { profileRef: au(3), channel: "email", consent: "subscribed", changedAt: ago(200) });
+  push("klaviyo", "marketing.consent_changed", ago(20), { profileRef: au(4), channel: "email", consent: "unsubscribed", changedAt: ago(20) });
+  push("pos", "customer.profile_updated", ago(200), { customerId: au(5), name: "Audience Five", marketingConsent: true });
+  push("klaviyo", "marketing.consent_changed", ago(15), { profileRef: au(5), channel: "email", consent: "unsubscribed", subscriptionType: "TRANSACTIONAL", changedAt: ago(15) });
+  push("mailchimp", "marketing.group_membership_seen", ago(120), { groupId: "mailchimp:list:F1", groupKind: "list", profileRef: au(1) });
+  push("mailchimp", "marketing.campaign_updated", ago(5), { campaignId: "mailchimp:campaign:m1", name: "December letter", kind: "regular", status: "sent", listId: "mailchimp:list:F1", sentAt: ago(5) });
+  push("mailchimp", "marketing.campaign_updated", ago(3), { campaignId: "mailchimp:campaign:m2", name: "Next letter", kind: "regular", status: "schedule", listId: "mailchimp:list:F1", sentAt: ago(3) });
+  const attentive = (id: string, refs: Record<string, unknown>) =>
+    push("attentive", "communication.message_logged", ago(30), { messageId: `attentive:message:${id}`, system: "Attentive", channel: "sms", direction: "outbound", status: "sent", messageType: "ONE_TIME", campaignMessageId: "attentive:campaign:w1", ...refs });
+  push("pos", "customer.profile_updated", ago(200), { customerId: au(6), name: "Audience Six", marketingConsent: true, customerRefs: ["attentive_subscriber:au6"] });
+  attentive("a1", { contactRef: "attentive_subscriber:au6" });
+  attentive("a2", { customerRefs: [au(7)] });
+
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }

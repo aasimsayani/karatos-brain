@@ -101,8 +101,12 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   listing_in_stock: "none",
 };
 
-/** How an entry of each source is matched to its outcome: by the customer, by its record (order, quote, invoice, ticket, deal, review), by the piece, or by the piece and the customer. */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer";
+/**
+ * How an entry of each source is matched to its outcome: by the customer, by its record (order, quote, invoice, ticket,
+ * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
+ * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
+ */
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "none";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -131,6 +135,8 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   catalog_sold_out_online: { outcomes: ["listing_in_stock"], match: "sku" },
   consult_rebook: { outcomes: ["appointment_booked"], match: "customer" },
   consult_follow_up: { outcomes: ["sale", "quote_accepted"], match: "customer" },
+  // A whole segment's campaign: audiences measure what it brought in, from the sends (see audiences.ts).
+  audience_campaign: { outcomes: ["sale"], match: "none" },
 };
 
 /** The key a record kind is matched by, in an outcome's keys; kinds not named here are matched by the customer. */
@@ -407,10 +413,13 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
 // ---------------------------------------------------------------------------
 // What the list showed
 
-/** Every opportunity on a list as it is kept: its source, record, customer and value, shown at `at`. The list must be built with every entry. */
+/**
+ * Every opportunity on a list as it is kept: its source, record, customer and value, shown at `at`. The list must be
+ * built with every entry. A source not followed here (match "none") isn't kept.
+ */
 export function shownFromList(list: Pick<MoneyList, "organizationId" | "items">, at: string): MoneyResultShown[] {
   return list.items.flatMap((item) =>
-    item.opportunities.map((o) => ({
+    item.opportunities.filter((o) => MONEY_RESULT_RULES[o.source].match !== "none").map((o) => ({
       organizationId: list.organizationId,
       opportunityId: o.id,
       itemId: item.id,
@@ -452,6 +461,7 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
   if (rule.match === "customer") return customer ? [customer] : null;
   if (rule.match === "record") return record ? [record] : customer ? [customer] : null;
   if (rule.match === "sku") return [`sku:${r.recordId}`];
+  if (rule.match === "none") return null;
   return customer ? [`sku:${r.recordId}`, customer] : null;
 }
 

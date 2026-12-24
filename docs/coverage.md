@@ -20,6 +20,8 @@ Each set of figures (a **feed**) is fed by kinds of system. Each kind lists the 
 | Reviews | review sites (Google Business Profile, Judge.me, Yotpo, Trustpilot, Birdeye, Yext) |
 | Online products | Google Analytics, Shopify |
 | Appointments | booking (Acuity Scheduling, Calendly) |
+| Audiences | Shopify (any storefront), point of sale, repair tickets |
+| Campaign sends | Mailchimp or Attentive (campaign sends that say who they reached) |
 
 The labels use the store's own names where there is one: "Shopify" stands for any storefront, and "Quo" for any phone system. The lists live in `packages/retail/src/coverage.ts` (`SOURCE_GROUPS` and `FEEDS`), and a test checks that every connector named there exists and that each feed's event kinds are the ones its report reads.
 
@@ -49,7 +51,7 @@ Each route also returns the feed's `coverage`: its state, the connected systems 
 - `GET /v1/leads` (its `summary`) and `GET /v1/leads/scorecard`: fed by leads.
 - `GET /v1/money-list`: each source whose kinds are all not connected shows `opportunities: null` and `valueCents: null` and lists them under `notConnected`, so the list doesn't claim no lapsed customers when nothing could find one.
 - `GET /v1/money-list/results` and the value report's `moneyList` line: when nothing the money list reads is connected, every figure is `null` and the text says so; otherwise each source whose kinds are all not connected and that had nothing marked or shown is listed under `notConnected` (`coverMoneyResultSources`), so it isn't read as actions that didn't work.
-- `GET /v1/marketing/return`, `GET /v1/custom/funnel`, `GET /v1/reviews`, `GET /v1/appointments`, `GET /v1/products/performance` and `GET /v1/catalog/gaps`.
+- `GET /v1/marketing/return`, `GET /v1/custom/funnel`, `GET /v1/reviews`, `GET /v1/appointments`, `GET /v1/audiences` (each segment whose own systems aren't connected, and its results when neither Mailchimp nor Attentive is), `GET /v1/products/performance` and `GET /v1/catalog/gaps`.
 - The [daily brief](daily-brief.md): each section is `null` and prints its coverage line, and the brief ends with "What is connected". Two sections are left out altogether instead: Today's appointments when no booking system is connected, and Catalog gaps when either the website store or the stock system isn't.
 - [Ask](ask.md): a question whose feed is not connected is answered `not_connected` or `not_synced` with the coverage line, and no 0.
 - The [agent runtime](agent-runtime.md): every request starts with the coverage snapshot, and a report whose feed isn't shown is replaced by its coverage line.
