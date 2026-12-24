@@ -1,7 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
 import { COLLAB_CONVERSATION_STATUSES, collabStepView, LEAD_CLOSE_NOTE_MAX, MONEY_LIST_NOTE_MAX, LEAD_STATUSES, type LeadStatus, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
-import { addDays, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type InstanceCoverage, type PaceSettings, type StoreHours } from "@karatos/retail";
+import { addDays, dollars, withhold, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type InstanceCoverage, type PaceSettings, type StoreHours } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
 import type { FileSearch } from "./file-search.js";
@@ -10,7 +10,7 @@ import { SIGNAL_KIND, VerifyBody } from "./inputs.js";
 
 export { VERIFY_MAX_TOLERANCE_CENTS } from "./inputs.js";
 import { readDailyBrief, yesterdayIn } from "./brief.js";
-import { COVERAGE_ZERO_TEXT, coverMoneySources, coverReport, feedOf } from "./coverage.js";
+import { COVERAGE_ZERO_TEXT, coverMoneyResultSources, coverMoneySources, coverReport, feedOf } from "./coverage.js";
 import { readBriefMarketing, readMarketingReturn, type MarketingSources } from "./marketing-return.js";
 import { readBriefProducts, readProductPerformance, type ProductSources } from "./product-performance.js";
 import { readBriefCatalog, readCatalogGaps, type CatalogSources } from "./catalog-gaps.js";
@@ -26,6 +26,7 @@ import { readReadiness, supportReadiness, type ReadinessOptions, type SupportRea
 import { sendWebhookReply, WEBHOOK_PATH_PREFIX, webhookHandler, type BrainWebhookSettings } from "./webhooks.js";
 import { LeadDeskError, type LeadDesk } from "./lead-desk.js";
 import { MoneyListError, type MoneyListService } from "./money-list.js";
+import type { MoneyResultsService } from "./money-results.js";
 import type { ReviewDeskService } from "./review-desk.js";
 import type { AppointmentDeskService } from "./appointment-desk.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
@@ -137,6 +138,14 @@ export interface BrainAppOptions {
    */
   moneyList?: MoneyListService;
   /**
+   * Money list results at GET /v1/money-list/results: what the entries marked done brought in, measured from the
+   * store's own sales and records against entries never marked done, a weekly section in the brief, the money list's
+   * line in GET /v1/value, "what did the money list bring in?" in /v1/ask and MONEY_RESULT_DAYS's calibration.
+   * Read-only toward customers and vendors. Instance key only. Without it that route answers 503. See
+   * docs/money-list-results.md.
+   */
+  moneyResults?: MoneyResultsService;
+  /**
    * The custom deal funnel at GET /v1/custom/funnel, a Custom deals section in the daily brief, and "how are custom
    * deals converting?" or "which quotes need a follow-up?" in /v1/ask. Read-only toward customers and vendors: nothing
    * is drafted or sent. Instance key only. Without it that route answers 503. See docs/custom-funnel.md.
@@ -246,6 +255,16 @@ function questionFrom(value: unknown): string {
   if (!question) throw new HttpError(400, "question can't be empty");
   if ([...question].length > ASK_MAX_QUESTION_CHARS) throw new HttpError(400, `question must be at most ${ASK_MAX_QUESTION_CHARS} characters`);
   return question;
+}
+
+/**
+ * The value report's money list line in words: what entries marked done brought in, measured, beside what the ledger's
+ * results returned. The ledger keeps no record of what the owner pays, so the times-back figure is this total over
+ * that fee, worked out by whoever reads it.
+ */
+function valueLineText(returnedCents: number, line: { done: number; settled: number; converted: number; collectedCents: number; bookedCents: number; resultDays: number }): string {
+  const head = `Money list: ${line.done} marked done in the period, ${line.converted} of ${line.settled} settled brought in their outcome within ${line.resultDays} days: ${dollars(line.collectedCents)} collected${line.bookedCents ? ` and ${dollars(line.bookedCents)} booked` : ""}, measured.`;
+  return `${head} Recommendations' results: ${dollars(returnedCents)}. The two are kept apart, as one sale can count in both; divide either by what KaratOS costs for the times back.`;
 }
 
 /** The longest period one value report covers. */
@@ -644,6 +663,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
       /^\/v1\/money-list$/,
       async (_req, _params, url) => [200, await ops.moneyList(url.searchParams.get("limit"))],
     ],
+    // Instance key only: it is worked out from the store's own sales, payments and records.
+    ["GET", /^\/v1\/money-list\/results$/, async () => [200, await ops.moneyResults()]],
     ["POST", /^\/v1\/money-list\/([^/]+)\/done$/, (req, [id]) => markMoneyList(options, req, idFrom(id!), "done", limit)],
     ["POST", /^\/v1\/money-list\/([^/]+)\/snooze$/, (req, [id]) => markMoneyList(options, req, idFrom(id!), "snoozed", limit)],
     // Instance key only: it is worked out from the store's own leads, quotes and custom orders.
@@ -766,6 +787,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.files ? { files: options.files } : {}),
     ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecardReport: () => options.leads!.scorecard() } : {}),
     ...(options.moneyList ? { moneyListReport: () => options.moneyList!.list(10) } : {}),
+    ...(options.moneyResults ? { moneyResultsReport: () => options.moneyResults!.report() } : {}),
     ...(options.customFunnel ? { customFunnelReport: () => options.customFunnel!.report() } : {}),
     ...(options.reviews ? { reviewDeskReport: () => options.reviews!.report() } : {}),
     ...(options.appointments ? { appointmentReport: () => options.appointments!.report() } : {}),
@@ -784,15 +806,22 @@ export function brainOperations(options: BrainAppOptions) {
     },
     recommendations: async (limit: number) => ({ recommendations: await options.memory.listRecommendations(options.organizationId, limit) }),
     async value(fromDay: string | null, toDay: string | null) {
+      // The money list's line: what entries marked done in the period brought in, measured (see money-results.ts).
+      const withMoneyList = async (period: { from: string; to: string }) => {
+        const report = await readValueReport(options.memory, options.organizationId, period);
+        if (!options.moneyResults) return { report };
+        const [line, coverage] = await Promise.all([options.moneyResults.valueLine(period.from, period.to), feed("money_list")]);
+        return { report, moneyList: coverage && !coverage.shown ? { ...withhold(line), resultDays: line.resultDays, text: coverage.text } : { ...line, text: valueLineText(report.returned.cents.total, line) } };
+      };
       // With no period, the month so far.
-      if (fromDay === null && toDay === null) return { report: await readValueReport(options.memory, options.organizationId, monthOf(new Date().toISOString())) };
+      if (fromDay === null && toDay === null) return withMoneyList(monthOf(new Date().toISOString()));
       const from = dayStart(fromDay ?? "");
       const to = dayStart(toDay ?? "");
       if (Number.isNaN(from) || Number.isNaN(to)) throw new HttpError(400, "from and to must both be days, such as 2026-10-01 and 2026-11-01");
       if (from >= to) throw new HttpError(400, "from must be before to; to is the day after the period");
       if (to - from > MAX_REPORT_DAYS * 86_400_000) throw new HttpError(400, `a report covers at most ${MAX_REPORT_DAYS} days`);
       const period = { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
-      return { report: await readValueReport(options.memory, options.organizationId, period) };
+      return withMoneyList(period);
     },
     async feedback() {
       const policy = options.pipeline.feedbackPolicy;
@@ -821,6 +850,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.brief?.pace ? { pace: options.brief.pace } : {}),
           ...(options.leads ? { leads: () => options.leads!.summary(), leadScorecard: (day: string) => options.leads!.briefScorecard(day) } : {}),
           ...(options.moneyList ? { moneyList: () => options.moneyList!.brief() } : {}),
+          ...(options.moneyResults ? { moneyResults: (day: string) => options.moneyResults!.brief(day, options.marketing?.storeHours ?? options.leads?.storeHours) } : {}),
           ...(options.customFunnel ? { customFunnel: () => options.customFunnel!.brief() } : {}),
           ...(options.reviews ? { reviewDesk: () => options.reviews!.brief() } : {}),
           ...(options.appointments ? { appointments: (day: string) => options.appointments!.brief(day) } : {}),
@@ -898,6 +928,16 @@ export function brainOperations(options: BrainAppOptions) {
       return { moneyList: coverReport(coverMoneySources(report, coverage), coverage, COVERAGE_ZERO_TEXT.moneyList), ...(coverage ? { coverage } : {}) };
     },
     /**
+     * Money list results: what entries marked done brought in over the last 30 and 90 days against the period before,
+     * by source, against the baseline of entries never marked done, and the sources now valued by their own measured
+     * conversion. Settled as it is read. Read-only toward customers and vendors.
+     */
+    async moneyResults() {
+      if (!options.moneyResults) throw new HttpError(503, "money list results aren't set up on this instance");
+      const [results, coverage] = await Promise.all([options.moneyResults.report(), feed("money_list")]);
+      return { results: coverReport(coverMoneyResultSources(results, coverage), coverage), ...(coverage ? { coverage } : {}) };
+    },
+    /**
      * The custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days
      * against the period before, and the deals to follow up, each with an expected value. Read-only toward customers.
      */
@@ -967,7 +1007,8 @@ export function brainOperations(options: BrainAppOptions) {
       if (!/^\d{1,4}$/.test(rawDays ?? "0") || days < THRESHOLD_MIN_DAYS || days > THRESHOLD_MAX_DAYS) {
         throw new HttpError(400, `days must be a whole number from ${THRESHOLD_MIN_DAYS} to ${THRESHOLD_MAX_DAYS}`);
       }
-      return { thresholds: await readThresholdSuggestions(options.memory, options.organizationId, options.thresholds, now().toISOString(), days) };
+      const settings = options.moneyResults ? { ...options.thresholds, moneyResultLags: (from: string, to: string) => options.moneyResults!.lags(from, to) } : options.thresholds;
+      return { thresholds: await readThresholdSuggestions(options.memory, options.organizationId, settings, now().toISOString(), days) };
     },
     /**
      * Whether the instance is ready to go live, and what's missing: settings, connectors, departments' data, reasoning,

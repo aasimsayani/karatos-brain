@@ -421,6 +421,7 @@ describe("GET /v1/support/status", () => {
         PRODUCT_COVER_DAYS: { value: 14, default: 14, isDefault: true },
         CATALOG_GAP_MIN_CENTS: { value: 50000, default: 50000, isDefault: true },
         APPOINTMENT_CONVERSION_DAYS: { value: 14, default: 14, isDefault: true },
+        MONEY_RESULT_DAYS: { value: 14, default: 14, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

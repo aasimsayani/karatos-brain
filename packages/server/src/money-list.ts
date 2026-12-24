@@ -8,6 +8,7 @@ import {
   addDays,
   localDay,
   isDay,
+  limitMoneyList,
   MONEY_DEAL_DAYS,
   MONEY_DEAL_TYPES,
   MONEY_HISTORY_DAYS,
@@ -57,6 +58,11 @@ export interface MoneyListOptions {
   productPerformance?: () => Promise<MoneyListInput["productPerformance"]>;
   /** Catalog gaps' pieces in stock but not online and sold out online. Absent: the list has none of them in it. */
   catalogGaps?: () => Promise<MoneyListInput["catalogGaps"]>;
+  /**
+   * Money list results (see money-results.ts): every list read is kept as shown, so what comes of it can be measured,
+   * and each source with enough settled results is valued with its own measured conversion. Absent: neither.
+   */
+  results?: { observe(list: MoneyList, at: Date): Promise<void>; measuredRates(): Promise<MoneyListInput["measuredRates"]> };
 }
 
 /** A request the list can't carry out, with the HTTP status it stands for. */
@@ -98,7 +104,7 @@ export function createMoneyList(options: MoneyListOptions) {
   async function build(at: Date, actions: readonly MoneyListAction[], limit: number): Promise<MoneyList> {
     const nowMs = at.getTime();
     const today = localDay(nowMs, tz);
-    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk] = await Promise.all([
+    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, measuredRates] = await Promise.all([
       readSalesPace({ memory: options.memory, organizationId: org, timeZone: tz, now: () => at, recoverableShown: Number.MAX_SAFE_INTEGER, ...(options.pace ? { settings: options.pace } : {}) }, today),
       // Sales by their signals, which outlast raw-data retention: a year-old purchase still counts.
       options.memory.recentSignals(org, MONEY_SALE_SIGNAL_LIMIT + 1, MONEY_SALE_SIGNAL_KINDS),
@@ -112,6 +118,7 @@ export function createMoneyList(options: MoneyListOptions) {
       options.productPerformance ? options.productPerformance() : Promise.resolve(null),
       options.catalogGaps ? options.catalogGaps() : Promise.resolve(null),
       options.appointmentDesk ? options.appointmentDesk() : Promise.resolve(null),
+      options.results ? options.results.measuredRates() : Promise.resolve(undefined),
     ]);
     const links = customerLinks(identities);
     return buildMoneyList({
@@ -132,6 +139,7 @@ export function createMoneyList(options: MoneyListOptions) {
       appointmentDesk: appointmentDesk ?? null,
       customerOf: (ref) => links.find(ref),
       actions,
+      ...(measuredRates ? { measuredRates } : {}),
       limit,
       settings: {
         ...(options.pace?.vipLapsedDays !== undefined ? { vipLapsedDays: options.pace.vipLapsedDays } : {}),
@@ -150,14 +158,21 @@ export function createMoneyList(options: MoneyListOptions) {
     return new Date(ms).toISOString();
   }
 
+  /** The whole list as it stands at `at`, less what people marked, kept as shown for money list results. */
+  async function shown(at: Date): Promise<MoneyList> {
+    const list = await build(at, await options.store.listActions(org), Number.MAX_SAFE_INTEGER);
+    if (options.results) await options.results.observe(list, at);
+    return list;
+  }
+
   return {
     /** The list as it stands now, ranked, with what people marked done or snoozed left out. */
     async list(limit?: number): Promise<MoneyList> {
-      return build(now(), await options.store.listActions(org), limit ?? 25);
+      return limitMoneyList(await shown(now()), limit ?? 25);
     },
     /** The list as the brief shows it: the top entries and the value at stake, or null when there is nothing on it. */
     async brief(): Promise<BriefMoneyList | null> {
-      return briefMoneyList(await build(now(), await options.store.listActions(org), 25));
+      return briefMoneyList(limitMoneyList(await shown(now()), 25));
     },
     /**
      * Marks an entry (`ml_…`, every opportunity on it) or one opportunity (`mop_…`) done or snoozed, in the
@@ -167,6 +182,8 @@ export function createMoneyList(options: MoneyListOptions) {
       const at = now();
       // Every entry, marked or not, so an entry snoozed earlier can be marked done.
       const all = await build(at, [], Number.MAX_SAFE_INTEGER);
+      // What is marked was shown: kept, so its result can be measured from the mark.
+      if (options.results) await options.results.observe(all, at);
       const item = all.items.find((i) => i.id === id) ?? all.items.find((i) => i.opportunities.some((o) => o.id === id));
       if (!item) return null;
       const until = state === "snoozed" ? snoozeUntil(at, input.until) : null;

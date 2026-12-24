@@ -144,3 +144,20 @@ export async function feedOf(read: (() => Promise<InstanceCoverage>) | undefined
   if (!read) return undefined;
   return (await read().catch(() => null))?.feeds[feed];
 }
+
+/**
+ * Money list results with the sources none of whose systems is connected named under `notConnected` (by
+ * MONEY_SOURCE_GROUPS), when nothing of them was marked done or shown in the 90 days: their results are unknown, not
+ * 0 converted. A source with anything to measure stands as worked out.
+ */
+export function coverMoneyResultSources<T extends { last90: { current: { bySource: readonly { source: string }[] } } }>(results: T, coverage: FeedCoverage | undefined): T & { notConnected?: { source: string; systems: string[] }[] } {
+  if (!coverage?.shown) return results;
+  const missing = new Set(coverage.notConnected.map((n) => n.group));
+  const active = new Set(results.last90.current.bySource.map((s) => s.source));
+  const notConnected = Object.entries(MONEY_SOURCE_GROUPS).flatMap(([source, groups]) => {
+    if (active.has(source) || !groups.length) return [];
+    const lacking = MONEY_SOURCE_NEEDS_EVERY.has(source) ? groups.some((g) => missing.has(g)) : groups.every((g) => missing.has(g));
+    return lacking ? [{ source, systems: groups.map((g) => SOURCE_GROUPS[g].label) }] : [];
+  });
+  return notConnected.length ? { ...results, notConnected } : results;
+}
