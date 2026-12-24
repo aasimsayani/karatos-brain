@@ -5,6 +5,7 @@ import type { LeadCallouts, LeadScore } from "./lead-scorecard.js";
 import type { BriefMarketingReturn } from "./marketing-return.js";
 import type { BriefProductPerformance } from "./product-performance.js";
 import type { BriefCatalogGaps } from "./catalog-gaps.js";
+import type { BriefAudiences } from "./audiences.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
 import type { BriefCustomFunnel } from "./custom-funnel.js";
@@ -224,6 +225,8 @@ export interface DailyBriefInput {
    * connected: left out when coverage says none is, and, without coverage, when no booking has ever come in.
    */
   appointments?: BriefAppointments;
+  /** On Mondays, the two biggest audiences by value (see audiences.ts); absent on other days and without audiences. */
+  audiences?: BriefAudiences;
   /**
    * Which systems feed each section and how their syncs stand (see coverage.ts). Absent: every section is shown as
    * worked out. Given: a section nothing connected feeds is null and says "not connected: …" instead of 0.
@@ -374,6 +377,8 @@ export interface DailyBrief {
   products?: BriefProductPerformance | null;
   /** Today's appointments: who is coming in on the morning the brief is read, and the consults to rebook or follow up. Only when a booking system is connected; null when it hasn't synced. */
   appointments?: BriefAppointments | null;
+  /** On Mondays, the two biggest audiences by value, to send from the store's own email or text tool. Null when not connected. */
+  audiences?: BriefAudiences | null;
   /**
    * What is in the case but not on the website, and what the website lists wrongly. Shown only when both a website store
    * and a point of sale or inventory system are connected and synced: it is a comparison of the two, so with one
@@ -703,6 +708,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   if (brief.pace) lines.push("", "Sales pace", brief.pace.summary);
   if (brief.moneyList) lines.push("", `Money list for ${brief.moneyList.date}: about ${dollars(brief.moneyList.totalValueCents)} at stake`, brief.moneyList.text);
   withheld("Money list", "money_list", brief.moneyList);
+  if (brief.audiences) lines.push("", "Audiences this week", brief.audiences.text);
+  withheld("Audiences this week", "audiences", brief.audiences);
   lines.push("", "Unusual");
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
@@ -782,6 +789,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     // A comparison of the website with the store's stock: left out, not withheld, unless both are connected.
     ...(input.catalog && (!cov || cov.catalog.shown) ? { catalog: input.catalog } : {}),
     ...withSection("appointments", appointments),
+    ...withSection("audiences", gate("audiences", input.audiences)),
     ...(cov ? { coverage: cov } : {}),
   };
   return { ...brief, text: render(brief) };

@@ -55,6 +55,8 @@ import {
   CATALOG_GAP_MIN_CENTS_RANGE,
   APPOINTMENT_CONVERSION_DAYS,
   APPOINTMENT_CONVERSION_DAYS_RANGE,
+  AUDIENCE_COOLDOWN_DAYS,
+  AUDIENCE_COOLDOWN_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
   REVIEW_ASK_DAYS,
   REVIEW_ASK_DAYS_RANGE,
@@ -277,6 +279,8 @@ export const InstanceConfigSchema = z
   CATALOG_GAP_MIN_CENTS: z.coerce.number().int().min(CATALOG_GAP_MIN_CENTS_RANGE.min).max(CATALOG_GAP_MIN_CENTS_RANGE.max).default(CATALOG_GAP_MIN_CENTS),
   /** Days, 1 to 60, after a kept consult within which a sale or a quote counts as its conversion. See docs/appointment-desk.md. */
   APPOINTMENT_CONVERSION_DAYS: z.coerce.number().int().min(APPOINTMENT_CONVERSION_DAYS_RANGE.min).max(APPOINTMENT_CONVERSION_DAYS_RANGE.max).default(APPOINTMENT_CONVERSION_DAYS),
+  /** Days, 1 to 90, after a campaign reached a customer before they are in another audience. See docs/audiences.md. */
+  AUDIENCE_COOLDOWN_DAYS: z.coerce.number().int().min(AUDIENCE_COOLDOWN_DAYS_RANGE.min).max(AUDIENCE_COOLDOWN_DAYS_RANGE.max).default(AUDIENCE_COOLDOWN_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
   SALES_PACE_ALERT_PERCENT: z.coerce.number().int().min(10).max(90).default(PACE_ALERT_SHARE * 100),
   /**
@@ -568,6 +572,7 @@ export type TunableSetting =
   | "PRODUCT_COVER_DAYS"
   | "CATALOG_GAP_MIN_CENTS"
   | "APPOINTMENT_CONVERSION_DAYS"
+  | "AUDIENCE_COOLDOWN_DAYS"
   | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
@@ -606,6 +611,7 @@ export function instanceLimits(
     PRODUCT_COVER_DAYS: plain(config.PRODUCT_COVER_DAYS, PRODUCT_COVER_DAYS),
     CATALOG_GAP_MIN_CENTS: plain(config.CATALOG_GAP_MIN_CENTS, CATALOG_GAP_MIN_CENTS),
     APPOINTMENT_CONVERSION_DAYS: plain(config.APPOINTMENT_CONVERSION_DAYS, APPOINTMENT_CONVERSION_DAYS),
+    AUDIENCE_COOLDOWN_DAYS: plain(config.AUDIENCE_COOLDOWN_DAYS, AUDIENCE_COOLDOWN_DAYS),
     ...retail,
   };
 }

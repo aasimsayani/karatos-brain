@@ -11,6 +11,7 @@ import { REVIEW_LOW_REPLY_DAYS, REVIEW_RATES, REVIEW_VALUE_CENTS, type ReplyNeed
 import { PRODUCT_RATES, type ProductCallout } from "./product-performance.js";
 import { CATALOG_RATES, type CatalogGap, type CatalogRate } from "./catalog-gaps.js";
 import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from "./appointment-desk.js";
+import type { AudienceForMoneyList } from "./audiences.js";
 import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
 /**
@@ -122,6 +123,7 @@ export type MoneyRateName =
   | "catalogOnlineSale"
   | "consultRebook"
   | "consultClose"
+  | "audienceCampaign"
   | CustomRateName
   | ReviewRateName;
 
@@ -142,6 +144,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   catalogOnlineSale: CATALOG_RATES.catalogOnlineSale,
   consultRebook: APPOINTMENT_RATES.consultRebook,
   consultClose: APPOINTMENT_RATES.consultClose,
+  // Overridden by the biggest audience's own rate when the list has one (see audiences.ts).
+  audienceCampaign: { rate: 0.03, label: "of customers in an audience sent its campaign buy", from: "default" },
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
   depositCollect: CUSTOM_FUNNEL_RATES.depositCollect,
   reviewAsk: REVIEW_RATES.reviewAsk,
@@ -180,6 +184,7 @@ export const MONEY_SOURCES = [
   "catalog_sold_out_online",
   "consult_rebook",
   "consult_follow_up",
+  "audience_campaign",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -351,6 +356,11 @@ export interface MoneyListInput {
    * (customFunnelFollowUpId) is left to the funnel's item, so it is listed once.
    */
   appointmentDesk?: { rebook: readonly AppointmentAction[]; followUp: readonly AppointmentAction[]; rates: { consultRebook: AppointmentRate; consultClose: AppointmentRate } } | null;
+  /**
+   * The biggest audience by value (see audiences.ts), or null (or absent) when the instance has no audiences or none has
+   * anyone in it: one entry, to send its campaign, valued at its members' bases times its rate.
+   */
+  audiences?: AudienceForMoneyList | null;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
@@ -1130,6 +1140,28 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // Audiences: one entry, to send the biggest segment's campaign from the store's own email or text tool. Keyed by the
+  // segment and the week, so one marked done stays done that week. KaratOS sends nothing.
+  if (input.audiences !== undefined) seen("audience_campaign");
+  if (input.audiences) {
+    const a = input.audiences.segment;
+    rates.audienceCampaign = { rate: a.rate, label: a.rateLabel, from: a.rateFrom };
+    drafts.push({
+      source: "audience_campaign",
+      key: `${a.id}:${weekStartOf(today)}`,
+      record: { kind: "audience", id: a.id, system: null },
+      customerRef: null,
+      why: `${plural(a.size, "customer")} ${a.size === 1 ? "is" : "are"} in the "${a.name}" audience, the biggest by value.`,
+      nextStep: `Send the ${a.name} campaign ("${a.campaign.theme}") from your email or text tool: ${a.sendWindow.when}. Export the list at GET /v1/audiences/${a.id}/export.csv. KaratOS sends nothing.`,
+      baseCents: a.baseCents,
+      baseLabel: a.size === 1 ? "the member's base" : `the ${a.size} members' bases`,
+      rateName: "audienceCampaign",
+      dueAt: null,
+      words: { overdue: "", due: "", open: "no due date: send it this week" },
+      eventIds: a.citation.eventIds,
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1272,6 +1304,7 @@ const SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   catalog_sold_out_online: "a piece sold out online but in the case",
   consult_rebook: "a missed consult to rebook",
   consult_follow_up: "a kept consult to follow up",
+  audience_campaign: "an audience to send a campaign to",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1301,6 +1334,7 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   catalog_sold_out_online: "catalog gaps: pieces live on the website showing 0 while the store's own count has them, the 10 worth the most",
   consult_rebook: "the appointment desk: appointment.no_show and appointment.canceled (not rescheduled) from Acuity Scheduling and Calendly, 3 to 30 days ago, with no later booking, sale or quote from the customer",
   consult_follow_up: "the appointment desk: kept consults (not repair drop-offs) 2 to 30 days ago with no quote, sale, answer from the store or later booking, less those the custom deal funnel follows up",
+  audience_campaign: "audiences: the biggest segment by value, one entry a week to send its campaign; valued at its members' bases times its rate",
 };
 
 /** The latest version of each record, by its id field. */

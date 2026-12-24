@@ -8,6 +8,7 @@ import { PRODUCT_ANALYTICS_TYPES, PRODUCT_CATALOG_TYPES, PRODUCT_SALE_TYPES } fr
 import { PACE_CHECKOUT_TYPES, PACE_INTENT_TYPES, PACE_ORDER_TYPES, PACE_SALE_TYPES, PACE_STOCK_TYPES } from "./sales-pace.js";
 import { VIEW_MEASURES } from "./views.js";
 import { APPOINTMENT_EVENT_TYPES } from "./appointment-desk.js";
+import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, AUDIENCE_PRODUCT_TYPES, AUDIENCE_RETURN_TYPES, AUDIENCE_SEND_TYPES, AUDIENCE_TICKET_TYPES } from "./audiences.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -20,7 +21,8 @@ import { APPOINTMENT_EVENT_TYPES } from "./appointment-desk.js";
  * product rows and a year of sales and the catalog, catalog gaps a year of
  * the catalog and stock readings, and views, ask and the
  * brief any period asked for, and the appointment desk 400 days of bookings
- * (Calendly dates a booking when it was made, often well before the consult).
+ * (Calendly dates a booking when it was made, often well before the consult),
+ * and audiences three years of the catalog and consent changes and 104 days of campaign sends.
  *
  * For each event type one of them reads, only the fields it reads are kept:
  * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
@@ -123,13 +125,20 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "bench_job.stage_recorded": ["stage", "laborMinutes", "jeweler", "qcResult", "failedStage"],
   "payout.updated": ["payoutId", "amountCents", "status"],
   "custom_order.created": ["orderId", "quotedCents"],
-  "communication.message_logged": ["messageId", "direction"],
+  // Audiences also read an Attentive campaign send's status, type, campaign message and keyed subscriber references.
+  "communication.message_logged": ["messageId", "direction", "system", "status", "messageType", "campaignMessageId", "contactRef", "customerRefs"],
   "communication.call_logged": ["callId", "direction", "missed"],
   // The review desk: ratings, platforms and replies (never a review's text or reviewer), and refunds and help desk
   // tickets that keep a customer off the ask list, by their keyed references.
   "review.updated": ["reviewId", "publisher", "rating", "awaitingReply", "repliedAt", "publishedAt", "published", "hidden", "status", "customerRefs"],
   "payment.refund_updated": ["orderId", "saleId", "customerId", "status"],
   "communication.ticket_updated": ["ticketId", "status", "spam", "trashed", "satisfactionScore", "satisfaction", "customerRefs", "requester"],
+  // Audiences: which campaigns went to which audience and when (Mailchimp), who is in each audience by keyed reference,
+  // and each consent change by keyed reference, channel and outcome. Never an address, a number or a name; a customer's
+  // contact details (customer.profile_updated) are deliberately not kept, so retention clears them.
+  "marketing.campaign_updated": ["campaignId", "status", "listId", "sentAt"],
+  "marketing.group_membership_seen": ["groupId", "profileRef"],
+  "marketing.consent_changed": ["profileRef", "contactRefs", "channel", "consent", "changedAt", "subscriptionType"],
   // The appointment desk: each booking's shape, outcome and keyed customer references, never the person.
   "appointment.booked": APPOINTMENT_FIELDS["appointment.booked"]!,
   "appointment.canceled": APPOINTMENT_FIELDS["appointment.canceled"]!,
@@ -165,6 +174,13 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...REVIEW_RETURN_TYPES,
     ...REVIEW_TICKET_TYPES,
     ...APPOINTMENT_EVENT_TYPES,
+    ...AUDIENCE_PRODUCT_TYPES,
+    ...AUDIENCE_CHECKOUT_TYPES,
+    ...AUDIENCE_RETURN_TYPES,
+    ...AUDIENCE_ORDER_TYPES,
+    ...AUDIENCE_TICKET_TYPES,
+    ...AUDIENCE_CONSENT_TYPES,
+    ...AUDIENCE_SEND_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

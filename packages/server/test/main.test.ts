@@ -305,6 +305,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       PRODUCT_COVER_DAYS: tuned(14, 14),
       CATALOG_GAP_MIN_CENTS: tuned(50_000, 50_000),
       APPOINTMENT_CONVERSION_DAYS: tuned(14, 14),
+      AUDIENCE_COOLDOWN_DAYS: tuned(14, 14),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),

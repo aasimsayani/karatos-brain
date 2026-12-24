@@ -41,6 +41,11 @@ import {
   APPOINTMENT_EVENT_TYPES,
   APPOINTMENT_HISTORY_DAYS,
   appointmentConversionLags,
+  AUDIENCE_COOLDOWN_DAYS,
+  AUDIENCE_COOLDOWN_DAYS_RANGE,
+  AUDIENCE_HISTORY_DAYS,
+  AUDIENCE_SEND_TYPES,
+  campaignGaps,
   REPAIR_PICKUP_REMINDER_DAYS,
   REPAIR_UNCLAIMED_DAYS,
   REPLY_BUSINESS_HOURS,
@@ -87,6 +92,7 @@ export const CALIBRATED_SETTINGS = [
   "PRODUCT_COVER_DAYS",
   "CATALOG_GAP_MIN_CENTS",
   "APPOINTMENT_CONVERSION_DAYS",
+  "AUDIENCE_COOLDOWN_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -148,6 +154,8 @@ export interface ThresholdSettings {
   catalogGapMinCents?: number;
   /** APPOINTMENT_CONVERSION_DAYS. Absent: 14. */
   appointmentConversionDays?: number;
+  /** AUDIENCE_COOLDOWN_DAYS. Absent: 14. */
+  audienceCooldownDays?: number;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -718,6 +726,8 @@ export interface ThresholdInput {
   stockEvents?: readonly StoredEvent[];
   /** Booking events from APPOINTMENT_HISTORY_DAYS before the period to now, for APPOINTMENT_CONVERSION_DAYS. Absent: none. */
   appointmentEvents?: readonly StoredEvent[];
+  /** Campaign sends (Mailchimp campaigns and audience members, Attentive messages) from before the period to now, for AUDIENCE_COOLDOWN_DAYS. Absent: none. */
+  campaignEvents?: readonly StoredEvent[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -1078,6 +1088,27 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // How far apart the store's own campaigns reach the same customer: a cooldown longer than that keeps most of its
+  // customers out of every audience, so the suggestion holds back only the closest tenth of its repeat sends.
+  const sendLinks = customerLinks(input.replySignals);
+  const sendGaps = campaignGaps({ events: input.campaignEvents ?? [], truncated: false }, from, to, (ref) => sendLinks.find(ref));
+  suggestions.push(
+    suggestion({
+      setting: "AUDIENCE_COOLDOWN_DAYS",
+      unit: "days",
+      current: settings.audienceCooldownDays ?? AUDIENCE_COOLDOWN_DAYS,
+      sample: sendGaps,
+      judged: sendGaps,
+      raises: (days, limit) => days < limit,
+      suggest: (p10) => clamp(Math.max(1, Math.floor(p10)), AUDIENCE_COOLDOWN_DAYS_RANGE),
+      tail: "low",
+      shown: (n) => n,
+      what: "repeat campaigns to a customer the cooldown would have held back",
+      basis: `Days between two campaigns that reached the same customer, matched by identity, for repeat sends in the period (Mailchimp campaigns to an audience and Attentive one-time messages; Klaviyo's figures don't say who a campaign reached); a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, rounded down to a whole day, from ${AUDIENCE_COOLDOWN_DAYS_RANGE.min} to ${AUDIENCE_COOLDOWN_DAYS_RANGE.max}, so the cooldown holds back only the closest tenth of the store's own repeat sends.`,
+      tooFew: "repeat campaigns to the same customer",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -1109,7 +1140,7 @@ export async function readThresholdSuggestions(
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
   const timeZone = settings.storeHours.timeZone;
-  const [sales, first, ads, reviews, reviewOrders, stock, appointments] = memory.eventsBetween
+  const [sales, first, ads, reviews, reviewOrders, stock, appointments, campaigns] = memory.eventsBetween
     ? await Promise.all([
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, dayBounds(addDays(period.startDay, -7 * PACE_BASELINE_WEEKS), timeZone).from, period.to, THRESHOLD_SIGNAL_LIMIT),
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, new Date(0).toISOString(), period.to, 1),
@@ -1121,8 +1152,10 @@ export async function readThresholdSuggestions(
         memory.eventsBetween(organizationId, ["product.updated", "inventory.counted"], new Date(Date.parse(period.from) - PRODUCT_CATALOG_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
         // Bookings: Calendly dates one when it was made, which can be long before the consult; Acuity when it starts.
         memory.eventsBetween(organizationId, APPOINTMENT_EVENT_TYPES, new Date(Date.parse(period.from) - APPOINTMENT_HISTORY_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
+        // Campaign sends and the audience members they went to, which a sync may have seen long before.
+        memory.eventsBetween(organizationId, AUDIENCE_SEND_TYPES, new Date(Date.parse(period.from) - AUDIENCE_HISTORY_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
       ])
-    : [[], [], [], [], [], [], []];
+    : [[], [], [], [], [], [], [], []];
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
@@ -1138,11 +1171,12 @@ export async function readThresholdSuggestions(
     saleEvents: sales.filter((e) => e.organizationId === organizationId),
     reviewEvents: reviews.filter((e) => e.organizationId === organizationId),
     appointmentEvents: appointments.filter((e) => e.organizationId === organizationId),
+    campaignEvents: campaigns.filter((e) => e.organizationId === organizationId),
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, reviews, reviewOrders, stock, appointments].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, reviews, reviewOrders, stock, appointments, campaigns].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

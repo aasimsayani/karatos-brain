@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
+import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
 import { PostgresMemoryStore } from "@karatos/store-postgres";
-import { combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
+import { AUDIENCE_CONTACT_TYPES, audienceContacts, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
 import {
   createAppointmentDesk,
+  createAudiences,
   createCustomFunnel,
   createDashboardService,
   createMoneyList,
@@ -64,7 +65,7 @@ function viewSpecs(): ViewSpec[] {
 
 const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
 const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
-const QUESTIONS = ["How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
+const QUESTIONS = ["Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
 
 /** Every fixed report, as JSON, on the clock the history was built for. */
 async function reports(memory: MemoryStore): Promise<Record<string, string>> {
@@ -81,6 +82,11 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   // The appointment desk reads 400 days of bookings, raw, and the funnel's follow-ups.
   const appointments = createAppointmentDesk({ ...sources, customFunnel: () => funnel.forMoneyList() });
   out["appointment desk"] = JSON.stringify(await appointments.report());
+  // Audiences read three years of consent changes and audience members and 104 days of campaign sends, raw, besides
+  // the purchase, wish list, occasion and repair signals; never the contact details, which retention clears.
+  const audiences = createAudiences({ ...sources, log: new InMemoryAudienceExportLog() });
+  out["audiences"] = JSON.stringify(await audiences.report());
+  out["audiences brief"] = JSON.stringify(await audiences.brief("2026-12-21"));
   out["money list"] = JSON.stringify(
     await createMoneyList({
       memory,
@@ -93,6 +99,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       productPerformance: () => productsForMoneyList(sources),
       catalogGaps: () => catalogForMoneyList(sources),
       appointmentDesk: () => appointments.forMoneyList(),
+      audiences: () => audiences.forMoneyList(),
     }).list(500),
   );
   out["marketing return"] = JSON.stringify(await readMarketingReturn(sources));
@@ -100,7 +107,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   out["catalog gaps"] = JSON.stringify(await readCatalogGaps(sources, { shown: 1000 }));
   out["thresholds"] = JSON.stringify(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90));
   for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief(sources, day));
-  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report(), appointmentReport: () => appointments.report() }, q));
+  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report(), appointmentReport: () => appointments.report(), audienceReport: () => audiences.report() }, q));
   const views = createDashboardService({ memory, organizationId: ORG, timeZone: TZ, store: new InMemoryDashboardStore(), departments: DEPARTMENTS, now, log: () => undefined });
   for (const spec of viewSpecs()) out[`view ${spec.title}`] = JSON.stringify(await views.evaluate(spec));
   return out;
@@ -173,6 +180,19 @@ describe("durable history: reports give the same answer after retention clears p
       expect(appointments.actions.prepare.map((a) => a.appointmentId)).toEqual(["cal-6"]);
       expect(before["money list"]).toContain('"source":"consult_rebook"');
       expect(before["money list"]).toContain('"source":"consult_follow_up"');
+      // Audiences too: who each consent change and campaign keeps out, and what the Attentive campaign brought in.
+      const aud = JSON.parse(before["audiences"]!) as { segments: { id: string; members: { customer: string }[]; excluded: Record<string, number>; results: { campaigns: number; reached: number; converted: number; revenueCents: number } | null }[]; sends: Record<string, unknown> };
+      const second = aud.segments.find((x) => x.id === "second_purchase")!;
+      expect(second.members.map((m) => m.customer).filter((c) => c.includes(":au")).sort()).toEqual(["shopify:customer:au5", "shopify:customer:au7"]);
+      expect(second.excluded).toMatchObject({ no_consent: 3, recently_sent: 1 });
+      expect(second.results).toMatchObject({ campaigns: 2, reached: 3, converted: 1, revenueCents: 30_000, stillOpen: 1 });
+      expect(aud.sends).toMatchObject({ campaigns: 2, recentlyReached: 1, systems: ["attentive", "mailchimp"] });
+      expect(before["audiences brief"]).toContain("biggest audiences by value this week");
+      expect(before["money list"]).toContain('"source":"audience_campaign"');
+      expect(before["ask Who should we email?"]).toContain('"intent":"audiences"');
+      // The contact details are on the profile before retention and gone after.
+      const contacts = async () => audienceContacts({ events: await memory.eventsBetween(ORG, AUDIENCE_CONTACT_TYPES, "2020-01-01T00:00:00.000Z", NOW, 1000), truncated: false });
+      expect((await contacts()).get("shopify:customer:au1")).toEqual({ email: "au1@example.test", phone: "212-555-0111", firstName: "Audience" });
       const result = await purge(memory, days, DURABLE_FIELDS);
       expect(result!.events).toBeGreaterThan(days === 30 ? posted / 2 : posted * 0.9);
       // Every cleared event of a type a report reads kept its fields.
@@ -180,13 +200,16 @@ describe("durable history: reports give the same answer after retention clears p
       // Events of a type no long-window report reads raw: the wish list and the custom quotes, payments and stages,
       // which are read from their signals.
       const unkept = memory.events.filter((e) => e.payload.cleared === true && !Object.hasOwn(DURABLE_FIELDS, e.type));
-      expect(new Set(unkept.map((e) => e.type))).toEqual(new Set(["wishlist.item_added", "custom_quote.sent", "custom_quote.status_changed", "custom_order.payment_received"]));
+      // And customer profiles, whose contact details audiences' export reads raw: retention clears them, on purpose.
+      expect(new Set(unkept.map((e) => e.type))).toEqual(new Set(["wishlist.item_added", "custom_quote.sent", "custom_quote.status_changed", "custom_order.payment_received", "customer.profile_updated"]));
+      expect(Object.hasOwn(DURABLE_FIELDS, "customer.profile_updated")).toBe(false);
       expect([result!.eventsKept, result!.events - result!.eventsKept]).toEqual([keptTypes, unkept.length]);
       // The payloads really are gone.
       const cleared = memory.events.filter((e) => e.payload.cleared === true);
       expect(cleared).toHaveLength(result!.events);
       expect(JSON.stringify(cleared.map((e) => e.payload))).not.toMatch(/example\.test|Example St|staff:7|Customer changed|Lovely service|Where is my order|requested_by/);
       const after = await reports(memory);
+      expect((await contacts()).size).toBe(0);
       expectSame(before, after);
       // Only the money list names a deal, and only there does the name give way to its id.
       expect(Object.keys(before).filter((k) => before[k] !== after[k])).toEqual(["money list"]);
@@ -228,7 +251,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);

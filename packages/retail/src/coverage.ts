@@ -38,7 +38,7 @@ export interface SourceGroup {
   integrations: readonly string[];
 }
 
-export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews";
+export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends";
 
 /**
  * Every kind of system a figure can be fed by. The first connector of each is the one named when the label is a
@@ -66,9 +66,12 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   repairs: { id: "repairs", label: "repair tickets", integrations: ["repairshopr", "inventory_pos", "custom_forms"] },
   custom_records: { id: "custom_records", label: "quotes and custom orders", integrations: ["custom_forms", "docusign", "quickbooks", "xero", "hubspot"] },
   reviews: { id: "reviews", label: "review sites", integrations: ["google_business_profile", "judgeme", "yotpo", "trustpilot", "birdeye", "yext"] },
+  // Audiences' cooldown and results: the email and text tools whose records say who a campaign reached. Klaviyo's
+  // campaign figures are per message, not per person, so it isn't one of them.
+  sends: { id: "sends", label: "Mailchimp or Attentive (campaign sends that say who they reached)", integrations: ["mailchimp", "attentive"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -114,6 +117,10 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   catalog: { id: "catalog", label: "Catalog gaps", groups: ["website", "stock"], eventTypes: ["product.updated", "inventory.counted", "inventory.received"], needsEvery: true },
   // The appointment desk: bookings from Acuity Scheduling and Calendly.
   appointments: { id: "appointments", label: "Appointments", groups: ["booking"], eventTypes: ["appointment.booked", "appointment.canceled", "appointment.no_show"] },
+  // Audiences: the store's customers by their sales, repairs and storefront checkouts.
+  audiences: { id: "audiences", label: "Audiences", groups: ["store", "pos", "repairs"], eventTypes: [...SALE_TYPES, "repair.received", "checkout.abandoned"] },
+  // Audiences' cooldown and campaign results: sends that say who they reached.
+  campaign_sends: { id: "campaign_sends", label: "Campaign sends", groups: ["sends"], eventTypes: ["marketing.campaign_updated", "marketing.group_membership_seen"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -419,12 +426,27 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   catalog_sold_out_online: ["store", "pos"],
   consult_rebook: ["booking"],
   consult_follow_up: ["booking"],
+  audience_campaign: ["store", "pos"],
 };
 
 /**
  * Money list sources that compare two kinds of system, so they are null when any one of their groups isn't connected,
  * not only when all of them aren't.
  */
+/**
+ * Which kinds of system feed each audience segment, so a segment none of them is connected for shows null, not 0.
+ * Occasions are fed by records sent to the instance and stand as worked out.
+ */
+export const AUDIENCE_SEGMENT_GROUPS: Readonly<Record<string, readonly SourceGroupId[]>> = {
+  lapsed_best_customers: ["store", "pos"],
+  bridal_follow_on: ["store", "pos"],
+  anniversaries_next_30_days: ["store", "pos"],
+  back_in_stock_wish_lists: ["store", "pos"],
+  viewed_not_bought: ["website"],
+  repair_never_bought: ["repairs"],
+  second_purchase: ["store", "pos"],
+};
+
 export const MONEY_SOURCE_NEEDS_EVERY: ReadonlySet<string> = new Set(["catalog_unlisted", "catalog_sold_out_online"]);
 
 /** The status a report takes when its figures are withheld. */
