@@ -23,6 +23,7 @@
         { "name": "Turn departments on per business", "done": true },
         { "name": "A dollar estimate on each recommendation: money made, saved or protected", "done": true },
         { "name": "Value ledger: what acting on a recommendation brought back, measured at 30, 60 and 90 days", "done": true },
+        { "name": "Money list results: what acting on the money list brought in, against entries never acted on", "done": true },
         { "name": "Tune thresholds against a live store's data", "done": false }
       ]
     },

@@ -78,6 +78,8 @@ Each opportunity has:
 | `product_restock` | A month of sales at the last 28 days' pace: units times its price | 50% (`productRestock`) |
 | `catalog_unlisted`, `catalog_sold_out_online` | The store's stock of the piece at its retail price | 5% (`catalogOnlineSale`, the chance a piece listed and in stock sells online within 30 days), or the store's own online sell-through once it has 20 online sales in 28 days; see [catalog gaps](catalog-gaps.md#value) |
 
+Once a source has 10 settled entries marked done, its planning rate gives way to the store's own measured conversion from [money list results](money-list-results.md#feedback-into-ranking), bounded to 1% to 95%, with `rateFrom: "store"` and the formula saying so ("this store's measured conversion: 4 of 10 … in place of the 15% planning rate").
+
 The rates other than the lead win rate and the custom funnel's are planning figures (the review desk's too, with the review's worth itself) (`rateFrom: "default"`), the same ones the department rules use where they overlap, until the store's own results can replace them. Every rate is in the response's `rates`, with its words. An opportunity worth nothing (a repair with no estimate, a custom order paid in full) isn't listed.
 
 ### Urgency
@@ -129,10 +131,11 @@ The list reads the settings its sources already have; it adds none of its own.
 | `VIP_LAPSED_DAYS`, `SALES_PACE_ALERT_PERCENT`, `INVENTORY_AGED_DAYS` | Sales pace's, for lapsed best customers and the recoverable sales |
 | `LEAD_REPLY_TARGET_HOURS`, `LEAD_QUIET_DAYS` | The lead desk's, for when a reply or a follow-up is due |
 | `CUSTOM_QUOTE_FOLLOWUP_DAYS` | The custom deal funnel's, for when a quote with no answer is followed up (3) |
+| `MONEY_RESULT_DAYS` | [Money list results](money-list-results.md)': days after a mark within which an entry's outcome counts (14). Its measured conversion values the list once a source has 10 settled |
 
 ## Limits
 
-- **Expected values are estimates.** A base times a rate, both named. Only the lead win rate is learned from the store today; the others are planning figures.
+- **Expected values are estimates.** A base times a rate, both named. The lead win rate and the custom funnel's are learned from the store; the others are planning figures until [money list results](money-list-results.md) have 10 settled entries of the source.
 - **Customers are matched by reference.** Two records are one customer only when identity matching links them. A repair ticket's POS customer and a Shopify customer with no record naming both are listed apart.
 - **Occasions, wish lists, custom orders, quotes and appraisals have no connector yet.** They are listed when the store's tools post them to `/v1/events`.
 - **Back in stock needs a stock reading at zero.** A piece that was never seen out of stock (or whose readings are older than 60 days) isn't listed as back.
@@ -140,6 +143,10 @@ The list reads the settings its sources already have; it adds none of its own.
 - **Sales come from signals; products, stock and deals from what retention keeps.** Sales history (averages, lapsed best customers, what was bought) is read from the `sale.customer_purchase` and `sale.line` signals, which are kept. Product titles, types, tags, prices and stock come from `product.updated`, `inventory.counted` and `inventory.received`, and deals from `crm.deal_updated`. Their payloads are cleared after `RAW_RETENTION_DAYS` (30), but retention keeps the fields the list reads ([durable history](architecture/data-retention.md#durable-history)), so a bridal piece last synced a year ago still makes its anniversary, and stock readings of any age still count. A deal keeps no name, as people write customers' names into it: a deal last updated before the window is named by its id. Events cleared before durable history kept nothing and are left out.
 - **Reads are capped** at 50,000 events of each kind and 100,000 sale signals; a note says so when a read was cut.
 - **Worked out each time it is read.** A list with many sources reads the kept sale signals and three years of products each time; it isn't cached.
+
+## Results
+
+Every opportunity the list shows is kept, and what came of each one marked done is measured against those never marked: see [money list results](money-list-results.md) and `GET /v1/money-list/results`.
 
 ## Not connected
 
@@ -149,5 +156,6 @@ The list is worked out from the systems its sources read ([Not connected, never 
 
 - [`packages/core/src/money-list.ts`](../packages/core/src/money-list.ts): the marks, `MoneyListStore` and `InMemoryMoneyListStore`.
 - [`packages/retail/src/money-list.ts`](../packages/retail/src/money-list.ts): `buildMoneyList`, a pure function from what was read to the ranked list, the rates, `briefMoneyList` and `asksMoneyList`.
+- [`packages/retail/src/money-results.ts`](../packages/retail/src/money-results.ts) and [`packages/server/src/money-results.ts`](../packages/server/src/money-results.ts): [money list results](money-list-results.md) and the measured rates fed back into the list.
 - [`packages/server/src/money-list.ts`](../packages/server/src/money-list.ts): `createMoneyList`, which reads what the list needs and keeps the marks, and `moneyListContext` for the agent runtime.
 - [`packages/store-postgres/src/money-list.ts`](../packages/store-postgres/src/money-list.ts) and [`supabase/migrations/20261219000014_money_list.sql`](../supabase/migrations/20261219000014_money_list.sql): the marks in Postgres.

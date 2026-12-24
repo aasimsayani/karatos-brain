@@ -56,6 +56,7 @@ This is a rebuild of the original Brain A work (v0.1.0 to v0.1.9, April 2026). T
 ## Phase 3.5: Value, writes and the showcase
 - [x] A dollar estimate on each recommendation, from the store's own data
 - [x] Value ledger, with results measured at 30, 60 and 90 days ([value-ledger.md](value-ledger.md))
+- [x] Money list results: what acting on the money list brought in, measured against a baseline ([money-list-results.md](money-list-results.md))
 - [x] Careful write-back: every write declared, gated, approved and off by default ([write-back.md](architecture/write-back.md))
 - [x] Scheduled connector syncs and raw-data retention in each instance
 - [x] Website at karatos.app and the live demo store at karatos.app/demo
