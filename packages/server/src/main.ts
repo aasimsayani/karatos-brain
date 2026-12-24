@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { createApprovalService, createWorkService, DocumentIndex, fileContentInSync, integrationStatuses, parseManifest } from "@karatos/core";
-import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore, PostgresWebhookReplayStore, PostgresLeadStore, PostgresMoneyListStore, PostgresCustomDealStore, PostgresReviewAskStore, PostgresAudienceExportLog } from "@karatos/store-postgres";
+import { loadMigrations, migrate, PostgresDashboardStore, PostgresDocChunkStore, PostgresFileContentStore, PostgresMemoryStore, PostgresBackupRunStore, PostgresSlackAgentStore, PostgresCollabStore, PostgresVerifyRunStore, PostgresWorkStore, PostgresWebhookHealthStore, PostgresWebhookReplayStore, PostgresLeadStore, PostgresMoneyListStore, PostgresMoneyResultStore, PostgresCustomDealStore, PostgresReviewAskStore, PostgresAudienceExportLog } from "@karatos/store-postgres";
 import { createBrainApp } from "./app.js";
 import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
@@ -31,6 +31,7 @@ import { createAgentCheckIns } from "./agent-checkins.js";
 import { TASK_KIND_NAMES } from "./tasks.js";
 import { createLeadDesk, leadDeskContext } from "./lead-desk.js";
 import { createMoneyList, moneyListContext } from "./money-list.js";
+import { createMoneyResults, moneyResultsContext } from "./money-results.js";
 import { createCustomFunnel, customFunnelContext } from "./custom-funnel.js";
 import { createReviewDesk, reviewDeskContext } from "./review-desk.js";
 import { appointmentDeskContext, createAppointmentDesk } from "./appointment-desk.js";
@@ -223,9 +224,23 @@ const audiences = createAudiences({
 // The money list: the actions most likely to bring in revenue today, worked out from the lead desk, sales pace's
 // recoverable sales, repairs and custom orders ready, invoices, occasions, wish lists, appraisals and CRM deals each time
 // it is read. Only what people marked done or snoozed is kept, in Postgres. Sends nothing. See docs/money-list.md.
+const moneyListStore = new PostgresMoneyListStore(pool);
+// Money list results: every opportunity the list shows is kept as shown, and what came of the ones marked done (a sale,
+// a payment, an accepted quote, a booking, a listing within MONEY_RESULT_DAYS of the mark) is measured from the store's
+// own records against the ones never marked done, in Postgres. Sends nothing. See docs/money-list-results.md.
+const moneyResults = createMoneyResults({
+  memory,
+  store: new PostgresMoneyResultStore(pool),
+  actions: moneyListStore,
+  organizationId: config.ORGANIZATION_ID,
+  timeZone: config.STORE_TIME_ZONE,
+  windowDays: config.MONEY_RESULT_DAYS,
+});
 const moneyList = createMoneyList({
   memory,
-  store: new PostgresMoneyListStore(pool),
+  store: moneyListStore,
+  // Kept as shown for its results, and each source with 10 settled results valued by its own measured conversion.
+  results: moneyResults,
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   pace: instancePaceSettings(config),
@@ -364,6 +379,7 @@ const agentRuntime =
           coverageContext(coverage),
           coveredContext("leads", coverage, leadDeskContext(leadDesk)),
           coveredContext("marketing", coverage, marketingReturnContext(() => readMarketingReturn(marketingSources))),
+          coveredContext("money_list", coverage, moneyResultsContext(moneyResults)),
           coveredContext("money_list", coverage, moneyListContext(moneyList)),
           coveredContext("custom_deals", coverage, customFunnelContext(customFunnel)),
           coveredContext("reviews", coverage, reviewDeskContext(reviewDesk)),
@@ -456,6 +472,8 @@ const server = createServer(
     leads: leadDesk,
     // /v1/money-list, the brief's Money list section and "what should we do today to make money?". Instance key only; sends nothing.
     moneyList,
+    // GET /v1/money-list/results, the brief's weekly section, the money list line in /v1/value and "what did the money list bring in?". Instance key only; sends nothing.
+    moneyResults,
     // GET /v1/custom/funnel, the brief's Custom deals section and "how are custom deals converting?". Instance key only; sends nothing.
     customFunnel,
     // GET /v1/reviews, POST /v1/reviews/asks/:id/done, the brief's Reviews section and "how are our reviews?". Instance key only; posts and sends nothing.
@@ -475,7 +493,7 @@ const server = createServer(
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
-    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS, catalogGapMinCents: config.CATALOG_GAP_MIN_CENTS, appointmentConversionDays: config.APPOINTMENT_CONVERSION_DAYS, audienceCooldownDays: config.AUDIENCE_COOLDOWN_DAYS },
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS, catalogGapMinCents: config.CATALOG_GAP_MIN_CENTS, appointmentConversionDays: config.APPOINTMENT_CONVERSION_DAYS, audienceCooldownDays: config.AUDIENCE_COOLDOWN_DAYS, moneyResultDays: config.MONEY_RESULT_DAYS },
     // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has. Instance key only.
     readiness: {
       setup: readinessSetup(existsSync(manifestPath) ? parseManifest(JSON.parse(readFileSync(manifestPath, "utf8"))) : null, process.env, config.ENABLED_INTEGRATIONS, webhookRouteStatus(webhooks)),
@@ -565,7 +583,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), coverage }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), coverage }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

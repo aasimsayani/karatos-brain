@@ -246,6 +246,8 @@ const MARKETPLACES: ReadonlySet<string> = new Set(CATALOG_MARKETPLACES);
 const WEBSITE_NAMES: Readonly<Record<string, string>> = { shopify: "Shopify", woocommerce: "WooCommerce", bigcommerce: "BigCommerce", wix: "Wix", squarespace: "Squarespace" };
 /** Statuses that say a website isn't showing a product, lowercased. */
 const NOT_LIVE = new Set(["draft", "archived", "inactive", "deleted", "unlisted", "hidden", "disabled", "pending", "private", "trash"]);
+/** Listing statuses that keep a piece off the website, for money list results' listing outcomes. */
+export const CATALOG_NOT_LIVE: ReadonlySet<string> = NOT_LIVE;
 /** The SKU a connector makes up for a record that has none; no other system can know it. */
 const MADE_UP_SKU = /^(shopify|bigcommerce|clover|ebay|etsy|katana|lightspeed|lightspeed_r|square|whatnot|wix|woocommerce)-(variant|variation|item|line|listing|product)-/i;
 

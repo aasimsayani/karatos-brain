@@ -9,6 +9,7 @@ import { PACE_CHECKOUT_TYPES, PACE_INTENT_TYPES, PACE_ORDER_TYPES, PACE_SALE_TYP
 import { VIEW_MEASURES } from "./views.js";
 import { APPOINTMENT_EVENT_TYPES } from "./appointment-desk.js";
 import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, AUDIENCE_PRODUCT_TYPES, AUDIENCE_RETURN_TYPES, AUDIENCE_SEND_TYPES, AUDIENCE_TICKET_TYPES } from "./audiences.js";
+import { MONEY_RESULT_EVENT_TYPES } from "./money-results.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -22,7 +23,10 @@ import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, 
  * the catalog and stock readings, and views, ask and the
  * brief any period asked for, and the appointment desk 400 days of bookings
  * (Calendly dates a booking when it was made, often well before the consult),
- * and audiences three years of the catalog and consent changes and 104 days of campaign sends.
+ * audiences three years of the catalog and consent changes and 104 days of campaign sends,
+ * and money list results the orders, deals, reviews, bookings and listings an
+ * entry marked done up to 240 days ago can be credited with (orders paid, deals
+ * won, reviews written and answered, new bookings, listings live and stock).
  *
  * For each event type one of them reads, only the fields it reads are kept:
  * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
@@ -181,6 +185,7 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...AUDIENCE_TICKET_TYPES,
     ...AUDIENCE_CONSENT_TYPES,
     ...AUDIENCE_SEND_TYPES,
+    ...MONEY_RESULT_EVENT_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

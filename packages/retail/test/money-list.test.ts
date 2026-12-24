@@ -835,3 +835,30 @@ describe("the money list: the appointment desk's consults to rebook and follow u
     expect(own.rates.consultClose).toMatchObject({ rate: 0.5, from: "store" });
   });
 });
+
+describe("the money list: the store's own measured conversion (money list results)", () => {
+  it("values a source with its measured conversion in place of the planning rate, and says so in the formula", () => {
+    const list = buildMoneyList(input({ measuredRates: { abandoned_checkout: { rate: 0.3, converted: 3, settled: 10, windowDays: 14 } } }));
+    const checkout = list.items.flatMap((i) => i.opportunities).find((o) => o.source === "abandoned_checkout")!;
+    // $4,000 checkout × 30% measured = $1,200, not × 15% = $600.
+    expect(checkout).toMatchObject({ rate: 0.3, rateFrom: "store", valueCents: 120_000, rateName: "checkoutRecovery" });
+    expect(checkout.formula).toBe("$4,000.00 the checkout total × 30% (this store's measured conversion: 3 of 10 abandoned_checkout entries marked done brought a sale within 14 days, in place of the 15% planning rate) = $1,200.00");
+    expect(list.notes.some((n) => n.startsWith("Measured on the money list: abandoned_checkout is valued"))).toBe(true);
+    // The response's planning rates are unchanged.
+    expect(list.rates.checkoutRecovery).toEqual(MONEY_RATES.checkoutRecovery);
+  });
+
+  it("leaves a rate already learned from the store alone, and every other source on its planning rate", () => {
+    const measured = { abandoned_checkout: { rate: 0.3, converted: 3, settled: 10, windowDays: 14 }, lead_reply: { rate: 0.9, converted: 9, settled: 10, windowDays: 14 } };
+    const ops = buildMoneyList(input({ measuredRates: measured })).items.flatMap((i) => i.opportunities);
+    expect(ops.find((o) => o.source === "unpaid_order")).toMatchObject({ rate: 0.5, rateFrom: "default" });
+    // The lead win rate is a planning rate here (too few settled leads), so the measured one replaces it.
+    expect(ops.find((o) => o.source === "lead_reply")).toMatchObject({ rate: 0.9, rateFrom: "store" });
+    // Once the lead desk has learned the store's own win rate, that stands.
+    const old = (i: number, won: boolean) => lead(`old${i}`, { firstSeenAt: ago(20), status: won ? "won" : "closed", pastDue: false });
+    const settled = Array.from({ length: LEAD_RATE_MIN_LEADS }, (_, i) => old(i, i < 4));
+    const learned = buildMoneyList(input({ leads: [lead("ana"), ...settled], measuredRates: measured })).items.flatMap((i) => i.opportunities);
+    expect(learned.find((o) => o.source === "lead_reply" && o.customerRef === "form_customer:ana")).toMatchObject({ rate: 0.4, rateFrom: "store" });
+    expect(learned.find((o) => o.source === "lead_reply" && o.customerRef === "form_customer:ana")!.formula).not.toContain("measured conversion");
+  });
+});

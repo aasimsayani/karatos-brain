@@ -5,6 +5,7 @@ import { PACE_SALE_TYPES, paceAnswer, type SalesPaceReport } from "./sales-pace.
 import type { LeadDeskSummary, LeadLine } from "./lead-desk.js";
 import { asksLeadScorecard, type LeadScorecard } from "./lead-scorecard.js";
 import { asksMoneyList, MONEY_SALE_TYPES, type MoneyList } from "./money-list.js";
+import { asksMoneyResults, MONEY_RESULT_EVENT_TYPES, type MoneyResults } from "./money-results.js";
 import { asksCustomFollowUps, asksCustomFunnel, customFunnelLine, followUpsText, type CustomFunnel } from "./custom-funnel.js";
 import { asksReviewAsks, asksReviewDesk, asksReviewReplies, asksText, replyNeededText, reviewDeskLine, REVIEW_TYPES, type ReviewDesk } from "./review-desk.js";
 import { asksMarketingReturn, marketingAnswerText, marketingFacts, MARKETING_AD_TYPES, MARKETING_SALE_TYPES, type MarketingReturn } from "./marketing-return.js";
@@ -52,7 +53,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "appointments" | "audiences" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "money_results" | "appointments" | "audiences" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -68,6 +69,7 @@ export const ASK_FINDINGS_SHOWN = 10;
 
 /** What the instance can answer, with a question that asks it. Listed when a question isn't understood. */
 export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answers: string }[] = [
+  { intent: "money_results", example: "What did the money list bring in?", answers: "money list results: what the entries marked done on the money list brought in over the last 30 and 90 days against the period before, measured from the store's own sales, payments, invoices, quotes and bookings (\"is KaratOS working?\"), by source, with conversion against entries shown and never marked done, the median days to the outcome, and the sources now valued by their own measured conversion" },
   { intent: "appointments", example: "Who's coming in today?", answers: "the appointment desk: who is coming in today or in the next 7 days and what for, with what the store knows that helps it prepare, and how consultations convert (\"how do consultations convert?\"): bookings, kept, no-shows, cancellations and reschedules over the last 30 and 90 days, conversion to a sale or a quote, the average sale after a consult by type and booking source, and the consults to rebook, follow up and prepare for, each with an expected value" },
   { intent: "audiences", example: "Who should we email?", answers: "audiences: the store's own customers in ready-to-use campaign segments (lapsed best customers, bridal follow-on, anniversaries and occasions in the next 30 days, back-in-stock wish lists, viewed but not bought, repair customers who've never bought, first-time buyers 30 to 90 days ago), each with its size, an estimated value, a campaign theme and the best send window, and how later campaigns to it did (\"which customers should we win back?\"). KaratOS sends nothing" },
   { intent: "custom_funnel", example: "How are custom deals converting?", answers: "the custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days, with conversion, median days between steps, average quote, deposit share, conversion by source and won value, and the quotes and deals to follow up, each with an expected value" },
@@ -95,6 +97,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
  * instance that has none of them is told nothing has synced for it.
  */
 export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
+  money_results: [...MONEY_SALE_TYPES, ...MONEY_RESULT_EVENT_TYPES],
   appointments: APPOINTMENT_EVENT_TYPES,
   audiences: ["sale.completed", "repair.received", "checkout.abandoned"],
   custom_funnel: ["custom_quote.sent", "custom_quote.status_changed", "custom_order.created"],
@@ -222,6 +225,9 @@ export function fileSearchText(question: string): string {
 }
 
 function intentOf(text: string): AskIntent | null {
+  // "What did the money list bring in?" and "is KaratOS working?" are about money list results, before the money list
+  // itself (which the words "money list" name) and the words that name sales, unless the question asks about syncing.
+  if (asksMoneyResults(text) && !INTENT_WORDS[0]![1].test(text)) return "money_results";
   // "Who's coming in today?" and "how do consultations convert?" are about the appointment desk, before the custom deal
   // funnel and the words that name sales or to-dos, unless the question asks whether something is syncing or names leads.
   if (asksAppointments(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "appointments";
@@ -415,6 +421,8 @@ export interface AskData {
   leadScorecard?: LeadScorecard;
   /** For money_list: the money list as of now. Absent when the instance has no money list. */
   moneyList?: MoneyList;
+  /** For money_results: money list results as of now. Absent when the instance has none. */
+  moneyResults?: MoneyResults;
   /** For custom_funnel: the custom deal funnel as of now. Absent when the instance has none. */
   customFunnel?: CustomFunnel;
   /** For review_desk: the review desk as of now. Absent when the instance has none. */
@@ -486,6 +494,8 @@ export interface AskAnswer {
   leadScorecard?: LeadScorecard;
   /** For money_list: the whole list the answer is drawn from. */
   moneyList?: MoneyList;
+  /** For money_results: the whole report the answer is drawn from. */
+  moneyResults?: MoneyResults;
   /** For custom_funnel: the whole funnel the answer is drawn from. */
   customFunnel?: CustomFunnel;
   /** For review_desk: the whole review desk the answer is drawn from. */
@@ -871,6 +881,24 @@ function answerMoneyList(question: string, data: AskData, period: AskPeriod | un
   return { ...answer, moneyList: list, facts, text: [list.text, ...answer.notes].join("\n") };
 }
 
+// Money list results -------------------------------------------------------------
+
+function answerMoneyResults(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "money_results", "answered"), ...(period ? { period } : {}) };
+  const r = data.moneyResults;
+  if (!r) return { ...answer, status: "no_data", text: "Money list results aren't set up on this instance." };
+  if (period) answer.notes.push(`Money list results cover the last 30 and 90 days against the period before; the period asked about (${period.label}) doesn't change them.`);
+  if (r.status === "no_data") return { ...answer, status: "no_data", moneyResults: r, text: r.text };
+  const c = r.last30.current;
+  const citation: Citation = { eventIds: [], systems: [] };
+  const facts: AskFact[] = [
+    { label: "money list entries marked done, last 30 days", value: c.done, unit: "count", citation },
+    { label: "money list entries converted, last 30 days", value: c.converted, unit: "count", citation },
+    { label: "collected from money list entries marked done, last 30 days", value: c.collectedCents, unit: "cents", citation },
+  ];
+  return { ...answer, moneyResults: r, facts, text: [r.text, ...answer.notes].join("\n") };
+}
+
 // Custom deal funnel ------------------------------------------------------------
 
 function answerCustomFunnel(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
@@ -1042,6 +1070,7 @@ export const ASK_INTENT_FEEDS: Readonly<Partial<Record<AskIntent, FeedId>>> = {
   lead_scorecard: "leads",
   awaiting_reply: "leads",
   money_list: "money_list",
+  money_results: "money_list",
   marketing_return: "marketing",
   custom_funnel: "custom_deals",
   review_desk: "reviews",
@@ -1058,6 +1087,7 @@ const ZERO_WORDS: Readonly<Partial<Record<AskIntent, string>>> = {
   lead_scorecard: "0 leads in the last 28 days, so there is nothing to score yet.",
   awaiting_reply: "0 customers waiting on a reply: no messages or calls have come in.",
   money_list: "0 actions on the money list: nothing to chase right now.",
+  money_results: "0 entries shown on the money list yet, so nothing to measure.",
   marketing_return: "0 ad spend, 0 traced online orders and 0 email campaigns in the last 56 days.",
   custom_funnel: "0 custom inquiries, quotes or custom orders in the last 90 days.",
   review_desk: "0 reviews in the last year.",
@@ -1086,6 +1116,7 @@ function coveredAnswer(answer: AskAnswer, data: AskData, coverage: FeedCoverage)
     leads: data.leads !== undefined,
     lead_scorecard: data.leadScorecard !== undefined,
     money_list: data.moneyList !== undefined,
+    money_results: data.moneyResults !== undefined,
     custom_funnel: data.customFunnel !== undefined,
     review_desk: data.reviewDesk !== undefined,
     marketing_return: data.marketing !== undefined,
@@ -1126,6 +1157,7 @@ function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent
   if (intent === "custom_funnel") return answerCustomFunnel(question, data, period);
   if (intent === "review_desk") return answerReviewDesk(question, data, period);
   if (intent === "money_list") return answerMoneyList(question, data, period);
+  if (intent === "money_results") return answerMoneyResults(question, data, period);
   if (intent === "sales") return answerSales(question, period!, data);
   if (intent === "pace") return answerPace(question, data, period);
   if (intent === "sync_health") return answerSync(question, data, period);

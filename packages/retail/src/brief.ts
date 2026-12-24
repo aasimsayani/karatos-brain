@@ -6,6 +6,7 @@ import type { BriefMarketingReturn } from "./marketing-return.js";
 import type { BriefProductPerformance } from "./product-performance.js";
 import type { BriefCatalogGaps } from "./catalog-gaps.js";
 import type { BriefAudiences } from "./audiences.js";
+import type { BriefMoneyResults } from "./money-results.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
 import type { BriefCustomFunnel } from "./custom-funnel.js";
@@ -227,6 +228,8 @@ export interface DailyBriefInput {
   appointments?: BriefAppointments;
   /** On Mondays, the two biggest audiences by value (see audiences.ts); absent on other days and without audiences. */
   audiences?: BriefAudiences;
+  /** Money list results' weekly "What the money list brought in" (see money-results.ts); absent when it isn't the week's first open day or nothing came of the week. */
+  moneyResults?: BriefMoneyResults;
   /**
    * Which systems feed each section and how their syncs stand (see coverage.ts). Absent: every section is shown as
    * worked out. Given: a section nothing connected feeds is null and says "not connected: …" instead of 0.
@@ -385,6 +388,12 @@ export interface DailyBrief {
    * missing it is left out (the "What is connected" block says which).
    */
   catalog?: BriefCatalogGaps;
+  /**
+   * What the money list brought in: weekly, for entries marked done in the last 7 days and outcomes credited in them,
+   * measured from the store's own records against entries never marked done. Shown only when there is a result and the
+   * money list's systems are connected and synced.
+   */
+  moneyResults?: BriefMoneyResults;
   /**
    * Which systems feed each section and how their syncs stand: not connected, connected but not synced (or failed,
    * or stale), or connected and synced. Absent when the server didn't give it. See docs/coverage.md.
@@ -708,6 +717,7 @@ function render(brief: Omit<DailyBrief, "text">): string {
   if (brief.pace) lines.push("", "Sales pace", brief.pace.summary);
   if (brief.moneyList) lines.push("", `Money list for ${brief.moneyList.date}: about ${dollars(brief.moneyList.totalValueCents)} at stake`, brief.moneyList.text);
   withheld("Money list", "money_list", brief.moneyList);
+  if (brief.moneyResults) lines.push("", "What the money list brought in", brief.moneyResults.text);
   if (brief.audiences) lines.push("", "Audiences this week", brief.audiences.text);
   withheld("Audiences this week", "audiences", brief.audiences);
   lines.push("", "Unusual");
@@ -765,7 +775,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     input.appointments === undefined || (cov?.appointments ? cov.appointments.state === "not_connected" : input.appointments.status === "no_data") ? undefined : cov?.appointments && !cov.appointments.shown ? null : input.appointments;
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -788,6 +798,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("products", gate("products", input.products)),
     // A comparison of the website with the store's stock: left out, not withheld, unless both are connected.
     ...(input.catalog && (!cov || cov.catalog.shown) ? { catalog: input.catalog } : {}),
+    // Only with a result to show, and only when what the money list reads is connected and synced.
+    ...(input.moneyResults && (!cov || cov.money_list.shown) ? { moneyResults: input.moneyResults } : {}),
     ...withSection("appointments", appointments),
     ...withSection("audiences", gate("audiences", input.audiences)),
     ...(cov ? { coverage: cov } : {}),

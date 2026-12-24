@@ -38,6 +38,9 @@ import {
   APPOINTMENT_CALIBRATION_LINK_DAYS,
   APPOINTMENT_CONVERSION_DAYS,
   APPOINTMENT_CONVERSION_DAYS_RANGE,
+  MONEY_RESULT_CALIBRATION_DAYS,
+  MONEY_RESULT_DAYS,
+  MONEY_RESULT_DAYS_RANGE,
   APPOINTMENT_EVENT_TYPES,
   APPOINTMENT_HISTORY_DAYS,
   appointmentConversionLags,
@@ -93,6 +96,7 @@ export const CALIBRATED_SETTINGS = [
   "CATALOG_GAP_MIN_CENTS",
   "APPOINTMENT_CONVERSION_DAYS",
   "AUDIENCE_COOLDOWN_DAYS",
+  "MONEY_RESULT_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -156,6 +160,10 @@ export interface ThresholdSettings {
   appointmentConversionDays?: number;
   /** AUDIENCE_COOLDOWN_DAYS. Absent: 14. */
   audienceCooldownDays?: number;
+  /** MONEY_RESULT_DAYS. Absent: 14. */
+  moneyResultDays?: number;
+  /** Days from each money list mark in [from, to) to its first outcome (see money-results.ts). Absent: none. */
+  moneyResultLags?: (from: string, to: string) => Promise<readonly number[]>;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -724,6 +732,8 @@ export interface ThresholdInput {
   reviewOrderEvents?: readonly StoredEvent[];
   /** Stock readings (product.updated and inventory.counted) from a year before the period to now, for PRODUCT_COVER_DAYS. Absent: none. */
   stockEvents?: readonly StoredEvent[];
+  /** Days from each money list mark in the period to its first outcome, for MONEY_RESULT_DAYS. Absent: none. */
+  moneyResultLags?: readonly number[];
   /** Booking events from APPOINTMENT_HISTORY_DAYS before the period to now, for APPOINTMENT_CONVERSION_DAYS. Absent: none. */
   appointmentEvents?: readonly StoredEvent[];
   /** Campaign sends (Mailchimp campaigns and audience members, Attentive messages) from before the period to now, for AUDIENCE_COOLDOWN_DAYS. Absent: none. */
@@ -1087,6 +1097,24 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
       tooFew: "kept consults followed by a sale or a quote",
     }),
   );
+  // How long what the money list's entries marked done brought in took: a window shorter than that counts an entry that
+  // did work as one that didn't.
+  const resultLags = [...(input.moneyResultLags ?? [])];
+  suggestions.push(
+    suggestion({
+      setting: "MONEY_RESULT_DAYS",
+      unit: "days",
+      current: settings.moneyResultDays ?? MONEY_RESULT_DAYS,
+      sample: resultLags,
+      judged: resultLags,
+      raises: (days, limit) => days > limit,
+      suggest: (p90) => clamp(Math.ceil(p90), MONEY_RESULT_DAYS_RANGE),
+      shown: (n) => Math.round(n * 10) / 10,
+      what: "money list entries marked done whose outcome came after the window, so are counted as not converted",
+      basis: `Days from each money list entry marked done in the period to the first outcome its source stands for (a sale, a payment, an accepted quote, a booking, a listing), matched by identity or its record, within ${MONEY_RESULT_CALIBRATION_DAYS} days; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from ${MONEY_RESULT_DAYS_RANGE.min} to ${MONEY_RESULT_DAYS_RANGE.max} days, so the results window takes in nine in ten of the store's own outcomes.`,
+      tooFew: "money list entries marked done followed by their outcome",
+    }),
+  );
 
   // How far apart the store's own campaigns reach the same customer: a cooldown longer than that keeps most of its
   // customers out of every audience, so the suggestion holds back only the closest tenth of its repeat sends.
@@ -1172,6 +1200,7 @@ export async function readThresholdSuggestions(
     reviewEvents: reviews.filter((e) => e.organizationId === organizationId),
     appointmentEvents: appointments.filter((e) => e.organizationId === organizationId),
     campaignEvents: campaigns.filter((e) => e.organizationId === organizationId),
+    moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,

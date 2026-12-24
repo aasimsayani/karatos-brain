@@ -99,6 +99,19 @@ export const MONEY_LIST_BRIEF_SHOWN = 5;
 /** Event and signal ids cited per opportunity, at most. */
 const CITED = 20;
 
+/**
+ * A source's measured conversion on the money list: of the entries marked done that have settled (converted, or their
+ * MONEY_RESULT_DAYS window passed), the share that brought in the outcome its source stands for, bounded.
+ */
+export interface MeasuredMoneyRate {
+  /** converted / settled, bounded to MONEY_RESULT_RATE_RANGE. */
+  rate: number;
+  converted: number;
+  settled: number;
+  /** MONEY_RESULT_DAYS it was measured with. */
+  windowDays: number;
+}
+
 /** One rate an expected value is worked out with: its value and where it comes from. */
 export interface MoneyRate {
   rate: number;
@@ -365,6 +378,12 @@ export interface MoneyListInput {
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
   actions?: readonly MoneyListAction[];
+  /**
+   * The store's own measured conversion on the money list, by source (see money-results.ts): given for a source once
+   * MONEY_RESULT_MIN_SETTLED entries marked done have settled. It replaces that source's planning rate (one whose
+   * `from` is "default"); a rate already learned from the store (the lead win rate, the funnel's, the desk's) stays.
+   */
+  measuredRates?: Readonly<Partial<Record<MoneySource, MeasuredMoneyRate>>>;
   settings?: Partial<MoneyListSettings>;
   /** Entries shown: MONEY_LIST_DEFAULT_LIMIT unless given. */
   limit?: number;
@@ -1170,8 +1189,18 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
   const opportunities: MoneyOpportunity[] = [];
   const hidden = { done: 0, snoozed: 0 };
   const ids = new Set<string>();
+  const measuredUsed = new Set<MoneySource>();
   for (const d of drafts) {
-    const r = rates[d.rateName];
+    const planned = rates[d.rateName];
+    const measured = planned.from === "default" ? input.measuredRates?.[d.source] : undefined;
+    if (measured) measuredUsed.add(d.source);
+    const r: MoneyRate = measured
+      ? {
+          rate: measured.rate,
+          label: `this store's measured conversion: ${measured.converted} of ${measured.settled} ${d.source} entries marked done brought ${MONEY_RESULT_WORDS[d.source]} within ${plural(measured.windowDays, "day")}, in place of the ${pctText(planned.rate)} planning rate`,
+          from: "store",
+        }
+      : planned;
     const valueCents = Math.round(d.baseCents * r.rate);
     if (valueCents <= 0) continue;
     const id = opportunityId(d.source, d.key);
@@ -1221,7 +1250,7 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
       id: moneyItemId(key),
       rank: 0,
       customer: customerId === null ? null : { id: customerId, refs, name: profile?.name ?? null, marketingConsent: profile?.consent ?? null },
-      why: others.length ? `${top.why} Also: ${others.map((o) => SOURCE_WORDS[o.source]).join("; ")}.` : top.why,
+      why: others.length ? `${top.why} Also: ${others.map((o) => MONEY_SOURCE_WORDS[o.source]).join("; ")}.` : top.why,
       nextStep: others.length ? `${top.nextStep} While you're in touch: ${others.map((o) => o.nextStep).join(" ")}` : top.nextStep,
       valueCents: list.reduce((n, o) => n + o.valueCents, 0),
       urgency: urgent,
@@ -1242,6 +1271,7 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     "Ranked by expected value times urgency (overdue 3×, due within a day 2×, within a week 1.5×, otherwise 1×), with each customer's opportunities listed together.",
     "Every next step is a suggestion: KaratOS sends nothing to a customer or a vendor from this list.",
   ];
+  if (measuredUsed.size) notes.push(`Measured on the money list: ${[...measuredUsed].sort().join(", ")} ${measuredUsed.size === 1 ? "is" : "are"} valued with the store's own conversion on entries marked done, in place of the planning rate (see money list results).`);
   if (input.salesTruncated || input.products.truncated || input.deals.truncated) notes.push("More events were found than were read, so the list may be missing some opportunities.");
   const anything = input.pace.status !== "no_data" || sales.length > 0 || drafts.length > 0 || (input.leads?.length ?? 0) > 0 || signals.length > 0;
   const list = {
@@ -1261,6 +1291,13 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
   return { ...list, text: moneyListText(list, entries.length) };
 }
 
+/** The list cut to its first `limit` entries, its text worked out again: what a list built with every entry shows. */
+export function limitMoneyList(list: MoneyList, limit: number): MoneyList {
+  const { text: _text, ...rest } = list;
+  const cut = { ...rest, items: list.items.slice(0, Math.max(1, limit)) };
+  return { ...cut, text: moneyListText(cut, list.count) };
+}
+
 /** The money list source of each custom funnel follow-up. */
 const FUNNEL_SOURCES: ReadonlyMap<CustomFollowUpKind, MoneySource> = new Map([
   ["quote_no_answer", "quote_follow_up"],
@@ -1277,8 +1314,38 @@ const FUNNEL_WORDS: Readonly<Partial<Record<MoneySource, Draft["words"]>>> = {
   custom_lead_no_quote: { overdue: "quote went stale", due: "send a quote by", open: "" },
 };
 
+/** What an entry of each source brings in when it works, as money list results measure it (see money-results.ts). */
+export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
+  lead_reply: "a sale or an accepted quote",
+  lead_follow_up: "a sale or an accepted quote",
+  abandoned_checkout: "a sale",
+  unpaid_order: "the order paid",
+  lapsed_customer: "a sale",
+  repair_ready: "the repair picked up",
+  custom_order_ready: "a payment on the order",
+  invoice_due: "a payment on the invoice",
+  occasion: "a sale",
+  purchase_anniversary: "a sale",
+  back_in_stock: "a sale of the piece",
+  appraisal_update: "an appraisal",
+  deal_closing: "the deal won",
+  quote_follow_up: "the quote accepted",
+  quote_expiring: "the quote accepted",
+  deposit_due: "a deposit",
+  custom_lead_no_quote: "an accepted quote or a sale",
+  review_ask: "a review",
+  review_reply: "a reply posted",
+  product_push: "a sale of the piece",
+  product_restock: "stock received",
+  catalog_unlisted: "a live listing",
+  catalog_sold_out_online: "a live listing with stock",
+  consult_rebook: "a new booking",
+  consult_follow_up: "a sale or an accepted quote",
+  audience_campaign: "a sale from the audience, as audiences measure it",
+};
+
 /** A short phrase for each source, used when one customer has more than one. */
-const SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
+export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   lead_reply: "an inquiry waiting on a reply",
   lead_follow_up: "an inquiry gone quiet",
   abandoned_checkout: "an abandoned checkout",

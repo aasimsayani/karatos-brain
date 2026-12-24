@@ -362,6 +362,7 @@ describe("tunable limits for support", () => {
       "CATALOG_GAP_MIN_CENTS",
       "APPOINTMENT_CONVERSION_DAYS",
       "AUDIENCE_COOLDOWN_DAYS",
+      "MONEY_RESULT_DAYS",
       "INVENTORY_AGED_DAYS",
       "REPAIR_PICKUP_REMINDER_DAYS",
       "REPAIR_UNCLAIMED_DAYS",

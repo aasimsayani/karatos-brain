@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
+import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryMoneyResultStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
 import { PostgresMemoryStore } from "@karatos/store-postgres";
 import { AUDIENCE_CONTACT_TYPES, audienceContacts, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
 import {
@@ -8,6 +8,7 @@ import {
   createCustomFunnel,
   createDashboardService,
   createMoneyList,
+  createMoneyResults,
   createRetentionRunner,
   createReviewDesk,
   instanceDepartments,
@@ -63,6 +64,8 @@ function viewSpecs(): ViewSpec[] {
   return specs;
 }
 
+/** How many days back the money list was marked, for its results. */
+const RESULT_MARK_DAYS = [75, 45, 20];
 const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
 const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
 const QUESTIONS = ["Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
@@ -102,6 +105,36 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       audiences: () => audiences.forMoneyList(),
     }).list(500),
   );
+  // Money list results: the list as it stood 75, 45 and 20 days back, its entries marked done then, and what
+  // they brought in worked out now, against the entries shown and never marked. Every outcome it reads must last.
+  {
+    const actions = new InMemoryMoneyListStore();
+    const results = createMoneyResults({ memory, store: new InMemoryMoneyResultStore(), actions, organizationId: ORG, timeZone: TZ, now });
+    for (const days of RESULT_MARK_DAYS) {
+      const at = () => new Date(Date.parse(NOW) - days * 86_400_000);
+      const then = { ...sources, now: at };
+      const pastFunnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now: at, log: () => undefined });
+      const pastDesk = createReviewDesk({ memory, store: new InMemoryReviewAskStore(), organizationId: ORG, timeZone: TZ, now: at });
+      const pastAppointments = createAppointmentDesk({ ...then, customFunnel: () => pastFunnel.forMoneyList() });
+      const list = createMoneyList({
+        memory,
+        store: actions,
+        organizationId: ORG,
+        timeZone: TZ,
+        now: at,
+        results,
+        customFunnel: () => pastFunnel.forMoneyList(),
+        reviewDesk: () => pastDesk.forMoneyList(),
+        productPerformance: () => productsForMoneyList(then),
+        catalogGaps: () => catalogForMoneyList(then),
+        appointmentDesk: () => pastAppointments.forMoneyList(),
+      });
+      const shown = await list.list(500);
+      // Everything is marked done but what the catalog asks for, which is left as the baseline.
+      for (const item of shown.items) if (!item.opportunities.some((o) => o.source.startsWith("catalog_"))) await list.mark(item.id, "done", { actor: "staff:example" });
+    }
+    out["money list results"] = JSON.stringify(await results.report());
+  }
   out["marketing return"] = JSON.stringify(await readMarketingReturn(sources));
   out["product performance"] = JSON.stringify(await readProductPerformance(sources, { calloutsShown: 1000 }));
   out["catalog gaps"] = JSON.stringify(await readCatalogGaps(sources, { shown: 1000 }));
@@ -193,6 +226,13 @@ describe("durable history: reports give the same answer after retention clears p
       // The contact details are on the profile before retention and gone after.
       const contacts = async () => audienceContacts({ events: await memory.eventsBetween(ORG, AUDIENCE_CONTACT_TYPES, "2020-01-01T00:00:00.000Z", NOW, 1000), truncated: false });
       expect((await contacts()).get("shopify:customer:au1")).toEqual({ email: "au1@example.test", phone: "212-555-0111", firstName: "Audience" });
+      // Money list results have something to lose: entries marked done that brought in a sale, and the baseline.
+      const moneyResults = JSON.parse(before["money list results"]!) as { status: string; last90: { current: { done: number; converted: number; collectedCents: number; baseline: { shown: number }; bySource: { source: string; converted: number }[] } } };
+      expect(moneyResults.status).toBe("ok");
+      expect(moneyResults.last90.current.done).toBeGreaterThan(0);
+      expect(moneyResults.last90.current.converted).toBeGreaterThan(0);
+      expect(moneyResults.last90.current.collectedCents).toBeGreaterThan(0);
+      expect(moneyResults.last90.current.baseline.shown).toBeGreaterThan(0);
       const result = await purge(memory, days, DURABLE_FIELDS);
       expect(result!.events).toBeGreaterThan(days === 30 ? posted / 2 : posted * 0.9);
       // Every cleared event of a type a report reads kept its fields.
@@ -251,7 +291,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);

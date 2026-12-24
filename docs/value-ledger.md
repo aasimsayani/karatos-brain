@@ -26,6 +26,8 @@ Each recommendation counts once. The latest feedback decides whether it was appr
 
 Comparing `returned.cents.total` with what the owner pays for KaratOS gives the times-back figure the website's payback estimate promises.
 
+On an instance with [money list results](money-list-results.md), the answer also has a `moneyList` line for the same period: the money list entries marked done in it (`done`), how many settled and converted within `MONEY_RESULT_DAYS` (`resultDays`), and what they brought in, measured (`collectedCents` and `bookedCents`), with its `text`. It is kept apart from `returned`, because one sale can be both a recommendation's result and a money list entry's. The ledger has no record of what the store pays, so no times-back figure is worked out: the text says to divide by the cost. When nothing the money list reads is connected, the figures are `null` and the text says what is not connected.
+
 ## Storage
 
 Postgres keeps results in `value_results`, one row per recording, under the same row-level security as every other table. Earlier results are kept when a later one replaces them in the report, so the history stays auditable.

@@ -50,6 +50,7 @@ Each route also returns the feed's `coverage`: its state, the connected systems 
 - `GET /v1/sales/pace`: the pace, fed by orders and sales.
 - `GET /v1/leads` (its `summary`) and `GET /v1/leads/scorecard`: fed by leads.
 - `GET /v1/money-list`: each source whose kinds are all not connected shows `opportunities: null` and `valueCents: null` and lists them under `notConnected`, so the list doesn't claim no lapsed customers when nothing could find one.
+- `GET /v1/money-list/results` and the value report's `moneyList` line: when nothing the money list reads is connected, every figure is `null` and the text says so; otherwise each source whose kinds are all not connected and that had nothing marked or shown is listed under `notConnected` (`coverMoneyResultSources`), so it isn't read as actions that didn't work.
 - `GET /v1/marketing/return`, `GET /v1/custom/funnel`, `GET /v1/reviews`, `GET /v1/appointments`, `GET /v1/audiences` (each segment whose own systems aren't connected, and its results when neither Mailchimp nor Attentive is), `GET /v1/products/performance` and `GET /v1/catalog/gaps`.
 - The [daily brief](daily-brief.md): each section is `null` and prints its coverage line, and the brief ends with "What is connected". Two sections are left out altogether instead: Today's appointments when no booking system is connected, and Catalog gaps when either the website store or the stock system isn't.
 - [Ask](ask.md): a question whose feed is not connected is answered `not_connected` or `not_synced` with the coverage line, and no 0.
@@ -60,4 +61,4 @@ If coverage can't be read, each report is served as it was before, with no cover
 ## Code
 
 - `packages/retail/src/coverage.ts`: the groups, feeds and states, `instanceCoverage`, `coverageSnapshot`, `coverageMissing` and `withhold`.
-- `packages/server/src/coverage.ts`: `createCoverageReader` (settings, sync runs, checkpoints, webhook health and latest events), `coverReport`, `coverMoneySources`, and the agent context.
+- `packages/server/src/coverage.ts`: `createCoverageReader` (settings, sync runs, checkpoints, webhook health and latest events), `coverReport`, `coverMoneySources`, `coverMoneyResultSources`, and the agent context.
