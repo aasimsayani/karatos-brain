@@ -10,6 +10,7 @@ import {
   createMoneyList,
   createMoneyResults,
   createRetentionRunner,
+  createSeasonPlan,
   createReturnsDesk,
   createReviewDesk,
   instanceDepartments,
@@ -91,6 +92,14 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   const audiences = createAudiences({ ...sources, log: new InMemoryAudienceExportLog() });
   out["audiences"] = JSON.stringify(await audiences.report());
   out["audiences brief"] = JSON.stringify(await audiences.brief("2026-12-21"));
+  // The season plan reads last year's window around the next peak and its 56-day baseline, the last 28 days and the
+  // same days a year back, raw, besides the catalog, stock, ad rows and email campaigns.
+  const season = createSeasonPlan({ ...sources, storeHours: SETTINGS.storeHours! });
+  out["season plan"] = JSON.stringify(await season.report());
+  out["season plan engagement_season"] = JSON.stringify(await season.report("engagement_season"));
+  out["season plan thanksgiving_weekend"] = JSON.stringify(await season.report("thanksgiving_weekend"));
+  out["season brief"] = JSON.stringify(await season.brief("2026-12-18"));
+  out["ask Are we ready for the holidays?"] = JSON.stringify(await readAnswer({ ...sources, seasonPlanReport: (q: string) => season.forQuestion(q) }, "Are we ready for the holidays?"));
   // The returns desk reads half a year of returns, refunds and sales and 400 days of the catalog, raw, besides the
   // repair, store credit, reason and identity signals; never a reason's text, which retention clears.
   const returnsDesk = createReturnsDesk(sources);
@@ -109,6 +118,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       catalogGaps: () => catalogForMoneyList(sources),
       appointmentDesk: () => appointments.forMoneyList(),
       audiences: () => audiences.forMoneyList(),
+      season: () => season.forMoneyList(),
       returns: () => returnsDesk.forMoneyList(),
     }).list(500),
   );
@@ -222,6 +232,14 @@ describe("durable history: reports give the same answer after retention clears p
       expect(appointments.actions.prepare.map((a) => a.appointmentId)).toEqual(["cal-6"]);
       expect(before["money list"]).toContain('"source":"consult_rebook"');
       expect(before["money list"]).toContain('"source":"consult_follow_up"');
+      // The season plan too: the holidays, six days off, planned from last year's window, with its checklist.
+      const plan = JSON.parse(before["season plan"]!) as { status: string; event: { id: string; daysToGo: number }; lastSeason: { revenueCents: number; orders: number; byCategory: unknown[] } | null; topMovers: unknown[]; actions: unknown[] };
+      expect([plan.status, plan.event.id, plan.event.daysToGo]).toEqual(["ok", "holidays", 6]);
+      expect(plan.lastSeason!.revenueCents).toBeGreaterThan(0);
+      expect(plan.lastSeason!.byCategory.length).toBeGreaterThan(0);
+      expect(plan.topMovers.length).toBeGreaterThan(0);
+      expect(before["season brief"]).toContain("The holidays are in 6 days");
+      expect(before["ask Are we ready for the holidays?"]).toContain('"intent":"season_plan"');
       // Audiences too: who each consent change and campaign keeps out, and what the Attentive campaign brought in.
       const aud = JSON.parse(before["audiences"]!) as { segments: { id: string; members: { customer: string }[]; excluded: Record<string, number>; results: { campaigns: number; reached: number; converted: number; revenueCents: number } | null }[]; sends: Record<string, unknown> };
       const second = aud.segments.find((x) => x.id === "second_purchase")!;
@@ -311,7 +329,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "returns desk", "ask How are returns?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);

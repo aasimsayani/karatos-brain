@@ -24,6 +24,7 @@ import {
   type CatalogGaps,
   type AppointmentDesk,
   type Audiences,
+  type SeasonPlan,
   type ReturnsDesk,
   type MoneyResults,
 } from "@karatos/retail";
@@ -62,6 +63,8 @@ export interface AskSources extends BriefSources {
   appointmentReport?: () => Promise<AppointmentDesk>;
   /** Audiences as of now, for "who should we email?". Absent: the answer says there are none. */
   audienceReport?: () => Promise<Audiences>;
+  /** The season plan for the peak a question names, or the next one, for "are we ready for Valentine's?". Absent: the answer says there is none. */
+  seasonPlanReport?: (question: string) => Promise<SeasonPlan>;
   /** The returns desk as of now, for "how are returns?". Absent: the answer says there is none. */
   returnsReport?: () => Promise<ReturnsDesk>;
   /** Money list results as of now, for "what did the money list bring in?". Absent: the answer says there are none. */
@@ -151,6 +154,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
     // Each segment's facts cite the systems its events came from.
     const eventSources = audiences ? await sourcesOf(sources, audiences.segments.flatMap((s) => s.citation.eventIds)) : {};
     return answerQuestion(question, route, { ...data, eventSources, ...(audiences ? { audiences } : {}) });
+  }
+  if (intent === "season_plan") {
+    const seasonPlan = sources.seasonPlanReport ? await sources.seasonPlanReport(question) : undefined;
+    return answerQuestion(question, route, { ...data, ...(seasonPlan ? { seasonPlan } : {}) });
   }
   if (intent === "review_desk") {
     const reviewDesk = sources.reviewDeskReport ? await sources.reviewDeskReport() : undefined;

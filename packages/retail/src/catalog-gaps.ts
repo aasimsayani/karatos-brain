@@ -517,6 +517,81 @@ function readSales(events: readonly StoredEvent[], now: number): Map<string, { a
   return out;
 }
 
+/**
+ * What the store has of one SKU and whether the website shows it: the store's count less sales it hasn't counted yet,
+ * the website's listings (live first), and whether any is live (published, where the website publishes).
+ */
+function pieceCore(key: string, s: StoreSku | undefined, w: WebsiteSku | undefined, sales: ReadonlyMap<string, { at: number; quantity: number }[]>, usesOnlineStore: ReadonlySet<string>) {
+  const stock = s ? storeStock(s) : null;
+  // Units sold after the store's count: a count the POS hasn't caught up with yet.
+  const after = stock ? (sales.get(key) ?? []).filter((x) => x.at > stock.at).reduce((n, x) => n + x.quantity, 0) : 0;
+  const storeOnHand = stock ? Math.max(0, stock.onHand - after) : null;
+  const listings = w ? [...w.listings.values()].sort((a, b) => Number(b.live) - Number(a.live) || b.at - a.at || a.system.localeCompare(b.system)) : [];
+  const listing = listings[0] ?? null;
+  const live = listings.some((l) => l.live && !(l.published === false && usesOnlineStore.has(l.system)));
+  return { stock, after, storeOnHand, listings, listing, live };
+}
+
+/** Websites that publish to an online store: a shop with none published sells some other way, so "not published" isn't held against it. */
+function onlineStoreSystems(web: ReadonlyMap<string, WebsiteSku>): Set<string> {
+  const out = new Set<string>();
+  for (const w of web.values()) for (const l of w.listings.values()) if (l.published === true) out.add(l.system);
+  return out;
+}
+
+/** One piece as catalog gaps sees it now: what the store has and whether the website shows it. */
+export interface CatalogStanding {
+  sku: string;
+  title: string | null;
+  category: string;
+  metal: string;
+  /** What the store's own systems have on hand, less sales they haven't counted yet; null when no stock system knows it. */
+  storeOnHand: number | null;
+  stockSystem: string | null;
+  /** Whether a website listing is live (and published, where the website publishes); null when no website catalog has synced. */
+  live: boolean | null;
+  /** The best listing's status as the website gives it, lowercased; null with none. */
+  listingStatus: string | null;
+  listingSystem: string | null;
+  priceCents: number | null;
+  eventIds: string[];
+}
+
+/**
+ * Every piece the store's stock systems or the website know, by its matching key (stockSkuKey), read the way catalog
+ * gaps reads them: for reports that ask of one piece whether it is in stock and live online (the season plan).
+ */
+export function catalogStanding(input: { generatedAt: string; catalog: PaceRead; sales?: PaceRead }): { pieces: Map<string, CatalogStanding>; websites: string[]; stockSystems: string[] } {
+  const now = Date.parse(input.generatedAt);
+  if (Number.isNaN(now)) throw new RangeError("generatedAt must be a time");
+  const { store, web, websites, stockSystems } = readCatalog(input.catalog.events, now);
+  const sales = readSales(input.sales?.events ?? [], now);
+  const usesOnlineStore = onlineStoreSystems(web);
+  const pieces = new Map<string, CatalogStanding>();
+  for (const key of [...new Set([...store.keys(), ...web.keys()])].sort()) {
+    const s = store.get(key);
+    const w = web.get(key);
+    const core = pieceCore(key, s, w, sales, usesOnlineStore);
+    const words = [...core.listings.map((l) => l.words), s?.title ?? "", s?.words ?? ""].join(" ");
+    const priced = (l: Listing) => typeof l.priceCents === "number" && l.priceCents > 0;
+    const sitePrice = (core.listings.find((l) => l.live && priced(l)) ?? core.listings.find(priced))?.priceCents ?? null;
+    pieces.set(key, {
+      sku: s?.sku ?? core.listing?.sku ?? key,
+      title: core.listing?.title ?? s?.title ?? null,
+      category: s?.category ?? categoryOf(words),
+      metal: s?.metal ?? metalOf(words),
+      storeOnHand: core.storeOnHand,
+      stockSystem: core.stock?.system ?? null,
+      live: websites.size ? core.live : null,
+      listingStatus: core.listing?.status ?? null,
+      listingSystem: core.listing?.system ?? null,
+      priceCents: s?.priceCents || sitePrice,
+      eventIds: [...new Set([...(s?.eventIds.slice(-4) ?? []), ...core.listings.flatMap((l) => l.eventIds), ...(core.stock?.eventIds ?? [])])].slice(-CITED),
+    });
+  }
+  return { pieces, websites: [...websites].sort(), stockSystems: [...stockSystems].sort() };
+}
+
 // ---------------------------------------------------------------------------
 // The report
 
@@ -568,8 +643,7 @@ export function buildCatalogGaps(input: CatalogGapsInput): CatalogGaps {
   const sales = readSales(input.sales?.events ?? [], now);
   // Shopify reads whether a product is published to the online store; a shop with none published sells some other way
   // (a headless storefront), so "not published" isn't held against it.
-  const usesOnlineStore = new Set<string>();
-  for (const w of web.values()) for (const l of w.listings.values()) if (l.published === true) usesOnlineStore.add(l.system);
+  const usesOnlineStore = onlineStoreSystems(web);
 
   interface Piece {
     key: string;
@@ -596,13 +670,7 @@ export function buildCatalogGaps(input: CatalogGapsInput): CatalogGaps {
   for (const key of [...new Set([...store.keys(), ...web.keys()])].sort()) {
     const s = store.get(key);
     const w = web.get(key);
-    const stock = s ? storeStock(s) : null;
-    // Units sold after the store's count: a count the POS hasn't caught up with yet.
-    const after = stock ? (sales.get(key) ?? []).filter((x) => x.at > stock.at).reduce((n, x) => n + x.quantity, 0) : 0;
-    const storeOnHand = stock ? Math.max(0, stock.onHand - after) : null;
-    const listings = w ? [...w.listings.values()].sort((a, b) => Number(b.live) - Number(a.live) || b.at - a.at || a.system.localeCompare(b.system)) : [];
-    const listing = listings[0] ?? null;
-    const live = listings.some((l) => l.live && !(l.published === false && usesOnlineStore.has(l.system)));
+    const { stock, after, storeOnHand, listings, listing, live } = pieceCore(key, s, w, sales, usesOnlineStore);
     // The website's quantity less sales since it was read, the same way: an order the website took after its last read.
     const onSite = w ? websiteStock(w) : null;
     const sinceSite = onSite ? (sales.get(key) ?? []).filter((x) => x.at > onSite.at).reduce((n, x) => n + x.quantity, 0) : 0;

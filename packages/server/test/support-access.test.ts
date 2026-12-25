@@ -422,6 +422,8 @@ describe("GET /v1/support/status", () => {
         CATALOG_GAP_MIN_CENTS: { value: 50000, default: 50000, isDefault: true },
         APPOINTMENT_CONVERSION_DAYS: { value: 14, default: 14, isDefault: true },
         AUDIENCE_COOLDOWN_DAYS: { value: 14, default: 14, isDefault: true },
+        SEASON_LEAD_DAYS: { value: 45, default: 45, isDefault: true },
+        SEASON_SHIP_DAYS: { value: 5, default: 5, isDefault: true },
         MONEY_RESULT_DAYS: { value: 14, default: 14, isDefault: true },
         RETURN_RATE_ALERT_PERCENT: { value: 100, default: 100, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },

@@ -17,6 +17,8 @@ A request that asks what the money list brought in, or whether KaratOS or the mo
 
 A request about ads, advertising, marketing, campaigns, ROAS or ad spend ("is our advertising working?", "which campaigns are paying off?") gets [marketing return](marketing-return.md) after any lead desk context: the line on the last 7 days and the whole report, with the store's own figures beside each platform's claims. If it can't be read, the request goes ahead without it.
 
+A request that asks whether the store is ready for a peak, what to stock for one or the last day to ship ("are we ready for Valentine's?", "what should we stock for Mother's Day?") gets the [season plan](season-plan.md) for the peak it names, or the next one: the days to go, the plan with its formula, the gaps among last season's top movers and the dated checklist, pieces and dates only, never a customer. With no sales system connected, the agent gets the coverage line instead. If it can't be read, the request goes ahead without it.
+
 A request about which pieces to push, fix or restock, or how pieces sell online ("which products should we push?", "what's selling online?"), gets [product performance](product-performance.md) after those: the line on the last 28 days and the whole report, with Google Analytics' views and purchases beside the store's own sales. If it can't be read, the request goes ahead without it.
 
 A request about what is in stock but not on the website, which pieces to list online, or what a listing is missing ("what's not on the website?", "which pieces should we list online?") gets [catalog gaps](catalog-gaps.md): the report in words, after the coverage line. With the website store or the point of sale not connected it gets only the line saying which isn't, never a 0.

@@ -145,6 +145,8 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   consult_follow_up: { outcomes: ["sale", "quote_accepted"], match: "customer" },
   // A whole segment's campaign: audiences measure what it brought in, from the sends (see audiences.ts).
   audience_campaign: { outcomes: ["sale"], match: "none" },
+  // A season gap is closed by the piece coming back in stock or going live on the website, matched by its SKU.
+  season_prep: { outcomes: ["stock_received", "listing_live"], match: "sku" },
   // A return saved: the same customer's exchange order, store credit spent, or a resize or repair brought in. A refund
   // is never an outcome, so a return that stays refunded doesn't count.
   return_save: { outcomes: ["sale", "credit_redeemed", "resize_repair", "repair_received"], match: "customer" },

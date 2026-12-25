@@ -1229,3 +1229,84 @@ export function dailyPaceShares(
   }
   return out;
 }
+
+/** Whole store days, ending yesterday, the year-over-year pace compares with the same days 52 weeks back. */
+export const PACE_YOY_DAYS = 28;
+
+/** The store's year-over-year pace: its sales over the last PACE_YOY_DAYS whole days against the same weekdays a year back. */
+export interface YearOverYearPace {
+  /** The days counted now, and 364 days (52 weeks) back, so each weekday sits beside the same weekday. */
+  fromDay: string;
+  toDay: string;
+  lastYearFromDay: string;
+  lastYearToDay: string;
+  days: number;
+  currentCents: number;
+  currentOrders: number;
+  lastYearCents: number;
+  lastYearOrders: number;
+  /** currentCents over lastYearCents, to three places; null when the history doesn't reach back a year or last year had no sales. */
+  share: number | null;
+  /** Why there is no share, when there isn't. */
+  reason: string | null;
+  citation: Citation;
+}
+
+/**
+ * The store's year-over-year pace as of `today`: completed sales (every channel) over the PACE_YOY_DAYS whole store days
+ * ending yesterday, against the same days 52 weeks back. Null share, with the reason, when the store's first sale
+ * (`firstDay`) is after the start of last year's days, or last year's days had no sales: never a made-up 1.
+ * `events` must cover both spans; anything else in it is ignored.
+ */
+export function yearOverYearPace(events: readonly StoredEvent[], timeZone: string, today: string, firstDay: string | null, days: number = PACE_YOY_DAYS): YearOverYearPace {
+  const toDay = addDays(today, -1);
+  const fromDay = addDays(today, -days);
+  const lastYearFromDay = addDays(fromDay, -364);
+  const lastYearToDay = addDays(toDay, -364);
+  const span = (from: string, to: string) => [Date.parse(dayBounds(from, timeZone).from), Date.parse(dayBounds(to, timeZone).to)] as const;
+  const [nowFrom, nowTo] = span(fromDay, toDay);
+  const [lyFrom, lyTo] = span(lastYearFromDay, lastYearToDay);
+  const seen = new Set<string>();
+  let currentCents = 0;
+  let currentOrders = 0;
+  let lastYearCents = 0;
+  let lastYearOrders = 0;
+  const ids: string[] = [];
+  const systems = new Set<string>();
+  for (const e of events) {
+    const s = readSale(e);
+    if (!s || seen.has(s.id)) continue;
+    seen.add(s.id);
+    if (s.at >= nowFrom && s.at < nowTo) {
+      currentCents += s.cents;
+      currentOrders++;
+    } else if (s.at >= lyFrom && s.at < lyTo) {
+      lastYearCents += s.cents;
+      lastYearOrders++;
+    } else continue;
+    systems.add(s.system);
+    if (ids.length < PACE_CITED_IDS) ids.push(s.id);
+  }
+  const reaches = firstDay !== null && firstDay <= lastYearFromDay;
+  const reason = !reaches
+    ? `the store's sales history doesn't reach back to ${lastYearFromDay}, so there is no year-over-year pace yet`
+    : lastYearCents === 0
+      ? `there were no sales from ${lastYearFromDay} to ${lastYearToDay} to compare with`
+      : currentCents === 0
+        ? `there were no sales from ${fromDay} to ${toDay} to set a pace from, and KaratOS doesn't read that as a pace of 0`
+        : null;
+  return {
+    fromDay,
+    toDay,
+    lastYearFromDay,
+    lastYearToDay,
+    days,
+    currentCents,
+    currentOrders,
+    lastYearCents,
+    lastYearOrders,
+    share: reason === null ? share(currentCents, lastYearCents) : null,
+    reason,
+    citation: { eventIds: ids, systems: [...systems].sort() },
+  };
+}

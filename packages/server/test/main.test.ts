@@ -306,6 +306,8 @@ describe("main: clienteling, buying and finance day limits", () => {
       CATALOG_GAP_MIN_CENTS: tuned(50_000, 50_000),
       APPOINTMENT_CONVERSION_DAYS: tuned(14, 14),
       AUDIENCE_COOLDOWN_DAYS: tuned(14, 14),
+      SEASON_LEAD_DAYS: tuned(45, 45),
+      SEASON_SHIP_DAYS: tuned(5, 5),
       MONEY_RESULT_DAYS: tuned(14, 14),
       RETURN_RATE_ALERT_PERCENT: tuned(100, 100),
       INVENTORY_AGED_DAYS: tuned(90, 270),

@@ -32,6 +32,7 @@ import type { AppointmentDeskService } from "./appointment-desk.js";
 import { AudienceExportLimitError, coverAudienceSegments, type AudiencesService } from "./audiences.js";
 import type { ReturnsDeskService } from "./returns-desk.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
+import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -174,6 +175,12 @@ export interface BrainAppOptions {
    * Without it the routes answer 503. See docs/audiences.md.
    */
   audiences?: AudiencesService;
+  /**
+   * The season plan at GET /v1/season (?event= for one peak), the brief's daily section from SEASON_LEAD_DAYS before the
+   * next peak, the money list's season entries and "are we ready for Valentine's?" in /v1/ask. Instance key only;
+   * nothing is ordered, listed or sent. Without it the route answers 503. See docs/season-plan.md.
+   */
+  season?: SeasonPlanService;
   /**
    * The returns desk at GET /v1/returns, a Returns section in the daily brief (when there are open returns or a
    * hotspot), the money list's return_save and return_hotspot entries and "how are returns?" in /v1/ask. Read-only:
@@ -708,6 +715,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     // Instance key only, never the support key: an export carries customers' contact details. Each export is audited.
     ["GET", /^\/v1\/audiences$/, async () => [200, await ops.audiences()]],
     ["GET", /^\/v1\/audiences\/([^/]+)\/export\.csv$/, async (_req, [id], url) => exportAudience(options, idFrom(id!), url.searchParams.get("by"))],
+    // Instance key only: it is worked out from the store's own sales, stock, listings and ad spend.
+    ["GET", /^\/v1\/season$/, async (_req, _params, url) => [200, await ops.season(url.searchParams.get("event"))]],
     ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
@@ -851,6 +860,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.reviews ? { reviewDeskReport: () => options.reviews!.report() } : {}),
     ...(options.appointments ? { appointmentReport: () => options.appointments!.report() } : {}),
     ...(options.audiences ? { audienceReport: () => options.audiences!.report() } : {}),
+    ...(options.season ? { seasonPlanReport: (question: string) => options.season!.forQuestion(question) } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
@@ -916,6 +926,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.reviews ? { reviewDesk: () => options.reviews!.brief() } : {}),
           ...(options.appointments ? { appointments: (day: string) => options.appointments!.brief(day) } : {}),
           ...(options.audiences ? { audiences: (day: string) => options.audiences!.brief(day) } : {}),
+          ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
@@ -1040,6 +1051,21 @@ export function brainOperations(options: BrainAppOptions) {
         exports: exports.map((e) => ({ segmentId: e.segmentId, rows: e.rows, withoutContact: e.withoutContact, actor: e.actor, at: e.at })),
         ...(coverage ? { coverage } : {}),
         ...(sends ? { sendsCoverage: sends } : {}),
+      };
+    },
+    /**
+     * The season plan: the next peak (or the one asked for), last year's same window by category and SKU, the top
+     * movers against stock and listings now, ads then and now, the planned revenue with its formula, and a dated
+     * checklist. Withheld, never 0, when no sales system is connected. Read-only.
+     */
+    async season(eventId: string | null) {
+      if (!options.season) throw new HttpError(503, "the season plan isn't set up on this instance");
+      if (eventId !== null && !/^[a-z][a-z0-9_]{1,39}$/.test(eventId)) throw new HttpError(400, "event must be an event id, such as valentines or mothers_day");
+      const [plan, coverage, marketing] = await Promise.all([options.season.report(eventId), feed("sales"), feed("marketing")]);
+      return {
+        season: coverReport(coverSeasonPlan(plan, marketing), coverage),
+        calendar: options.season.calendar.map((e) => ({ id: e.id, name: e.name, dateWords: e.dateWords, daysBefore: e.daysBefore, daysAfter: e.daysAfter, deliverBy: e.deliverBy, builtIn: e.builtIn })),
+        ...(coverage ? { coverage } : {}),
       };
     },
     async appointments() {
