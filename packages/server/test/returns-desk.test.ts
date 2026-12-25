@@ -228,8 +228,13 @@ describe("the returns desk in the brief, ask, the money list and Slack", () => {
     expect(said).toContain("3 open");
     expect(said).toContain("$330");
     expect(said).not.toMatch(/shopify:customer|square:customer|shopify:refund|square:return/);
+    // The hotspots come last for how returns are, and first when it asks why something comes back.
+    expect(said.split("\n")[1]).toMatch(/^Returns: 3 open returns/);
+    expect(said).toContain("\nHotspots:\n- ");
+    expect(said).toContain("Open returns by reason: size 1, damaged 1, reason not given 1.");
     const why = (await context("<@U0BOT> why is the stacking ring coming back?"))!;
-    expect(why.indexOf("RING-A")).toBeGreaterThan(-1);
+    expect(why.split("\n")[1]).toBe("Hotspots:");
+    expect(why.split("\n")[2]).toContain("RING-A");
   });
 });
 
@@ -253,7 +258,10 @@ describe("RETURN_RATE_ALERT_PERCENT", () => {
     const report = await readThresholdSuggestions(t.memory, ORG, { storeHours: storeHours(TZ), returnRateAlertPercent: 100 }, NOW, 90);
     const s = report.suggestions.find((x) => x.setting === "RETURN_RATE_ALERT_PERCENT")!;
     // RING-A is the one piece with enough volume: one sample, far short of a suggestion.
-    expect(s).toMatchObject({ current: 100, suggested: null, sample: 1 });
+    expect(s).toMatchObject({ current: 100, suggested: null, sample: 1, wouldRaise: { current: 0, of: 1 } });
+    // At a 50% line, RING-A at 73.3% above is one the rule flags.
+    const at50 = await readThresholdSuggestions(t.memory, ORG, { storeHours: storeHours(TZ), returnRateAlertPercent: 50 }, NOW, 90);
+    expect(at50.suggestions.find((x) => x.setting === "RETURN_RATE_ALERT_PERCENT")!.wouldRaise).toMatchObject({ current: 1, of: 1 });
     expect(s.reason).toMatch(/at least 20/);
     const empty = await readThresholdSuggestions(new InMemoryStore(), ORG, { storeHours: storeHours(TZ) }, NOW, 90);
     expect(empty.suggestions.find((x) => x.setting === "RETURN_RATE_ALERT_PERCENT")).toMatchObject({ current: 100, suggested: null, sample: 0 });

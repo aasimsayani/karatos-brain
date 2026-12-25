@@ -28,9 +28,10 @@ import {
 } from "../src/index.js";
 import { buildSalesPace } from "../src/index.js";
 import { store } from "./harness.js";
-import { daysAgo, NOW, ORG, returned, returnEvents, returnSignals, sale, TZ } from "./returns-fixture.js";
+import { daysAgo, NOW, ORG, product, returned, returnEvents, returnSignals, sale, TZ } from "./returns-fixture.js";
 
 const none = { events: [], truncated: false };
+const DAY_MS = 86_400_000;
 const emptyPace = () =>
   buildSalesPace({ organizationId: ORG, timeZone: TZ, generatedAt: NOW, date: "2026-12-26", asOf: NOW, recent: none, lastYear: none, history: none, firstSale: null, orders: none, checkouts: none, stock: none, intent: none, recoverableShown: Number.MAX_SAFE_INTEGER });
 const list = (over: Record<string, unknown> = {}) =>
@@ -102,6 +103,44 @@ describe("the returns desk", () => {
     expect(d.outcomes.last30.counts.exchanged).toBe(1);
   });
 
+  it("counts a purchase from the same visit, never the returned sale itself, and nothing after now or past the window", () => {
+    const back = daysAgo(10);
+    const backMs = Date.parse(back);
+    const at = (minutes: number) => new Date(backMs + minutes * 60_000).toISOString();
+    const one = (extra: StoredEvent[], now = NOW) => {
+      const d = desk({
+        now,
+        events: [
+          product("PIN-1", "Pin", "Pins", 30_000),
+          // The returned sale rings up an hour before the return: a counter return the same visit, still no save.
+          sale("square", "square:order:x0", at(-60), "square:customer:x", "store", [{ sku: "PIN-1", quantity: 1, unitPriceCents: 30_000 }]),
+          returned("square", "square:return:x0", back, "square:order:x0", [{ sku: "PIN-1", quantity: 1, refundCents: 30_000 }], { reason: "changed_mind" }),
+          ...extra,
+        ],
+      });
+      return d.outcomes.last90.counts;
+    };
+    expect(one([])).toMatchObject({ open: 1, exchanged: 0 });
+    // Another piece rung up 90 minutes before the return, in the same visit: an exchange. Three hours before: not one.
+    expect(one([sale("square", "square:order:x1", at(-90), "square:customer:x", "store", [{ sku: "PIN-1", quantity: 1, unitPriceCents: 30_000 }])])).toMatchObject({ open: 0, exchanged: 1 });
+    expect(one([sale("square", "square:order:x1", at(-180), "square:customer:x", "store", [{ sku: "PIN-1", quantity: 1, unitPriceCents: 30_000 }])])).toMatchObject({ open: 1, exchanged: 0 });
+    // A purchase 5 days after the return, read 3 days after it: not yet, so still open.
+    const later = [sale("square", "square:order:x2", daysAgo(5), "square:customer:x", "store", [{ sku: "PIN-1", quantity: 1, unitPriceCents: 30_000 }])];
+    expect(one(later, daysAgo(7))).toMatchObject({ open: 1, exchanged: 0 });
+    expect(one(later)).toMatchObject({ open: 0, exchanged: 1 });
+    // 31 days after the return is past its window: refunded, the purchase isn't its save.
+    expect(one([sale("square", "square:order:x3", new Date(backMs + 31 * DAY_MS).toISOString(), "square:customer:x", "store", [{ sku: "PIN-1", quantity: 1, unitPriceCents: 30_000 }])], new Date(backMs + 40 * DAY_MS).toISOString())).toMatchObject({ refunded: 1, exchanged: 0 });
+  });
+
+  it("counts store credit once however often its signal is read, and skips a return with no piece", () => {
+    const twice = [...returnSignals(), ...returnSignals().filter((s) => s.kind === "sale.credit_redeemed")];
+    // r5's credit is $150 against a $200 refund: read twice it would be $300, and keep the whole $200.
+    expect(desk({ signals: twice }).outcomes.last30.keptCents).toBe(115_000);
+    const empty = [...returnEvents(), returned("shopify", "shopify:refund:r9", daysAgo(1), "shopify:order:s9", [{ sku: "RING-1", quantity: 0, refundCents: 0 }])];
+    expect(desk({ events: empty }).open.items.map((o) => o.returnId)).not.toContain("shopify:refund:r9");
+    expect(desk({ events: empty }).open.count).toBe(4);
+  });
+
   it("works out return rates by product, category, channel and reason against the period before", () => {
     const p = desk().patterns.last30;
     expect(p.store).toMatchObject({ sold: 32, returned: 7, rate: 0.2188, refundCents: 250_000, previous: { sold: 11, returned: 1, rate: 0.0909 }, changePoints: 12.8 });
@@ -141,6 +180,12 @@ describe("the returns desk", () => {
       ["reason not given", 1],
     ]);
     expect(h.cause).toBe("size: add a ring sizer or size guide to the listing");
+    // A stated reason leads one not given as often: r2 with no reason and r4 damaged leave size 2, not given 2.
+    const ring = [{ sku: "RING-1", quantity: 1, refundCents: 50_000 }];
+    const tied = [...returnEvents().filter((e) => e.id !== "ret_shopify:refund:r2" && e.id !== "ret_shopify:refund:r4"), returned("shopify", "shopify:refund:r2x", daysAgo(9), "shopify:order:s2", ring), returned("shopify", "shopify:refund:r4x", daysAgo(4), "shopify:order:s4", ring, { reason: "damaged" })];
+    const t = desk({ events: tied }).hotspots[0]!;
+    expect(t.reasons.map((r) => [r.words, r.returned])).toEqual([["size", 2], ["reason not given", 2], ["damaged", 1]]);
+    expect(t.cause).toBe("size: add a ring sizer or size guide to the listing");
     expect(h.nextStep).toBe("Fix the listing for RING-1: add a ring sizer or size guide to the listing.");
     expect(h.formula).toBe("$2,500.00 refunded in 90 days × 25% (of a hotspot's refunds are avoided once its listing says what its returns do) = $625.00");
   });
@@ -158,6 +203,21 @@ describe("the returns desk", () => {
     ];
     // PIN-9 comes back 3 of 4 (75%), but four sold is too few to judge; RING-1, at 94% above the store's, still is.
     expect(desk({ events: few, alertPercent: 50 }).hotspots.map((h) => h.sku)).toEqual(["RING-1"]);
+    // Five sold is enough: PIN-9 at 3 of 5 (60%) is well above the store's.
+    const five = [...few, sale("shopify", "shopify:order:x5", daysAgo(10), "shopify:customer:x5", "online", [{ sku: "PIN-9", quantity: 1, unitPriceCents: 5_000 }])];
+    expect(desk({ events: five, alertPercent: 50 }).hotspots.map((h) => h.sku).sort()).toEqual(["PIN-9", "RING-1"]);
+    // Once back is no pattern, however far above the store's rate one return puts it: with 200 more units sold, the
+    // store's rate is 9 of 248 (3.6%), and PIN-8's 1 of 5 (20%) is over 400% above it.
+    const once = [
+      ...returnEvents(),
+      sale("shopify", "shopify:order:bulk", daysAgo(10), "shopify:customer:bulk", "online", [{ sku: "BULK-1", quantity: 200, unitPriceCents: 1_000 }]),
+      ...[1, 2, 3, 4, 5].map((i) => sale("shopify", `shopify:order:y${i}`, daysAgo(10), `shopify:customer:y${i}`, "online", [{ sku: "PIN-8", quantity: 1, unitPriceCents: 5_000 }])),
+      returned("shopify", "shopify:refund:y1", daysAgo(8), "shopify:order:y1", [{ sku: "PIN-8", quantity: 1, refundCents: 5_000 }], { reason: "damaged" }),
+    ];
+    const pin8 = desk({ events: once, alertPercent: 25 });
+    expect(pin8.hotspots.map((h) => h.sku)).not.toContain("PIN-8");
+    expect(pin8.hotspots.map((h) => h.sku)).toContain("RING-1");
+    expect(returnRateExcessSample(once, returnSignals(), daysAgo(90), NOW, NOW).length).toBeGreaterThan(1);
   });
 
   it("names every likely cause and save rule", () => {
@@ -254,6 +314,17 @@ describe("the returns desk in the brief, the money list, ask and coverage", () =
     expect(MONEY_RESULT_RULES.return_save).toEqual({ outcomes: ["sale", "credit_redeemed", "resize_repair", "repair_received"], match: "customer" });
     expect(MONEY_RESULT_RULES.return_hotspot).toEqual({ outcomes: ["listing_live"], match: "sku" });
     expect(first.rates.returnResize).toEqual(RETURN_RATES.returnResize);
+    // The hotspot keeps its id all week (Saturday the 26th and the Monday before it), and gets a new one the next.
+    const at = (now: string) => buildMoneyList({ organizationId: ORG, timeZone: TZ, now, pace: emptyPace(), sales: [], products: none, deals: none, signals: [], leads: null, returns: returnsForMoneyList(buildReturnsDesk({ organizationId: ORG, timeZone: TZ, now, events: returnEvents(), signals: returnSignals() })), limit: 100 }).items.flatMap((i) => i.opportunities).find((o) => o.source === "return_hotspot")?.id;
+    expect(at(daysAgo(5))).toBe(hot.id);
+    expect(at(daysAgo(-3))).not.toBe(hot.id);
+    // Read with nothing open and no hotspot, both sources are available with nothing to do; not read, neither is.
+    const quiet = list({ returns: { open: [], hotspot: null, rates: RETURN_RATES } });
+    expect(quiet.sources.filter((s) => s.source.startsWith("return_")).map((s) => [s.source, s.available, s.opportunities])).toEqual([
+      ["return_save", true, 0],
+      ["return_hotspot", true, 0],
+    ]);
+    expect(list({ returns: undefined }).sources.filter((s) => s.source.startsWith("return_")).map((s) => s.available)).toEqual([false, false]);
   });
 
   it("routes returns questions to the desk and keeps the existing order", () => {
@@ -272,6 +343,7 @@ describe("the returns desk in the brief, the money list, ask and coverage", () =
     expect(intent("is the returns sync working?")).toBe("sync_health");
     expect(intent("what should we do today to make money?")).toBe("money_list");
     expect(asksReturns("returning customers this month")).toBe(false);
+    for (const q of ["what's our return on ad spend?", "how is our marketing return?", "what is the roas on meta?"]) expect(asksReturns(q), q).toBe(false);
     expect(asksWhyReturned("why is this ring coming back?")).toBe(true);
   });
 
