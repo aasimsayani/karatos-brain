@@ -11,6 +11,7 @@ import {
   createMoneyResults,
   createRetentionRunner,
   createSeasonPlan,
+  createReturnsDesk,
   createReviewDesk,
   instanceDepartments,
   readAnswer,
@@ -69,7 +70,7 @@ function viewSpecs(): ViewSpec[] {
 const RESULT_MARK_DAYS = [75, 45, 20];
 const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
 const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
-const QUESTIONS = ["Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
+const QUESTIONS = ["How are returns?", "Why is this ring coming back?", "Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
 
 /** Every fixed report, as JSON, on the clock the history was built for. */
 async function reports(memory: MemoryStore): Promise<Record<string, string>> {
@@ -99,6 +100,11 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   out["season plan thanksgiving_weekend"] = JSON.stringify(await season.report("thanksgiving_weekend"));
   out["season brief"] = JSON.stringify(await season.brief("2026-12-18"));
   out["ask Are we ready for the holidays?"] = JSON.stringify(await readAnswer({ ...sources, seasonPlanReport: (q: string) => season.forQuestion(q) }, "Are we ready for the holidays?"));
+  // The returns desk reads half a year of returns, refunds and sales and 400 days of the catalog, raw, besides the
+  // repair, store credit, reason and identity signals; never a reason's text, which retention clears.
+  const returnsDesk = createReturnsDesk(sources);
+  out["returns desk"] = JSON.stringify(await returnsDesk.report());
+  out["returns brief"] = JSON.stringify(await returnsDesk.brief());
   out["money list"] = JSON.stringify(
     await createMoneyList({
       memory,
@@ -113,6 +119,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       appointmentDesk: () => appointments.forMoneyList(),
       audiences: () => audiences.forMoneyList(),
       season: () => season.forMoneyList(),
+      returns: () => returnsDesk.forMoneyList(),
     }).list(500),
   );
   // Money list results: the list as it stood 75, 45 and 20 days back, its entries marked done then, and what
@@ -126,6 +133,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       const pastFunnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now: at, log: () => undefined });
       const pastDesk = createReviewDesk({ memory, store: new InMemoryReviewAskStore(), organizationId: ORG, timeZone: TZ, now: at });
       const pastAppointments = createAppointmentDesk({ ...then, customFunnel: () => pastFunnel.forMoneyList() });
+      const pastReturns = createReturnsDesk(then);
       const list = createMoneyList({
         memory,
         store: actions,
@@ -138,6 +146,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
         productPerformance: () => productsForMoneyList(then),
         catalogGaps: () => catalogForMoneyList(then),
         appointmentDesk: () => pastAppointments.forMoneyList(),
+        returns: () => pastReturns.forMoneyList(),
       });
       const shown = await list.list(500);
       // Everything is marked done but what the catalog asks for, which is left as the baseline.
@@ -149,8 +158,8 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   out["product performance"] = JSON.stringify(await readProductPerformance(sources, { calloutsShown: 1000 }));
   out["catalog gaps"] = JSON.stringify(await readCatalogGaps(sources, { shown: 1000 }));
   out["thresholds"] = JSON.stringify(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90));
-  for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief(sources, day));
-  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report(), appointmentReport: () => appointments.report(), audienceReport: () => audiences.report() }, q));
+  for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief({ ...sources, returns: () => returnsDesk.brief() }, day));
+  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report(), appointmentReport: () => appointments.report(), audienceReport: () => audiences.report(), returnsReport: () => returnsDesk.report() }, q));
   const views = createDashboardService({ memory, organizationId: ORG, timeZone: TZ, store: new InMemoryDashboardStore(), departments: DEPARTMENTS, now, log: () => undefined });
   for (const spec of viewSpecs()) out[`view ${spec.title}`] = JSON.stringify(await views.evaluate(spec));
   return out;
@@ -241,6 +250,13 @@ describe("durable history: reports give the same answer after retention clears p
       expect(before["audiences brief"]).toContain("biggest audiences by value this week");
       expect(before["money list"]).toContain('"source":"audience_campaign"');
       expect(before["ask Who should we email?"]).toContain('"intent":"audiences"');
+      // The returns desk too: the open return, the counter return its refund says why, and the store credit that saved it.
+      const returnsDesk = JSON.parse(before["returns desk"]!) as { open: { count: number; items: { returnId: string; reason: string | null; save: string }[] }; outcomes: { last30: { counts: { credited: number } } } };
+      expect(returnsDesk.open.items.find((o) => o.returnId === "shopify:refund:rd3")).toMatchObject({ reason: "size", save: "resize" });
+      expect(returnsDesk.open.items.find((o) => o.returnId === "square:return:rd1:u1")).toBeUndefined();
+      expect(returnsDesk.outcomes.last30.counts.credited).toBe(1);
+      expect(before["money list"]).toContain('"source":"return_save"');
+      expect(before["ask How are returns?"]).toContain('"intent":"returns"');
       // The contact details are on the profile before retention and gone after.
       const contacts = async () => audienceContacts({ events: await memory.eventsBetween(ORG, AUDIENCE_CONTACT_TYPES, "2020-01-01T00:00:00.000Z", NOW, 1000), truncated: false });
       expect((await contacts()).get("shopify:customer:au1")).toEqual({ email: "au1@example.test", phone: "212-555-0111", firstName: "Audience" });
@@ -266,6 +282,10 @@ describe("durable history: reports give the same answer after retention clears p
       const cleared = memory.events.filter((e) => e.payload.cleared === true);
       expect(cleared).toHaveLength(result!.events);
       expect(JSON.stringify(cleared.map((e) => e.payload))).not.toMatch(/example\.test|Example St|staff:7|Customer changed|Lovely service|Where is my order|requested_by/);
+      // A return's reason is kept only as its code's signal, never as text on the payload.
+      const returnsKept = (await memory.eventsBetween(ORG, ["sale.returned", "payment.refund_updated"], "2020-01-01T00:00:00.000Z", NOW, 1000)).filter((e) => e.payloadClearedAt);
+      expect(returnsKept.length).toBeGreaterThan(0);
+      expect(returnsKept.filter((e) => Object.hasOwn(e.kept ?? {}, "reason") || JSON.stringify(e).includes("too big"))).toEqual([]);
       const after = await reports(memory);
       expect((await contacts()).size).toBe(0);
       expectSame(before, after);
@@ -309,7 +329,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);

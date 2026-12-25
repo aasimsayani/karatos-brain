@@ -14,7 +14,7 @@ describe("the WooCommerce sandbox check", () => {
     try {
       const connector = woo.connector({ SANDBOX_WOOCOMMERCE_STORE_URL: "https://woo-sandbox.example.test", SANDBOX_WOOCOMMERCE_CONSUMER_KEY: key, SANDBOX_WOOCOMMERCE_CONSUMER_SECRET: secret });
       expect(connector.source).toBe("woocommerce");
-      expect(connector.writes?.map((w) => w.name)).toEqual(["update_stock", "update_product"]);
+      expect(connector.writes?.map((w) => w.name)).toEqual(["update_stock", "update_product", "create_refund"]);
       expect(() => woo.connector({ SANDBOX_WOOCOMMERCE_STORE_URL: "http://woo-sandbox.example.test", SANDBOX_WOOCOMMERCE_CONSUMER_KEY: key, SANDBOX_WOOCOMMERCE_CONSUMER_SECRET: secret })).toThrow("must start with https://");
     } finally {
       vi.unstubAllGlobals();

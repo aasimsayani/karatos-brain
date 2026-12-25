@@ -425,6 +425,7 @@ describe("GET /v1/support/status", () => {
         SEASON_LEAD_DAYS: { value: 45, default: 45, isDefault: true },
         SEASON_SHIP_DAYS: { value: 5, default: 5, isDefault: true },
         MONEY_RESULT_DAYS: { value: 14, default: 14, isDefault: true },
+        RETURN_RATE_ALERT_PERCENT: { value: 100, default: 100, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

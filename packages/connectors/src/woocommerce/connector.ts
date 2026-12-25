@@ -28,6 +28,9 @@ import { wooCommerceWebhookEvents, type WooCommerceWebhookDelivery } from "./web
 export const WOOCOMMERCE_WRITES: WriteAction[] = [
   { integration: "woocommerce", name: "update_stock", description: "Set a product's or variation's stock quantity" },
   { integration: "woocommerce", name: "update_product", description: "Update a product's details or price" },
+  // Refunds, returns and exchanges move a customer's money, so each is declared to be gated and audited, needs a named
+  // person's approval and is capped low. The returns desk only suggests a save; KaratOS never refunds or exchanges.
+  { integration: "woocommerce", name: "create_refund", description: "Refund an order's returned items or an amount", kind: "update", approval: "each", dailyCap: 5 },
 ];
 
 export const WOOCOMMERCE_STREAMS = ["products", "orders", "refunds", "customers"] as const;

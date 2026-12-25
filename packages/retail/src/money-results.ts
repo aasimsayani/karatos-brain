@@ -61,6 +61,7 @@ export const MONEY_RESULT_SIGNAL_KINDS = [
   "repair.status",
   "appraisal.completed",
   "inventory.received",
+  "sale.credit_redeemed",
 ] as const;
 /** Events outcomes are read from; each keeps what is read past retention (DURABLE_FIELDS). */
 export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated"] as const;
@@ -80,6 +81,9 @@ export const MONEY_OUTCOME_KINDS = [
   "stock_received",
   "listing_live",
   "listing_in_stock",
+  "credit_redeemed",
+  "resize_repair",
+  "repair_received",
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
 
@@ -99,6 +103,10 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   stock_received: "none",
   listing_live: "none",
   listing_in_stock: "none",
+  // The returns desk's saves: store credit spent, and a piece brought in to be resized or repaired in place of a refund.
+  credit_redeemed: "collected",
+  resize_repair: "collected",
+  repair_received: "collected",
 };
 
 /**
@@ -139,6 +147,11 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   audience_campaign: { outcomes: ["sale"], match: "none" },
   // A season gap is closed by the piece coming back in stock or going live on the website, matched by its SKU.
   season_prep: { outcomes: ["stock_received", "listing_live"], match: "sku" },
+  // A return saved: the same customer's exchange order, store credit spent, or a resize or repair brought in. A refund
+  // is never an outcome, so a return that stays refunded doesn't count.
+  return_save: { outcomes: ["sale", "credit_redeemed", "resize_repair", "repair_received"], match: "customer" },
+  // A return hotspot's listing fixed: a new live version of the piece's listing on the website.
+  return_hotspot: { outcomes: ["listing_live"], match: "sku" },
 };
 
 /** The key a record kind is matched by, in an outcome's keys; kinds not named here are matched by the customer. */
@@ -189,6 +202,8 @@ const DAY_MS = 86_400_000;
 const WON_WORDS: ReadonlySet<string> = new Set(["closedwon", "won"]);
 const CANCELLED_WORDS: ReadonlySet<string> = new Set(["cancelled", "canceled", "voided", "void", "refunded"]);
 const WEBSITES: ReadonlySet<string> = new Set(CATALOG_WEBSITES);
+/** Words in a repair ticket's work or item that make it a resize. */
+const RESIZE_WORDS: ReadonlySet<string> = new Set(["size", "sizing", "sized", "resize", "resized", "resizing", "sizer"]);
 
 const byTime = <T extends { at: number; id: string }>(a: T, b: T) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
@@ -335,6 +350,25 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
     out.push({ kind: "repair_collected", ref: `repair:${s.subject.id}`, at, cents: t?.cents ?? 0, keys: [`repair_ticket:${s.subject.id}`], customers: t?.customer ? [t.customer] : [] });
   }
 
+  // Store credit spent: the same money as its sale, so it shares the sale's id and is credited once.
+  for (const { s, at } of sortedSignals(input.signals, "sale.credit_redeemed")) {
+    const v = value<{ saleId?: unknown; customerId?: unknown; amountCents?: unknown }>(s);
+    const cents = nonNegInt(v.amountCents);
+    const saleId = str(v.saleId);
+    if (cents === null || !saleId) continue;
+    out.push({ kind: "credit_redeemed", ref: `order:${saleId}`, at, cents, keys: [`order:${saleId}`], customers: strings([v.customerId]) });
+  }
+
+  // Pieces brought in for a resize or a repair, at their estimate: a return's save when it stands in for a refund.
+  const opened = new Set<string>();
+  for (const { s, at } of sortedSignals(input.signals, "repair.ticket")) {
+    if (opened.has(s.subject.id)) continue;
+    opened.add(s.subject.id);
+    const v = value<{ customerId?: unknown; estimateCents?: unknown; work?: unknown; itemDescription?: unknown }>(s);
+    const resize = hasWord(`${str(v.work) ?? ""} ${str(v.itemDescription) ?? ""}`, RESIZE_WORDS);
+    out.push({ kind: resize ? "resize_repair" : "repair_received", ref: `repair_in:${s.subject.id}`, at, cents: nonNegInt(v.estimateCents) ?? 0, keys: [`repair_ticket:${s.subject.id}`], customers: strings([v.customerId]) });
+  }
+
   // Appraisals done.
   for (const { s, at } of sortedSignals(input.signals, "appraisal.completed")) {
     out.push({ kind: "appraisal_done", ref: `appraisal:${s.subject.id}`, at, cents: 0, keys: [`appraisal:${s.subject.id}`], customers: strings([value(s).customerId]) });
@@ -467,9 +501,14 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
   return customer ? [`sku:${r.recordId}`, customer] : null;
 }
 
-/** The cents an outcome credits to a record: a piece's own line for an entry about one piece, else the whole outcome. */
-function creditedCents(r: Pick<MoneyResultRecord, "source" | "recordId">, o: MoneyOutcome): number {
+/**
+ * The cents an outcome credits to a record: a piece's own line for an entry about one piece; for a return saved, the
+ * refund it kept (an exchange's or a credit's amount up to the refund, the whole refund for a resize or repair, since the
+ * customer keeps the piece); else the whole outcome.
+ */
+function creditedCents(r: Pick<MoneyResultRecord, "source" | "recordId" | "baseCents">, o: MoneyOutcome): number {
   if (o.kind === "sale" && (r.source === "product_push" || r.source === "back_in_stock")) return o.skuCents?.[r.recordId] ?? 0;
+  if (r.source === "return_save") return o.kind === "resize_repair" || o.kind === "repair_received" ? r.baseCents : Math.min(o.cents, r.baseCents);
   return o.cents;
 }
 

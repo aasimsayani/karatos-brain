@@ -25,6 +25,7 @@ import {
   type AppointmentDesk,
   type Audiences,
   type SeasonPlan,
+  type ReturnsDesk,
   type MoneyResults,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
@@ -64,6 +65,8 @@ export interface AskSources extends BriefSources {
   audienceReport?: () => Promise<Audiences>;
   /** The season plan for the peak a question names, or the next one, for "are we ready for Valentine's?". Absent: the answer says there is none. */
   seasonPlanReport?: (question: string) => Promise<SeasonPlan>;
+  /** The returns desk as of now, for "how are returns?". Absent: the answer says there is none. */
+  returnsReport?: () => Promise<ReturnsDesk>;
   /** Money list results as of now, for "what did the money list bring in?". Absent: the answer says there are none. */
   moneyResultsReport?: () => Promise<MoneyResults>;
 }
@@ -141,6 +144,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "appointments") {
     const appointments = sources.appointmentReport ? await sources.appointmentReport() : undefined;
     return answerQuestion(question, route, { ...data, ...(appointments ? { appointments } : {}) });
+  }
+  if (intent === "returns") {
+    const returns = sources.returnsReport ? await sources.returnsReport() : undefined;
+    return answerQuestion(question, route, { ...data, ...(returns ? { returns } : {}) });
   }
   if (intent === "audiences") {
     const audiences = sources.audienceReport ? await sources.audienceReport() : undefined;

@@ -43,6 +43,7 @@ export * from "./review-desk.js";
 export * from "./appointment-desk.js";
 export * from "./audiences.js";
 export * from "./season-plan.js";
+export * from "./returns-desk.js";
 export * from "./durable-history.js";
 export * from "./coverage.js";
 export {

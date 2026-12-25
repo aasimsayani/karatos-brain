@@ -388,5 +388,16 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   attentive("a1", { contactRef: "attentive_subscriber:au6" });
   attentive("a2", { customerRefs: [au(7)] });
 
+  // ---------------------------------------------------------------------------
+  // The returns desk: a counter return that says why only on its refund (as Square does: the return names its refund
+  // order, which the refund names), saved when the customer spends the store credit on another piece; and an online
+  // return whose reason is text, still open.
+  push("square", "sale.completed", ago(14), { saleId: "square:order:rd1", customerId: "square:customer:rd1", channel: "store", lines: [{ sku: "PEND-3", quantity: 1, unitPriceCents: 40_000, discountCents: 0 }], totalCents: 40_000, payments: [{ method: "card", amountCents: 40_000 }] });
+  push("square", "sale.returned", ago(6), { saleId: "square:order:rd1", returnId: "square:return:rd1:u1", orderId: "square:order:rd1-return", lines: [{ sku: "PEND-3", quantity: 1, refundCents: 40_000 }] });
+  push("square", "payment.refund_updated", ago(6), { refundId: "square:refund:rd1", orderId: "square:order:rd1-return", amountCents: 40_000, status: "completed", reason: "gift" });
+  push("square", "sale.completed", ago(4), { saleId: "square:order:rd2", customerId: "square:customer:rd1", channel: "store", lines: [{ sku: "EAR-4", quantity: 1, unitPriceCents: 30_000, discountCents: 0 }], totalCents: 30_000, payments: [{ method: "gift_card", amountCents: 30_000 }] });
+  push("shopify", "sale.completed", ago(16), { saleId: "shopify:order:rd3", customerId: "shopify:customer:rd3", channel: "online", lines: [{ sku: "RING-1", quantity: 2, unitPriceCents: 45_000, discountCents: 0 }], totalCents: 90_000, payments: [{ method: "card", amountCents: 90_000 }] });
+  push("shopify", "sale.returned", ago(2), { saleId: "shopify:order:rd3", returnId: "shopify:refund:rd3", lines: [{ sku: "RING-1", quantity: 1, refundCents: 45_000 }], reason: "Ring was too big" });
+
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }

@@ -30,6 +30,7 @@ import type { MoneyResultsService } from "./money-results.js";
 import type { ReviewDeskService } from "./review-desk.js";
 import type { AppointmentDeskService } from "./appointment-desk.js";
 import { AudienceExportLimitError, coverAudienceSegments, type AudiencesService } from "./audiences.js";
+import type { ReturnsDeskService } from "./returns-desk.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
@@ -180,6 +181,13 @@ export interface BrainAppOptions {
    * nothing is ordered, listed or sent. Without it the route answers 503. See docs/season-plan.md.
    */
   season?: SeasonPlanService;
+  /**
+   * The returns desk at GET /v1/returns, a Returns section in the daily brief (when there are open returns or a
+   * hotspot), the money list's return_save and return_hotspot entries and "how are returns?" in /v1/ask. Read-only:
+   * KaratOS never refunds, exchanges or messages anyone. Instance key only. Without it the route answers 503. See
+   * docs/returns-desk.md.
+   */
+  returns?: ReturnsDeskService;
   /**
    * Marketing return's settings, for GET /v1/marketing/return, the brief's marketing section, marketing questions to
    * /v1/ask and the spend-without-sales rule: MARKETING_NO_SALES_DAYS, and the store's hours for the weekly brief day.
@@ -702,6 +710,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/reviews$/, async () => [200, await ops.reviews()]],
     // Instance key only: it is worked out from the store's own bookings, sales, quotes, repairs and leads.
     ["GET", /^\/v1\/appointments$/, async () => [200, await ops.appointments()]],
+    // Instance key only: it is worked out from the store's own returns, refunds, sales and repairs.
+    ["GET", /^\/v1\/returns$/, async () => [200, await ops.returns()]],
     // Instance key only, never the support key: an export carries customers' contact details. Each export is audited.
     ["GET", /^\/v1\/audiences$/, async () => [200, await ops.audiences()]],
     ["GET", /^\/v1\/audiences\/([^/]+)\/export\.csv$/, async (_req, [id], url) => exportAudience(options, idFrom(id!), url.searchParams.get("by"))],
@@ -851,6 +861,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.appointments ? { appointmentReport: () => options.appointments!.report() } : {}),
     ...(options.audiences ? { audienceReport: () => options.audiences!.report() } : {}),
     ...(options.season ? { seasonPlanReport: (question: string) => options.season!.forQuestion(question) } : {}),
+    ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
     catalogReport: () => readCatalogGaps(catalogSources()),
@@ -916,6 +927,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.appointments ? { appointments: (day: string) => options.appointments!.brief(day) } : {}),
           ...(options.audiences ? { audiences: (day: string) => options.audiences!.brief(day) } : {}),
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
+          ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
           catalog: () => readBriefCatalog(catalogSources(at)),
@@ -1017,6 +1029,16 @@ export function brainOperations(options: BrainAppOptions) {
      * against the period before, and the consults to rebook, follow up and prepare for. Read-only: nothing is booked,
      * cancelled or sent.
      */
+    /**
+     * The returns desk: open returns with their best save and its value, return rates by product, category, channel and
+     * reason over the last 30 and 90 days against the period before, the hotspots, and what came of the returns.
+     * Read-only: nothing is refunded, exchanged or sent.
+     */
+    async returns() {
+      if (!options.returns) throw new HttpError(503, "the returns desk isn't set up on this instance");
+      const [returns, coverage] = await Promise.all([options.returns.report(), feed("returns")]);
+      return { returns: coverReport(returns, coverage, COVERAGE_ZERO_TEXT.returns), ...(coverage ? { coverage } : {}) };
+    },
     /**
      * Audiences: the store's own customers in campaign segments, each with its size, value, campaign theme, send window
      * and later campaigns' results, and the latest exports. KaratOS sends nothing.

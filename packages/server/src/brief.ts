@@ -24,6 +24,7 @@ import {
   type BriefAppointments,
   type BriefAudiences,
   type BriefSeasonPlan,
+  type BriefReturns,
   type BriefMoneyResults,
   type InstanceCoverage,
 } from "@karatos/retail";
@@ -106,6 +107,11 @@ export interface BriefSources {
    */
   season?: (day: string) => Promise<BriefSeasonPlan | null>;
   /**
+   * The returns desk's Returns section: open returns to save and the worst hotspot. Null when there are none. Absent: no
+   * Returns section. One that fails leaves it out and is logged.
+   */
+  returns?: () => Promise<BriefReturns | null>;
+  /**
    * Money list results' weekly "What the money list brought in" for a brief's day: on the store's first open day of the
    * week, when anything marked done in the last 7 days settled or was credited. Absent: no such section. One that
    * fails leaves it out and is logged.
@@ -141,7 +147,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, moneyResults, coverage] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, moneyResults, returns, coverage] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -221,6 +227,12 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    sources.returns
+      ? sources.returns().catch((error: unknown) => {
+          console.error(`brief ${date}: the returns desk couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
+          return null;
+        })
+      : null,
     sources.coverage
       ? sources.coverage().catch((error: unknown) => {
           console.error(`brief ${date}: coverage couldn't be read (${error instanceof Error ? error.name : "unknown error"}), so sections are shown as worked out`);
@@ -252,6 +264,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(audiences ? { audiences } : {}),
     ...(season ? { season } : {}),
     ...(moneyResults ? { moneyResults } : {}),
+    ...(returns ? { returns } : {}),
     ...(coverage ? { coverage } : {}),
   });
 }

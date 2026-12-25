@@ -27,6 +27,8 @@ Each source has one kind of outcome, matched by customer identity, or by the rec
 | `review_ask` | A review posted by the customer | The customer | None |
 | `review_reply` | A reply to the review | The review | None |
 | `consult_rebook` | A new booking by the customer. The booking that was missed never counts | The customer | None |
+| `return_save` | The same customer's exchange order (any purchase but the returned sale), store credit spent on a sale, or a piece brought in for a resize or repair. A refund is never an outcome, so a return that stays refunded doesn't count | The customer | Collected: an exchange's or a credit's amount up to the refund at risk, and the whole refund for a resize or repair, since the customer keeps the piece |
+| `return_hotspot` | The piece's listing live on the website again (a new live version) | The SKU | None |
 | `audience_campaign` | Not followed here: the entry is a whole segment, not one customer or record, so it isn't kept as shown and never counts as an action that didn't work. [Audiences](audiences.md) measure what a campaign to the segment brought in, from the sends | None | None |
 | `season_prep` | Stock received for the piece (or its storefront count going up), or the piece live on the website: whichever closes the gap | The SKU | None |
 

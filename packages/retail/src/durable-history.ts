@@ -11,6 +11,7 @@ import { APPOINTMENT_EVENT_TYPES } from "./appointment-desk.js";
 import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, AUDIENCE_PRODUCT_TYPES, AUDIENCE_RETURN_TYPES, AUDIENCE_SEND_TYPES, AUDIENCE_TICKET_TYPES } from "./audiences.js";
 import { MONEY_RESULT_EVENT_TYPES } from "./money-results.js";
 import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_TYPES } from "./season-plan.js";
+import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./returns-desk.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -36,12 +37,13 @@ import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_
  * hold. Never a person's name, an email address, a phone number, an address,
  * a note or a message. A sale keeps its lines and where its visit came from
  * (already reduced to tags and host names by the storefront connector), not
- * its payments or salesperson; a CRM deal keeps its amount, stage and dates,
+ * its payments or salesperson (store credit spent is kept as a signal); a CRM deal keeps its amount, stage and dates,
  * not its name, which people often write a customer's name into. A review
  * keeps its rating, platform, whether and when the store replied, and the
  * keyed customer references it links, never its text, title, reviewer or
  * photos; a help desk ticket keeps its status and keyed references, never
- * its subject or messages. A booking keeps its id, system, kind and type name
+ * its subject or messages. A return keeps its pieces, units and refund; its
+ * reason is kept only as a code, in a signal. A booking keeps its id, system, kind and type name
  * (which the booking connectors keep only when it names no person), status,
  * times, whether and how it was moved, and its keyed customer references,
  * never a name, an email address, a phone number or an answer. Everything
@@ -67,7 +69,9 @@ export const DURABLE_FIELDS: KeepPolicy = {
   // Sales pace, the brief, ask, views, thresholds and marketing return (which credits online orders by attribution).
   "sale.completed": ["saleId", "customerId", "channel", "totalCents", SALE_LINE, ATTRIBUTION],
   // The brief, ask and views: what each return refunded.
-  "sale.returned": ["saleId", { field: "lines", fields: ["refundCents"] }],
+  // The returns desk: which return, of which order, and the pieces and units that came back. Never its reason's text:
+  // the reason's code is a signal, which outlasts retention.
+  "sale.returned": ["saleId", "returnId", "orderId", { field: "lines", fields: ["sku", "quantity", "refundCents"] }],
   // Sales pace's stock, the money list's pieces (bridal anniversaries, back in stock), product performance's catalog
   // (which product and variant a GA4 item is, whether a storefront still lists it, its category and metal): catalog
   // facts and stock readings.
@@ -137,6 +141,7 @@ export const DURABLE_FIELDS: KeepPolicy = {
   // The review desk: ratings, platforms and replies (never a review's text or reviewer), and refunds and help desk
   // tickets that keep a customer off the ask list, by their keyed references.
   "review.updated": ["reviewId", "publisher", "rating", "awaitingReply", "repliedAt", "publishedAt", "published", "hidden", "status", "customerRefs"],
+  // (The returns desk reads a refund's reason from its code's signal, never from the payload, which may be text.)
   "payment.refund_updated": ["orderId", "saleId", "customerId", "status"],
   "communication.ticket_updated": ["ticketId", "status", "spam", "trashed", "satisfactionScore", "satisfaction", "customerRefs", "requester"],
   // Audiences: which campaigns went to which audience and when (Mailchimp), who is in each audience by keyed reference,
@@ -192,6 +197,9 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...SEASON_CATALOG_TYPES,
     ...SEASON_AD_TYPES,
     ...SEASON_EMAIL_TYPES,
+    ...RETURN_EVENT_TYPES,
+    ...RETURN_SALE_TYPES,
+    ...RETURN_PRODUCT_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

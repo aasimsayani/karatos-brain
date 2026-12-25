@@ -305,7 +305,7 @@ describe("the money list: a realistic store", () => {
     expect(by.abandoned_checkout).toMatchObject({ available: true, opportunities: 1, valueCents: 60_000 });
     expect(by.lead_follow_up).toMatchObject({ available: true, opportunities: 0, valueCents: 0 });
     // Every source but the custom deal funnel's, which this store doesn't hand in.
-    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote", "review_ask", "review_reply", "product_push", "product_restock", "catalog_unlisted", "catalog_sold_out_online", "consult_rebook", "consult_follow_up", "audience_campaign", "season_prep"]);
+    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote", "review_ask", "review_reply", "product_push", "product_restock", "catalog_unlisted", "catalog_sold_out_online", "consult_rebook", "consult_follow_up", "audience_campaign", "season_prep", "return_save", "return_hotspot"]);
     expect(list.text.split("\n")[0]).toBe("Money list for 2026-12-18: 11 actions worth about $10,011.00 in expected value.");
     expect(list.text).toContain("1. customer pos_customer:dev: about $3,600.00 (pickup reminder due 2027-01-14).");
   });

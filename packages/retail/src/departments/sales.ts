@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { returnReasonOf } from "@karatos/core";
 import type { DepartmentModule } from "../department.js";
 import { ASSUMPTIONS, dollars, entityFrom, estimate, extractor, recommend, signalFrom, value } from "../department.js";
 
@@ -72,11 +73,25 @@ export const sales: DepartmentModule = {
               amountCents: pay.amountCents,
             }),
           );
-        return [...lines, ...customer, ...cash];
+        // Store credit (a gift card) spent on the sale: the returns desk's and money list results' credit redeemed.
+        const credit = p.payments
+          .filter((pay) => pay.method === "gift_card")
+          .map((pay, i) =>
+            signalFrom(event, "sale.credit_redeemed", { kind: "order", id: `${p.saleId}#credit${i}` }, {
+              saleId: p.saleId,
+              customerId: p.customerId ?? null,
+              amountCents: pay.amountCents,
+            }),
+          );
+        return [...lines, ...customer, ...cash, ...credit];
       }
       if (event.type === "sale.returned") {
         const p = SaleReturned.parse(event.payload);
-        return p.lines.map((line, part) =>
+        // Why it came back, as a code only: the reason's text can name a person and isn't kept past retention, the
+        // code is, so the returns desk reads the same reason before and after.
+        const code = returnReasonOf(p.reason);
+        const why = code ? [signalFrom(event, "sale.return_reason", { kind: "return", id: p.returnId }, { returnId: p.returnId, saleId: p.saleId, reason: code })] : [];
+        return [...why, ...p.lines.map((line, part) =>
           signalFrom(
             event,
             "sale.return_line",
@@ -84,7 +99,17 @@ export const sales: DepartmentModule = {
             { sku: line.sku, quantity: line.quantity, refundCents: line.refundCents, reason: p.reason ?? null },
             { part },
           ),
-        );
+        )];
+      }
+      if (event.type === "payment.refund_updated") {
+        // A refund that says why (Square, WooCommerce): the reason's code, by the order or sale it refunded.
+        const p = event.payload;
+        const code = returnReasonOf(p.reason);
+        const orderId = typeof p.orderId === "string" && p.orderId ? p.orderId : null;
+        const saleId = typeof p.saleId === "string" && p.saleId ? p.saleId : null;
+        const on = orderId ?? saleId;
+        if (!code || !on) return [];
+        return [signalFrom(event, "payment.refund_reason", { kind: "order", id: on }, { orderId, saleId, reason: code })];
       }
       return [];
     }),

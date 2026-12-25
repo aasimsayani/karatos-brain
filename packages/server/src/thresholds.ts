@@ -52,6 +52,12 @@ import {
   SEASON_REORDER_DAYS,
   seasonOrderLeads,
   type SeasonEvent,
+  RETURN_EVENT_TYPES,
+  RETURN_MIN_VOLUME,
+  RETURN_RATE_ALERT_PERCENT,
+  RETURN_RATE_ALERT_PERCENT_RANGE,
+  RETURN_SALE_TYPES,
+  returnRateExcessSample,
   AUDIENCE_HISTORY_DAYS,
   AUDIENCE_SEND_TYPES,
   campaignGaps,
@@ -104,6 +110,7 @@ export const CALIBRATED_SETTINGS = [
   "AUDIENCE_COOLDOWN_DAYS",
   "SEASON_LEAD_DAYS",
   "MONEY_RESULT_DAYS",
+  "RETURN_RATE_ALERT_PERCENT",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -173,6 +180,8 @@ export interface ThresholdSettings {
   seasonCalendar?: readonly SeasonEvent[];
   /** MONEY_RESULT_DAYS. Absent: 14. */
   moneyResultDays?: number;
+  /** RETURN_RATE_ALERT_PERCENT. Absent: 100. */
+  returnRateAlertPercent?: number;
   /** Days from each money list mark in [from, to) to its first outcome (see money-results.ts). Absent: none. */
   moneyResultLags?: (from: string, to: string) => Promise<readonly number[]>;
 }
@@ -749,6 +758,8 @@ export interface ThresholdInput {
   appointmentEvents?: readonly StoredEvent[];
   /** Campaign sends (Mailchimp campaigns and audience members, Attentive messages) from before the period to now, for AUDIENCE_COOLDOWN_DAYS. Absent: none. */
   campaignEvents?: readonly StoredEvent[];
+  /** Returns, refunds and sales in the period, for RETURN_RATE_ALERT_PERCENT. Absent: none. */
+  returnEvents?: readonly StoredEvent[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -1167,6 +1178,25 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // How far above the store's own return rate its pieces run: a hotspot line below most of them flags pieces that are
+  // only ordinary for this store, so the suggestion flags only the top tenth.
+  const excess = returnRateExcessSample(input.returnEvents ?? [], [], from, new Date(Date.parse(to) + 1).toISOString(), now);
+  suggestions.push(
+    suggestion({
+      setting: "RETURN_RATE_ALERT_PERCENT",
+      unit: "percent",
+      current: settings.returnRateAlertPercent ?? RETURN_RATE_ALERT_PERCENT,
+      sample: excess,
+      judged: excess,
+      raises: (above, limit) => above >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), RETURN_RATE_ALERT_PERCENT_RANGE),
+      shown: (n) => Math.round(n * 10) / 10,
+      what: "pieces flagged as returns hotspots",
+      basis: `For each SKU with ${RETURN_MIN_VOLUME} or more units sold in the period, how far its return rate (units returned over units sold) runs above the store's own, in percent, among those above it; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from ${RETURN_RATE_ALERT_PERCENT_RANGE.min} to ${RETURN_RATE_ALERT_PERCENT_RANGE.max}, so only the tenth of pieces furthest above the store's rate are hotspots.`,
+      tooFew: "pieces with 5 or more sold and a return rate above the store's",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -1198,7 +1228,7 @@ export async function readThresholdSuggestions(
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
   const timeZone = settings.storeHours.timeZone;
-  const [sales, first, ads, reviews, reviewOrders, stock, appointments, campaigns] = memory.eventsBetween
+  const [sales, first, ads, reviews, reviewOrders, stock, appointments, campaigns, returns] = memory.eventsBetween
     ? await Promise.all([
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, dayBounds(addDays(period.startDay, -7 * PACE_BASELINE_WEEKS), timeZone).from, period.to, THRESHOLD_SIGNAL_LIMIT),
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, new Date(0).toISOString(), period.to, 1),
@@ -1212,8 +1242,10 @@ export async function readThresholdSuggestions(
         memory.eventsBetween(organizationId, APPOINTMENT_EVENT_TYPES, new Date(Date.parse(period.from) - APPOINTMENT_HISTORY_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
         // Campaign sends and the audience members they went to, which a sync may have seen long before.
         memory.eventsBetween(organizationId, AUDIENCE_SEND_TYPES, new Date(Date.parse(period.from) - AUDIENCE_HISTORY_DAYS * DAY_MS).toISOString(), period.to, THRESHOLD_SIGNAL_LIMIT),
+        // Returns, the refunds that say why and the sales in the period, for each piece's return rate.
+        memory.eventsBetween(organizationId, [...RETURN_EVENT_TYPES, ...RETURN_SALE_TYPES], period.from, new Date(Date.parse(period.to) + 1).toISOString(), THRESHOLD_SIGNAL_LIMIT),
       ])
-    : [[], [], [], [], [], [], [], []];
+    : [[], [], [], [], [], [], [], [], []];
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
@@ -1230,12 +1262,13 @@ export async function readThresholdSuggestions(
     reviewEvents: reviews.filter((e) => e.organizationId === organizationId),
     appointmentEvents: appointments.filter((e) => e.organizationId === organizationId),
     campaignEvents: campaigns.filter((e) => e.organizationId === organizationId),
+    returnEvents: returns.filter((e) => e.organizationId === organizationId),
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, reviews, reviewOrders, stock, appointments, campaigns].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, sales, ads, reviews, reviewOrders, stock, appointments, campaigns, returns].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

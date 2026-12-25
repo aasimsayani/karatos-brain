@@ -420,8 +420,8 @@ describe("Square normalization", () => {
     const events = squareOrderEvents(returned, ctx()).filter((e) => e.type === "sale.returned");
     const orderId = String(returned.id);
     expect(events.map((e) => [e.idempotencyKey, e.payload])).toEqual([
-      [`square:return:${orderId}:ret-1`, { saleId: `square:order:${id("ORDER", 1)}`, returnId: `square:return:${orderId}:ret-1`, lines: [{ sku: "SKU-TEST-0001", quantity: 1, refundCents: 5_000 }] }],
-      [`square:return:${orderId}:ret-2`, { saleId: `square:order:${orderId}`, returnId: `square:return:${orderId}:ret-2`, lines: [{ sku: `square-variation-${id("VAR", 7)}`, quantity: 2, refundCents: 9_000 }] }],
+      [`square:return:${orderId}:ret-1`, { saleId: `square:order:${id("ORDER", 1)}`, returnId: `square:return:${orderId}:ret-1`, orderId: `square:order:${orderId}`, lines: [{ sku: "SKU-TEST-0001", quantity: 1, refundCents: 5_000 }] }],
+      [`square:return:${orderId}:ret-2`, { saleId: `square:order:${orderId}`, returnId: `square:return:${orderId}:ret-2`, orderId: `square:order:${orderId}`, lines: [{ sku: `square-variation-${id("VAR", 7)}`, quantity: 2, refundCents: 9_000 }] }],
     ]);
     expect(squareOrderEvents({ ...returned, state: "OPEN" }, ctx()).map((e) => e.type)).toEqual(["order.updated"]);
   });
@@ -456,7 +456,7 @@ describe("Square normalization", () => {
     expect(squareRefundEvent(refund!, ctx())).toMatchObject({
       idempotencyKey: `square:refund:${id("REFUND", 1)}:COMPLETED`,
       occurredAt: "2026-01-01T11:00:00.000Z",
-      payload: { refundId: `square:refund:${id("REFUND", 1)}`, chargeId: `square:payment:${id("PAY", 1)}`, orderId: `square:order:${id("RETURN", 1)}`, amountCents: 5_000, currency: "usd", status: "completed", reason: null },
+      payload: { refundId: `square:refund:${id("REFUND", 1)}`, chargeId: `square:payment:${id("PAY", 1)}`, orderId: `square:order:${id("RETURN", 1)}`, amountCents: 5_000, currency: "usd", status: "completed", reason: "changed_mind" },
     });
     expect([squarePaymentEvent({ id: "" }, ctx()), squareRefundEvent({ id: 5 }, ctx())]).toEqual([null, null]);
     expect(squarePaymentEvent({ id: "P1" }, ctx())!.payload).toEqual({ chargeId: "square:payment:P1", status: null, paid: false, captured: false, amountCents: null, capturedCents: 0, refundedCents: 0, method: "other", cardBrand: null });
@@ -750,7 +750,7 @@ describe("Square sync", () => {
     const c = connector(squareDocMock(seller()));
     expect(c.writes).toBe(SQUARE_WRITES);
     const audit = await assertWritesRefused(c);
-    expect(audit.map((a) => a.action)).toEqual(["adjust_inventory", "update_catalog_item"]);
+    expect(audit.map((a) => a.action)).toEqual(["adjust_inventory", "update_catalog_item", "refund_payment"]);
     expect(c).not.toHaveProperty("write");
   });
 });

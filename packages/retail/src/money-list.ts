@@ -13,6 +13,7 @@ import { CATALOG_RATES, type CatalogGap, type CatalogRate } from "./catalog-gaps
 import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from "./appointment-desk.js";
 import type { AudienceForMoneyList } from "./audiences.js";
 import type { SeasonForMoneyList } from "./season-plan.js";
+import { RETURN_RATES, type ReturnRateName, type ReturnsForMoneyList } from "./returns-desk.js";
 import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
 /**
@@ -139,6 +140,7 @@ export type MoneyRateName =
   | "consultClose"
   | "audienceCampaign"
   | "seasonPrep"
+  | ReturnRateName
   | CustomRateName
   | ReviewRateName;
 
@@ -163,6 +165,7 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   audienceCampaign: { rate: 0.03, label: "of customers in an audience sent its campaign buy", from: "default" },
   // The season plan's gaps: a planning figure for how much of the season sales a gap puts at risk closing it keeps.
   seasonPrep: { rate: 0.5, label: "of the season sales a gap puts at risk are kept by closing it before the window opens", from: "default" },
+  ...RETURN_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
   depositCollect: CUSTOM_FUNNEL_RATES.depositCollect,
   reviewAsk: REVIEW_RATES.reviewAsk,
@@ -203,6 +206,8 @@ export const MONEY_SOURCES = [
   "consult_follow_up",
   "audience_campaign",
   "season_prep",
+  "return_save",
+  "return_hotspot",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -385,6 +390,11 @@ export interface MoneyListInput {
    * no gaps, or without a season plan. One entry a gap, a piece and a peak.
    */
   season?: SeasonForMoneyList | null;
+  /**
+   * The returns desk's open returns to save and its worst hotspot, with the rates they were valued with (see
+   * returns-desk.ts), or null (or absent) when no sale or return has come in.
+   */
+  returns?: ReturnsForMoneyList | null;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
@@ -1215,6 +1225,49 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // The returns desk: each open return, keyed by the return, so one marked done stays done; and the worst hotspot, keyed
+  // by its SKU and the week, so a listing marked fixed comes back only if the piece is still coming back the week after.
+  if (input.returns !== undefined) {
+    seen("return_save");
+    seen("return_hotspot");
+  }
+  if (input.returns) {
+    for (const [name, r] of Object.entries(input.returns.rates)) rates[name as ReturnRateName] = { ...r };
+    for (const o of input.returns.open) {
+      drafts.push({
+        source: "return_save",
+        key: o.id,
+        record: { kind: "return", id: o.returnId, system: o.system },
+        customerRef: o.customerRef,
+        why: o.why,
+        nextStep: o.nextStep,
+        baseCents: o.valueAtRiskCents,
+        baseLabel: "refund at risk",
+        rateName: o.rateName,
+        dueAt: Date.parse(o.dueAt),
+        words: { overdue: "save window closed", due: "save it by", open: "" },
+        eventIds: o.eventIds,
+      });
+    }
+    const h = input.returns.hotspot;
+    if (h) {
+      drafts.push({
+        source: "return_hotspot",
+        key: `${h.sku}:${weekStartOf(today)}`,
+        record: { kind: "product", id: h.sku, system: null },
+        customerRef: null,
+        why: h.why,
+        nextStep: h.nextStep,
+        baseCents: h.refundCents,
+        baseLabel: "refunded in 90 days",
+        rateName: "returnListingFix",
+        dueAt: null,
+        words: { overdue: "", due: "", open: "no due date: fix the listing this week" },
+        eventIds: h.eventIds,
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1377,6 +1430,8 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   consult_follow_up: "a sale or an accepted quote",
   audience_campaign: "a sale from the audience, as audiences measure it",
   season_prep: "stock received or a live listing",
+  return_save: "an exchange order, a resize or repair, or store credit spent",
+  return_hotspot: "the listing updated",
 };
 
 /** A short phrase for each source, used when one customer has more than one. */
@@ -1408,6 +1463,8 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   consult_follow_up: "a kept consult to follow up",
   audience_campaign: "an audience to send a campaign to",
   season_prep: "a top seller to restock or list before the season",
+  return_save: "a return to save",
+  return_hotspot: "a piece that keeps coming back",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1439,6 +1496,8 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   consult_follow_up: "the appointment desk: kept consults (not repair drop-offs) 2 to 30 days ago with no quote, sale, answer from the store or later booking, less those the custom deal funnel follows up",
   audience_campaign: "audiences: the biggest segment by value, one entry a week to send its campaign; valued at its members' bases times its rate",
   season_prep: "the season plan: last season's top movers that are out of stock, short of cover for the season or not live online, the 10 worth the most, while the next peak is within SEASON_LEAD_DAYS",
+  return_save: "the returns desk: sale.returned from the last 30 days with no exchange, store credit spent or repair from the same customer yet, valued at the refund times the save rate for its reason",
+  return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",
 };
 
 /** The latest version of each record, by its id field. */

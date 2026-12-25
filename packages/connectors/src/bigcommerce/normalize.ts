@@ -17,6 +17,7 @@
  * Only what the departments use is kept. No names, email addresses, phone
  * numbers, addresses, IP addresses, customer messages or staff notes.
  */
+import { returnReasonCode } from "@karatos/core";
 
 export type BigCommerceRecord = Record<string, unknown>;
 
@@ -206,11 +207,14 @@ export function bigCommerceOrderEvents(order: BigCommerceRecord, products: BigCo
       });
     // Refunds of shipping, handling or a goodwill amount have no product lines; the order's status records them.
     if (!returned.length) continue;
+    const reason = returnReasonCode(refund.reason);
     events.push(
       event(`refund:${refundId}`, "sale.returned", bigCommerceTime(refund.created), ctx.receivedAt, {
         saleId: orderId,
         returnId: bigCommerceRef("refund", refundId),
         lines: returned,
+        // The refund's reason is free text staff type, so only its code is kept.
+        ...(reason ? { reason } : {}),
       }),
     );
   }

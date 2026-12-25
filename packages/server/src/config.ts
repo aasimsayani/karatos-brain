@@ -62,6 +62,8 @@ import {
   SEASON_SHIP_DAYS,
   SEASON_SHIP_DAYS_RANGE,
   parseSeasonEvents,
+  RETURN_RATE_ALERT_PERCENT,
+  RETURN_RATE_ALERT_PERCENT_RANGE,
   MONEY_RESULT_DAYS,
   MONEY_RESULT_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
@@ -298,6 +300,8 @@ export const InstanceConfigSchema = z
    * peak), graduation=05-20 moves a built-in one. Empty: the built-in calendar. See docs/season-plan.md#the-calendar.
    */
   SEASON_EVENTS: z.string().default("").transform(readWith(parseSeasonEvents)),
+  /** Percent, 25 to 400, above the store's own return rate at which a SKU (5 or more sold in 90 days) is a returns hotspot. See docs/returns-desk.md. */
+  RETURN_RATE_ALERT_PERCENT: z.coerce.number().int().min(RETURN_RATE_ALERT_PERCENT_RANGE.min).max(RETURN_RATE_ALERT_PERCENT_RANGE.max).default(RETURN_RATE_ALERT_PERCENT),
   /** Days, 1 to 60, after a money list entry is marked done within which its outcome (a sale, a payment, an accepted quote, a booking) is credited to it. See docs/money-list-results.md. */
   MONEY_RESULT_DAYS: z.coerce.number().int().min(MONEY_RESULT_DAYS_RANGE.min).max(MONEY_RESULT_DAYS_RANGE.max).default(MONEY_RESULT_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
@@ -595,6 +599,7 @@ export type TunableSetting =
   | "SEASON_LEAD_DAYS"
   | "SEASON_SHIP_DAYS"
   | "MONEY_RESULT_DAYS"
+  | "RETURN_RATE_ALERT_PERCENT"
   | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
@@ -637,6 +642,7 @@ export function instanceLimits(
     SEASON_LEAD_DAYS: plain(config.SEASON_LEAD_DAYS, SEASON_LEAD_DAYS),
     SEASON_SHIP_DAYS: plain(config.SEASON_SHIP_DAYS, SEASON_SHIP_DAYS),
     MONEY_RESULT_DAYS: plain(config.MONEY_RESULT_DAYS, MONEY_RESULT_DAYS),
+    RETURN_RATE_ALERT_PERCENT: plain(config.RETURN_RATE_ALERT_PERCENT, RETURN_RATE_ALERT_PERCENT),
     ...retail,
   };
 }

@@ -41,6 +41,9 @@ import {
 export const BIGCOMMERCE_WRITES: WriteAction[] = [
   { integration: "bigcommerce", name: "update_inventory", description: "Set a variant's stock at a location" },
   { integration: "bigcommerce", name: "update_price_list_record", description: "Set a variant's price on a B2B price list" },
+  // Refunds, returns and exchanges move a customer's money, so each is declared to be gated and audited, needs a named
+  // person's approval and is capped low. The returns desk only suggests a save; KaratOS never refunds or exchanges.
+  { integration: "bigcommerce", name: "create_refund", description: "Refund an order's returned items or an amount", kind: "update", approval: "each", dailyCap: 5 },
 ];
 
 export const BIGCOMMERCE_STREAMS = ["products", "inventory", "customers", "orders", "price_lists", "price_list_records"] as const;

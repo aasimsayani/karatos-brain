@@ -59,6 +59,7 @@ function restRefund(r: Rest) {
   return {
     id: gid("Refund", r.id),
     createdAt: r.created_at,
+    note: typeof r.note === "string" ? r.note : null,
     refundLineItems: {
       nodes: ((r.refund_line_items ?? []) as Rest[]).map((x) => ({ quantity: x.quantity, lineItem: restLine(x.line_item ?? {}), subtotalSet: shop(x.subtotal) })),
     },

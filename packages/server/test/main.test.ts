@@ -309,6 +309,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       SEASON_LEAD_DAYS: tuned(45, 45),
       SEASON_SHIP_DAYS: tuned(5, 5),
       MONEY_RESULT_DAYS: tuned(14, 14),
+      RETURN_RATE_ALERT_PERCENT: tuned(100, 100),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),
