@@ -41,6 +41,9 @@ import { squareWebhookEvents } from "./webhooks.js";
 export const SQUARE_WRITES: WriteAction[] = [
   { integration: "square", name: "adjust_inventory", description: "Adjust a variation's stock count at a location" },
   { integration: "square", name: "update_catalog_item", description: "Update a catalog item's details or price" },
+  // Refunds, returns and exchanges move a customer's money, so each is declared to be gated and audited, needs a named
+  // person's approval and is capped low. The returns desk only suggests a save; KaratOS never refunds or exchanges.
+  { integration: "square", name: "refund_payment", description: "Refund all or part of a payment", kind: "update", approval: "each", dailyCap: 5 },
 ];
 
 export const SQUARE_STREAMS = ["catalog", "inventory", "customers", "orders", "payments", "refunds"] as const;

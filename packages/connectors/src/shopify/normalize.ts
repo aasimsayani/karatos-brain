@@ -12,6 +12,7 @@
  * make for the same details, so the customer's orders line up with their
  * texts, messages and emails. The details themselves are never kept.
  */
+import { returnReasonCode } from "@karatos/core";
 import { formCustomerRefs } from "../custom_forms/customer.js";
 import { orderAttribution } from "./attribution.js";
 
@@ -31,6 +32,11 @@ export interface ShopifyLineItem {
 export interface ShopifyRefund {
   id: string;
   createdAt: string;
+  /**
+   * The refund's optional note (read_orders): read only to give a return reason code (see @karatos/core's
+   * returnReasonCode), never kept. Absent on records read before it was asked for.
+   */
+  note?: string | null;
   refundLineItems: {
     nodes: { quantity: number; lineItem: { id: string; sku: string | null; variant: { id: string } | null }; subtotalSet: Money }[];
   };
@@ -233,11 +239,14 @@ export function orderEvents(order: ShopifyOrder, receivedAt: string): ShopifyEve
       .map((r) => ({ sku: lineSku(r.lineItem), quantity: r.quantity, refundCents: toCents(r.subtotalSet?.shopMoney?.amount) ?? 0 }));
     // Refunds of shipping or a goodwill amount have no lines; the order's status records them.
     if (!returned.length) continue;
+    const reason = returnReasonCode(refund.note);
     events.push(
       event(`refund:${legacyId(refund.id)}`, "sale.returned", refund.createdAt, receivedAt, {
         saleId: saleRef(order.id),
         returnId: `shopify:refund:${legacyId(refund.id)}`,
         lines: returned,
+        // Why it came back, as a code from the refund's note; the note itself is free text and isn't kept.
+        ...(reason ? { reason } : {}),
       }),
     );
   }

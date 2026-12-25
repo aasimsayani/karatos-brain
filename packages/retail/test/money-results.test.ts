@@ -135,6 +135,8 @@ describe("money list results: reading outcomes from the store's own data", () =>
     });
     const row = (o: MoneyOutcome) => [o.kind, o.ref, Math.round((NOW_MS - o.at) / DAY * 10) / 10, o.cents, o.keys.join(" "), o.customers.join(" ")];
     expect(outcomes.map(row)).toEqual([
+      // A ticket opened is a repair brought in: a return's save when it stands in for a refund.
+      ["repair_received", "repair_in:R-1", 40, 24_000, "repair_ticket:R-1", "pos:cara"],
       ["invoice_paid", "invoice:i2", 6, 100_000, "invoice:INV-1", "qb:eli"],
       ["repair_collected", "repair:R-1", 7, 24_000, "repair_ticket:R-1", "pos:cara"],
       ["listing_live", "listing:pu2:NECK", 3, 0, "sku:NECK", ""],
@@ -328,6 +330,41 @@ describe("money list results: settling, honestly", () => {
     const { records } = settleMoneyResults({ records: [push, rebook], actions: [done(push, 3), done(rebook, 5)], outcomes, now: NOW, windowDays: 14 });
     expect(records[0]).toMatchObject({ status: "converted", outcome: { kind: "sale", cents: 20_000, money: "collected" } });
     expect(records[1]).toMatchObject({ status: "converted", outcome: { ref: "appointment:calendly:APT-2", cents: 0, money: "none" } });
+  });
+
+  it("credits a saved return with what it kept: a resize or repair the whole refund, a sale or credit up to it, never a refund", () => {
+    const base = { baseCents: 30_000, valueCents: 15_000 };
+    const resized = rec("return_save", "return", "shopify:refund:1", "shopify:customer:r1", 6, base);
+    const exchanged = rec("return_save", "return", "shopify:refund:2", "shopify:customer:r2", 6, base);
+    const credited = rec("return_save", "return", "shopify:refund:3", "shopify:customer:r3", 6, base);
+    const refunded = rec("return_save", "return", "shopify:refund:4", "shopify:customer:r4", 6, base);
+    // The resize and the repair are read from repair tickets: one that resizes and one that doesn't.
+    const tickets = readMoneyOutcomes({
+      sales: [],
+      events: [],
+      signals: [
+        signal("rt1", "repair.ticket", { kind: "repair_ticket", id: "RS-1" }, { ticketId: "RS-1", customerId: "shopify:customer:r1", work: "Resize to 7", estimateCents: 0 }, ago(4)),
+        signal("rt2", "repair.ticket", { kind: "repair_ticket", id: "RP-1" }, { ticketId: "RP-1", customerId: "shopify:customer:r5", work: "Solder clasp", estimateCents: 8_000 }, ago(4)),
+        signal("cr1", "sale.credit_redeemed", { kind: "order", id: "shopify:order:c3#credit0" }, { saleId: "shopify:order:c3", customerId: "shopify:customer:r3", amountCents: 12_000 }, ago(3)),
+      ],
+    });
+    expect(tickets.filter((o) => o.kind === "resize_repair" || o.kind === "repair_received" || o.kind === "credit_redeemed").map((o) => [o.kind, o.ref, o.cents]).sort()).toEqual([
+      ["credit_redeemed", "order:shopify:order:c3", 12_000],
+      ["repair_received", "repair_in:RP-1", 8_000],
+      ["resize_repair", "repair_in:RS-1", 0],
+    ]);
+    const outcomes: MoneyOutcome[] = [...tickets, sale("x2", 2, 50_000, "shopify:customer:r2"), { kind: "payment", ref: "refund:4", at: agoMs(2), cents: 30_000, keys: [], customers: ["shopify:customer:r4"] }];
+    const { records } = settleMoneyResults({ records: [resized, exchanged, credited, refunded], actions: [resized, exchanged, credited, refunded].map((r) => done(r, 5)), outcomes, now: NOW, windowDays: 14 });
+    expect(records.map((r) => [r.recordId, r.status, r.outcome?.kind ?? null, r.outcome?.cents ?? null])).toEqual([
+      // A resize keeps the whole refund, though the ticket charged nothing.
+      ["shopify:refund:1", "converted", "resize_repair", 30_000],
+      // An exchange for more than the refund keeps the refund.
+      ["shopify:refund:2", "converted", "sale", 30_000],
+      // Store credit keeps what was spent, up to the refund.
+      ["shopify:refund:3", "converted", "credit_redeemed", 12_000],
+      // A refund is no outcome.
+      ["shopify:refund:4", "open", null, null],
+    ]);
   });
 
   it("matches customers through identity, and only the outcome kinds the source stands for", () => {

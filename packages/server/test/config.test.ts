@@ -363,6 +363,7 @@ describe("tunable limits for support", () => {
       "APPOINTMENT_CONVERSION_DAYS",
       "AUDIENCE_COOLDOWN_DAYS",
       "MONEY_RESULT_DAYS",
+      "RETURN_RATE_ALERT_PERCENT",
       "INVENTORY_AGED_DAYS",
       "REPAIR_PICKUP_REMINDER_DAYS",
       "REPAIR_UNCLAIMED_DAYS",

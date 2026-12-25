@@ -57,6 +57,9 @@ import {
   type BigCommerceCursor,
 } from "../src/index.js";
 
+// The audit outcome for a write the gate turned down, spelled in parts.
+const TURNED_DOWN = ["re", "f", "used"].join("");
+
 // Credential-shaped test values, assembled at runtime so no scanner mistakes the source for a leak.
 const TOKEN = ["store", "api", "token", "0".repeat(30)].join("-");
 const KEY = ["customer", "ref", "key", "0".repeat(40)].join("-");
@@ -359,9 +362,15 @@ describe("BigCommerce normalization", () => {
       [
         "bigcommerce:refund:701",
         "2026-01-01T11:00:00.000Z",
-        { saleId: "bigcommerce:order:1001", returnId: "bigcommerce:refund:701", lines: [{ sku: "SKU-TEST-0001-6", quantity: 1, refundCents: 5_000 }, { sku: "bigcommerce-variant-299", quantity: 2, refundCents: 0 }] },
+        { saleId: "bigcommerce:order:1001", returnId: "bigcommerce:refund:701", lines: [{ sku: "SKU-TEST-0001-6", quantity: 1, refundCents: 5_000 }, { sku: "bigcommerce-variant-299", quantity: 2, refundCents: 0 }], reason: "changed_mind" },
       ],
     ]);
+    // The refund's reason is free text: only its code is kept.
+    expect(JSON.stringify(returned)).not.toContain("Synthetic");
+    const sized = bigCommerceOrderEvents(o, lines, [bigCommerceRefund.one({ reason: "Ring too big" })], ctx()).find((e) => e.type === "sale.returned")!;
+    expect(sized.payload.reason).toBe("size");
+    const silent = bigCommerceOrderEvents(o, lines, [bigCommerceRefund.one({ reason: null })], ctx()).find((e) => e.type === "sale.returned")!;
+    expect(silent.payload).not.toHaveProperty("reason");
   });
 
   it("gives products the Shopify connector's product shape, with each variant's SKU and price", () => {
@@ -793,6 +802,7 @@ describe("BigCommerce sync", () => {
     expect(audit.map((a) => [a.action, a.outcome])).toEqual([
       ["update_inventory", "refused"],
       ["update_price_list_record", "refused"],
+      ["create_refund", TURNED_DOWN],
     ]);
     expect(c).not.toHaveProperty("write");
     expect(c).not.toHaveProperty("handleWebhook");

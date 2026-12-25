@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { returnReasonCode } from "@karatos/core";
 import { orderAttribution, type OrderAttribution } from "../shopify/attribution.js";
 
 /**
@@ -248,8 +249,8 @@ export function wooRefundEvents(refund: WooRecord, ctx: WooCommerceContext): Woo
       // A refund is recorded once made; refundedPayment says whether the gateway sent the money back or it was refunded by hand.
       status: "succeeded",
       refundedPayment: refund.refunded_payment === true,
-      // The reason is free text staff type, so it isn't kept.
-      reason: null,
+      // The reason is free text staff type, so only its code is kept (see @karatos/core's returnReasonCode).
+      reason: returnReasonCode(refund.reason),
     }),
   ];
   // Refund lines carry negative quantities and totals.
@@ -262,11 +263,13 @@ export function wooRefundEvents(refund: WooRecord, ctx: WooCommerceContext): Woo
     .filter((l) => l.quantity !== 0);
   // A refund of an amount only (shipping, goodwill) has no lines; its money event records it.
   if (returned.length) {
+    const reason = returnReasonCode(refund.reason);
     events.push(
       event(`return:${id}`, "sale.returned", created, ctx.receivedAt, {
         saleId: wooRef("order", order),
         returnId: wooRef("refund", id),
         lines: returned,
+        ...(reason ? { reason } : {}),
       }),
     );
   }

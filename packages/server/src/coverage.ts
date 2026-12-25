@@ -119,6 +119,7 @@ export const COVERAGE_ZERO_TEXT = {
   customFunnel: "Custom deal funnel: 0 custom inquiries, quotes or custom orders in the last 90 days.",
   reviews: "Review desk: 0 reviews in the last year.",
   products: "Product performance: 0 product views and 0 online sales in the last 28 days.",
+  returns: "Returns desk: 0 returns and 0 units sold in the last 90 days.",
   catalog: "Catalog gaps: 0 pieces to compare: neither the website nor the store's stock system has sent a piece yet.",
   appointments: "Appointment desk: 0 bookings in the last 90 days and 0 appointments in the next 7.",
   audiences: "Audiences: 0 customers to group: no sales, repairs or checkouts with a customer have come in.",

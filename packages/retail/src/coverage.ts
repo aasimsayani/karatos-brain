@@ -71,7 +71,7 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   sends: { id: "sends", label: "Mailchimp or Attentive (campaign sends that say who they reached)", integrations: ["mailchimp", "attentive"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -121,6 +121,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   audiences: { id: "audiences", label: "Audiences", groups: ["store", "pos", "repairs"], eventTypes: [...SALE_TYPES, "repair.received", "checkout.abandoned"] },
   // Audiences' cooldown and campaign results: sends that say who they reached.
   campaign_sends: { id: "campaign_sends", label: "Campaign sends", groups: ["sends"], eventTypes: ["marketing.campaign_updated", "marketing.group_membership_seen"] },
+  // The returns desk: returns and the sales they came from, from the store and the point of sale.
+  returns: { id: "returns", label: "Returns", groups: ["store", "pos"], eventTypes: SALE_TYPES },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -427,6 +429,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   consult_rebook: ["booking"],
   consult_follow_up: ["booking"],
   audience_campaign: ["store", "pos"],
+  return_save: ["store", "pos"],
+  return_hotspot: ["store", "pos"],
 };
 
 /**
