@@ -28,6 +28,7 @@ Each source has one kind of outcome, matched by customer identity, or by the rec
 | `review_reply` | A reply to the review | The review | None |
 | `consult_rebook` | A new booking by the customer. The booking that was missed never counts | The customer | None |
 | `audience_campaign` | Not followed here: the entry is a whole segment, not one customer or record, so it isn't kept as shown and never counts as an action that didn't work. [Audiences](audiences.md) measure what a campaign to the segment brought in, from the sends | None | None |
+| `season_prep` | Stock received for the piece (or its storefront count going up), or the piece live on the website: whichever closes the gap | The SKU | None |
 
 A sale and an order paid for the same order are one outcome, so neither is counted twice. An outcome with no money still counts as converted, but adds no dollars.
 
@@ -92,7 +93,7 @@ Each opportunity shown is one row in `money_list_results` (row-level security by
 ## Limits
 
 - **One window for every source.** A repair pickup and a bridal sale get the same `MONEY_RESULT_DAYS`. The outcome differs by source, but the window doesn't.
-- **Pieces are matched by SKU alone.** For `product_push`, `product_restock` and the catalog sources, any sale, stock received or listing for that SKU counts. KaratOS can't tell whether the person's action caused it. The baseline is what tells.
+- **Pieces are matched by SKU alone.** For `product_push`, `product_restock`, `season_prep` and the catalog sources, any sale, stock received or listing for that SKU counts. KaratOS can't tell whether the person's action caused it. The baseline is what tells.
 - **Matching is only as good as identity matching.** A sale under a customer record that identity matching hasn't linked isn't credited.
 - **No times-back fee.** The ledger doesn't know what the store pays, so the value report gives the dollars and leaves the division to the reader.
 - **Worked out when it is read.** Entries settle when the results are read: the report, the brief, ask, Slack, the value report or threshold calibration. Reads are capped at 100,000 sale signals and the events read per type. A note says so when a read was cut.

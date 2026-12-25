@@ -1202,6 +1202,25 @@ export function buildMarketingReturn(input: MarketingInput): MarketingReturn {
   return { ...report, text: reportText(report) };
 }
 
+/**
+ * One period's figures, any whole store days `fromDay` through `toDay`, read the way the report reads its last 7 and
+ * 28 days: ad spend, the store's own online orders traced to each channel, analytics and email campaigns. For reports
+ * that set a past period beside now, such as the season plan's last season against the last 28 days.
+ */
+export function buildMarketingPeriod(input: Pick<MarketingInput, "ads" | "sales" | "analytics" | "email" | "leads"> & { timeZone: string }, fromDay: string, toDay: string, label: string): MarketingPeriod {
+  const tz = input.timeZone;
+  const within = (day: string) => day >= fromDay && day <= toDay;
+  const data: Prepared = {
+    ads: adDays(input.ads.events).rows.filter((r) => within(r.day)),
+    orders: orderCredits(input.sales.events, tz).orders.filter((o) => within(o.day)),
+    analytics: analyticsRows(input.analytics.events).rows.filter((r) => within(r.day)),
+    email: emailCampaigns(input.email.events, tz).campaigns.filter((c) => within(c.day)),
+    leads: input.leads ?? null,
+    timeZone: tz,
+  };
+  return period(data, fromDay, toDay, `${label} (${fromDay} to ${toDay})`);
+}
+
 /** The brief's marketing section: weekly on the store's first open day of the week, otherwise one line. */
 export interface BriefMarketingReturn {
   weekly: boolean;

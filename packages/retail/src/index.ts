@@ -42,6 +42,7 @@ export * from "./custom-funnel.js";
 export * from "./review-desk.js";
 export * from "./appointment-desk.js";
 export * from "./audiences.js";
+export * from "./season-plan.js";
 export * from "./durable-history.js";
 export * from "./coverage.js";
 export {

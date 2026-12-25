@@ -6,6 +6,7 @@ import type { BriefMarketingReturn } from "./marketing-return.js";
 import type { BriefProductPerformance } from "./product-performance.js";
 import type { BriefCatalogGaps } from "./catalog-gaps.js";
 import type { BriefAudiences } from "./audiences.js";
+import type { BriefSeasonPlan } from "./season-plan.js";
 import type { BriefMoneyResults } from "./money-results.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
@@ -228,6 +229,8 @@ export interface DailyBriefInput {
   appointments?: BriefAppointments;
   /** On Mondays, the two biggest audiences by value (see audiences.ts); absent on other days and without audiences. */
   audiences?: BriefAudiences;
+  /** The season plan, daily from SEASON_LEAD_DAYS before the next peak to the peak (see season-plan.ts); absent otherwise. */
+  season?: BriefSeasonPlan;
   /** Money list results' weekly "What the money list brought in" (see money-results.ts); absent when it isn't the week's first open day or nothing came of the week. */
   moneyResults?: BriefMoneyResults;
   /**
@@ -382,6 +385,8 @@ export interface DailyBrief {
   appointments?: BriefAppointments | null;
   /** On Mondays, the two biggest audiences by value, to send from the store's own email or text tool. Null when not connected. */
   audiences?: BriefAudiences | null;
+  /** The next peak, daily from SEASON_LEAD_DAYS before it to the day: the days to go, the plan, the gaps and what is due. Null when sales aren't connected. */
+  season?: BriefSeasonPlan | null;
   /**
    * What is in the case but not on the website, and what the website lists wrongly. Shown only when both a website store
    * and a point of sale or inventory system are connected and synced: it is a comparison of the two, so with one
@@ -720,6 +725,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   if (brief.moneyResults) lines.push("", "What the money list brought in", brief.moneyResults.text);
   if (brief.audiences) lines.push("", "Audiences this week", brief.audiences.text);
   withheld("Audiences this week", "audiences", brief.audiences);
+  if (brief.season) lines.push("", "Season plan", brief.season.text);
+  withheld("Season plan", "sales", brief.season);
   lines.push("", "Unusual");
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
@@ -775,7 +782,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     input.appointments === undefined || (cov?.appointments ? cov.appointments.state === "not_connected" : input.appointments.status === "no_data") ? undefined : cov?.appointments && !cov.appointments.shown ? null : input.appointments;
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null);
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -802,6 +809,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...(input.moneyResults && (!cov || cov.money_list.shown) ? { moneyResults: input.moneyResults } : {}),
     ...withSection("appointments", appointments),
     ...withSection("audiences", gate("audiences", input.audiences)),
+    ...withSection("season", gate("sales", input.season)),
     ...(cov ? { coverage: cov } : {}),
   };
   return { ...brief, text: render(brief) };

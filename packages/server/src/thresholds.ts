@@ -46,6 +46,12 @@ import {
   appointmentConversionLags,
   AUDIENCE_COOLDOWN_DAYS,
   AUDIENCE_COOLDOWN_DAYS_RANGE,
+  SEASON_EVENTS,
+  SEASON_LEAD_DAYS,
+  SEASON_LEAD_DAYS_RANGE,
+  SEASON_REORDER_DAYS,
+  seasonOrderLeads,
+  type SeasonEvent,
   AUDIENCE_HISTORY_DAYS,
   AUDIENCE_SEND_TYPES,
   campaignGaps,
@@ -96,6 +102,7 @@ export const CALIBRATED_SETTINGS = [
   "CATALOG_GAP_MIN_CENTS",
   "APPOINTMENT_CONVERSION_DAYS",
   "AUDIENCE_COOLDOWN_DAYS",
+  "SEASON_LEAD_DAYS",
   "MONEY_RESULT_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
@@ -160,6 +167,10 @@ export interface ThresholdSettings {
   appointmentConversionDays?: number;
   /** AUDIENCE_COOLDOWN_DAYS. Absent: 14. */
   audienceCooldownDays?: number;
+  /** SEASON_LEAD_DAYS. Absent: 45. */
+  seasonLeadDays?: number;
+  /** The store's season calendar (SEASON_EVENTS applied). Absent: the built-in peaks. */
+  seasonCalendar?: readonly SeasonEvent[];
   /** MONEY_RESULT_DAYS. Absent: 14. */
   moneyResultDays?: number;
   /** Days from each money list mark in [from, to) to its first outcome (see money-results.ts). Absent: none. */
@@ -1134,6 +1145,25 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
       what: "repeat campaigns to a customer the cooldown would have held back",
       basis: `Days between two campaigns that reached the same customer, matched by identity, for repeat sends in the period (Mailchimp campaigns to an audience and Attentive one-time messages; Klaviyo's figures don't say who a campaign reached); a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, rounded down to a whole day, from ${AUDIENCE_COOLDOWN_DAYS_RANGE.min} to ${AUDIENCE_COOLDOWN_DAYS_RANGE.max}, so the cooldown holds back only the closest tenth of the store's own repeat sends.`,
       tooFew: "repeat campaigns to the same customer",
+    }),
+  );
+
+  // How far ahead of each peak the store's own season orders come in: the plan should show up early enough to reorder
+  // (SEASON_REORDER_DAYS before the window) for nine in ten of them.
+  const leads = seasonOrderLeads(input.saleEvents ?? [], settings.seasonCalendar ?? SEASON_EVENTS, period.timeZone, period.startDay, period.endDay);
+  suggestions.push(
+    suggestion({
+      setting: "SEASON_LEAD_DAYS",
+      unit: "days",
+      current: settings.seasonLeadDays ?? SEASON_LEAD_DAYS,
+      sample: leads,
+      judged: leads,
+      raises: (days, limit) => days + SEASON_REORDER_DAYS > limit,
+      suggest: (p90) => clamp(Math.ceil(p90) + SEASON_REORDER_DAYS, SEASON_LEAD_DAYS_RANGE),
+      shown: (n) => n,
+      what: "season orders that came in too soon after the plan showed up to reorder for them",
+      basis: `Days before its peak each order in a season window came in (from the window's first day to the peak), for peaks of the store's calendar in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile plus the ${SEASON_REORDER_DAYS} days a reorder needs, from ${SEASON_LEAD_DAYS_RANGE.min} to ${SEASON_LEAD_DAYS_RANGE.max} days, so the plan shows up in time to restock for nine in ten of the season's orders.`,
+      tooFew: "orders in a season window",
     }),
   );
 

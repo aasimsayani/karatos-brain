@@ -427,6 +427,7 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   consult_rebook: ["booking"],
   consult_follow_up: ["booking"],
   audience_campaign: ["store", "pos"],
+  season_prep: ["store", "pos"],
 };
 
 /**

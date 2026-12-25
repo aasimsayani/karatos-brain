@@ -112,6 +112,10 @@ The same report reaches people in three other ways:
 - **The money list** ranks every abandoned checkout with a customer record, every order waiting on payment off the marketplaces and every lapsed best customer beside the store's other opportunities, with an expected value each. See [the money list](money-list.md).
 - **Dashboards** have `abandoned_checkouts` and `abandoned_checkout_value` measures for any period. See [dashboards](dashboards.md).
 
+## Year-over-year pace
+
+The [season plan](season-plan.md) multiplies last season by the store's year-over-year pace (`yearOverYearPace` in `packages/retail/src/sales-pace.ts`): completed sales over the last 28 whole days, ending yesterday, against the same 28 days 52 weeks (364 days) back, so each weekday meets the same weekday. The share is rounded to three places. It is null, with the reason in words, when the store's first sale comes after the year-back days begin, when the year-back days sold nothing, or when the last 28 days sold nothing: a quiet month is not read as a pace of 0. A sale seen twice counts once. The pace report itself doesn't use it.
+
 ## Settings
 
 | Setting | Default | What it does |

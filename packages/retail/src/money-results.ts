@@ -137,6 +137,8 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   consult_follow_up: { outcomes: ["sale", "quote_accepted"], match: "customer" },
   // A whole segment's campaign: audiences measure what it brought in, from the sends (see audiences.ts).
   audience_campaign: { outcomes: ["sale"], match: "none" },
+  // A season gap is closed by the piece coming back in stock or going live on the website, matched by its SKU.
+  season_prep: { outcomes: ["stock_received", "listing_live"], match: "sku" },
 };
 
 /** The key a record kind is matched by, in an outcome's keys; kinds not named here are matched by the customer. */

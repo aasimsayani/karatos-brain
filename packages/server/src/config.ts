@@ -57,6 +57,11 @@ import {
   APPOINTMENT_CONVERSION_DAYS_RANGE,
   AUDIENCE_COOLDOWN_DAYS,
   AUDIENCE_COOLDOWN_DAYS_RANGE,
+  SEASON_LEAD_DAYS,
+  SEASON_LEAD_DAYS_RANGE,
+  SEASON_SHIP_DAYS,
+  SEASON_SHIP_DAYS_RANGE,
+  parseSeasonEvents,
   MONEY_RESULT_DAYS,
   MONEY_RESULT_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
@@ -283,6 +288,16 @@ export const InstanceConfigSchema = z
   APPOINTMENT_CONVERSION_DAYS: z.coerce.number().int().min(APPOINTMENT_CONVERSION_DAYS_RANGE.min).max(APPOINTMENT_CONVERSION_DAYS_RANGE.max).default(APPOINTMENT_CONVERSION_DAYS),
   /** Days, 1 to 90, after a campaign reached a customer before they are in another audience. See docs/audiences.md. */
   AUDIENCE_COOLDOWN_DAYS: z.coerce.number().int().min(AUDIENCE_COOLDOWN_DAYS_RANGE.min).max(AUDIENCE_COOLDOWN_DAYS_RANGE.max).default(AUDIENCE_COOLDOWN_DAYS),
+  /** Days, 14 to 120, before a peak its season plan is shown daily in the brief and on the money list. See docs/season-plan.md. */
+  SEASON_LEAD_DAYS: z.coerce.number().int().min(SEASON_LEAD_DAYS_RANGE.min).max(SEASON_LEAD_DAYS_RANGE.max).default(SEASON_LEAD_DAYS),
+  /** Days, 1 to 21, before a gift peak an online order must ship to arrive: the season plan's last ship-by date. */
+  SEASON_SHIP_DAYS: z.coerce.number().int().min(SEASON_SHIP_DAYS_RANGE.min).max(SEASON_SHIP_DAYS_RANGE.max).default(SEASON_SHIP_DAYS),
+  /**
+   * The store's own peaks for the season plan, entries separated by semicolons: -graduation leaves a built-in one out,
+   * anniversary_sale=03-15 adds one every year, trunk_show=2027-04-10/14 one once (with its window's days before the
+   * peak), graduation=05-20 moves a built-in one. Empty: the built-in calendar. See docs/season-plan.md#the-calendar.
+   */
+  SEASON_EVENTS: z.string().default("").transform(readWith(parseSeasonEvents)),
   /** Days, 1 to 60, after a money list entry is marked done within which its outcome (a sale, a payment, an accepted quote, a booking) is credited to it. See docs/money-list-results.md. */
   MONEY_RESULT_DAYS: z.coerce.number().int().min(MONEY_RESULT_DAYS_RANGE.min).max(MONEY_RESULT_DAYS_RANGE.max).default(MONEY_RESULT_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
@@ -577,6 +592,8 @@ export type TunableSetting =
   | "CATALOG_GAP_MIN_CENTS"
   | "APPOINTMENT_CONVERSION_DAYS"
   | "AUDIENCE_COOLDOWN_DAYS"
+  | "SEASON_LEAD_DAYS"
+  | "SEASON_SHIP_DAYS"
   | "MONEY_RESULT_DAYS"
   | RetailLimitSetting;
 
@@ -617,6 +634,8 @@ export function instanceLimits(
     CATALOG_GAP_MIN_CENTS: plain(config.CATALOG_GAP_MIN_CENTS, CATALOG_GAP_MIN_CENTS),
     APPOINTMENT_CONVERSION_DAYS: plain(config.APPOINTMENT_CONVERSION_DAYS, APPOINTMENT_CONVERSION_DAYS),
     AUDIENCE_COOLDOWN_DAYS: plain(config.AUDIENCE_COOLDOWN_DAYS, AUDIENCE_COOLDOWN_DAYS),
+    SEASON_LEAD_DAYS: plain(config.SEASON_LEAD_DAYS, SEASON_LEAD_DAYS),
+    SEASON_SHIP_DAYS: plain(config.SEASON_SHIP_DAYS, SEASON_SHIP_DAYS),
     MONEY_RESULT_DAYS: plain(config.MONEY_RESULT_DAYS, MONEY_RESULT_DAYS),
     ...retail,
   };

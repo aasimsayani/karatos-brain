@@ -12,6 +12,7 @@ import { PRODUCT_RATES, type ProductCallout } from "./product-performance.js";
 import { CATALOG_RATES, type CatalogGap, type CatalogRate } from "./catalog-gaps.js";
 import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from "./appointment-desk.js";
 import type { AudienceForMoneyList } from "./audiences.js";
+import type { SeasonForMoneyList } from "./season-plan.js";
 import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
 /**
@@ -137,6 +138,7 @@ export type MoneyRateName =
   | "consultRebook"
   | "consultClose"
   | "audienceCampaign"
+  | "seasonPrep"
   | CustomRateName
   | ReviewRateName;
 
@@ -159,6 +161,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   consultClose: APPOINTMENT_RATES.consultClose,
   // Overridden by the biggest audience's own rate when the list has one (see audiences.ts).
   audienceCampaign: { rate: 0.03, label: "of customers in an audience sent its campaign buy", from: "default" },
+  // The season plan's gaps: a planning figure for how much of the season sales a gap puts at risk closing it keeps.
+  seasonPrep: { rate: 0.5, label: "of the season sales a gap puts at risk are kept by closing it before the window opens", from: "default" },
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
   depositCollect: CUSTOM_FUNNEL_RATES.depositCollect,
   reviewAsk: REVIEW_RATES.reviewAsk,
@@ -198,6 +202,7 @@ export const MONEY_SOURCES = [
   "consult_rebook",
   "consult_follow_up",
   "audience_campaign",
+  "season_prep",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -374,6 +379,12 @@ export interface MoneyListInput {
    * anyone in it: one entry, to send its campaign, valued at its members' bases times its rate.
    */
   audiences?: AudienceForMoneyList | null;
+  /**
+   * The season plan's top gaps (see season-plan.ts) while its peak is within SEASON_LEAD_DAYS: a top mover from last
+   * season out of stock, without cover for the season, or not live online. Null (or absent) outside the lead window, with
+   * no gaps, or without a season plan. One entry a gap, a piece and a peak.
+   */
+  season?: SeasonForMoneyList | null;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   /** What people marked done or snoozed. */
@@ -1181,6 +1192,29 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     });
   }
 
+  // The season plan: the top gaps before the next peak, keyed by the peak, the piece and the gap, so one marked done
+  // stays done for that season. Due by the checklist's reorder-by or list-by date.
+  if (input.season !== undefined) seen("season_prep");
+  if (input.season) {
+    const { event } = input.season;
+    for (const g of input.season.gaps) {
+      drafts.push({
+        source: "season_prep",
+        key: `${event.id}:${event.peak}:${g.kind}:${g.sku}`,
+        record: { kind: "product", id: g.sku, system: null },
+        customerRef: null,
+        why: `${event.name} (${event.peak}): ${g.why}`,
+        nextStep: g.nextStep,
+        baseCents: g.baseCents,
+        baseLabel: `of ${event.name} sales at risk (${g.formula})`,
+        rateName: "seasonPrep",
+        dueAt: Date.parse(dayBounds(g.dueDay, tz).to) - 1,
+        words: { overdue: g.kind === "unlisted" ? "listing was due by" : "reorder was due by", due: g.kind === "unlisted" ? "list by" : "reorder by", open: "" },
+        eventIds: g.eventIds,
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1342,6 +1376,7 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   consult_rebook: "a new booking",
   consult_follow_up: "a sale or an accepted quote",
   audience_campaign: "a sale from the audience, as audiences measure it",
+  season_prep: "stock received or a live listing",
 };
 
 /** A short phrase for each source, used when one customer has more than one. */
@@ -1372,6 +1407,7 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   consult_rebook: "a missed consult to rebook",
   consult_follow_up: "a kept consult to follow up",
   audience_campaign: "an audience to send a campaign to",
+  season_prep: "a top seller to restock or list before the season",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1402,6 +1438,7 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   consult_rebook: "the appointment desk: appointment.no_show and appointment.canceled (not rescheduled) from Acuity Scheduling and Calendly, 3 to 30 days ago, with no later booking, sale or quote from the customer",
   consult_follow_up: "the appointment desk: kept consults (not repair drop-offs) 2 to 30 days ago with no quote, sale, answer from the store or later booking, less those the custom deal funnel follows up",
   audience_campaign: "audiences: the biggest segment by value, one entry a week to send its campaign; valued at its members' bases times its rate",
+  season_prep: "the season plan: last season's top movers that are out of stock, short of cover for the season or not live online, the 10 worth the most, while the next peak is within SEASON_LEAD_DAYS",
 };
 
 /** The latest version of each record, by its id field. */

@@ -40,5 +40,6 @@ export * from "./product-performance.js";
 export * from "./catalog-gaps.js";
 export * from "./appointment-desk.js";
 export * from "./audiences.js";
+export * from "./season-plan.js";
 export * from "./agent-checkins.js";
 export * from "./coverage.js";

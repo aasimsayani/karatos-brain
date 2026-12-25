@@ -10,6 +10,7 @@ import { VIEW_MEASURES } from "./views.js";
 import { APPOINTMENT_EVENT_TYPES } from "./appointment-desk.js";
 import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, AUDIENCE_PRODUCT_TYPES, AUDIENCE_RETURN_TYPES, AUDIENCE_SEND_TYPES, AUDIENCE_TICKET_TYPES } from "./audiences.js";
 import { MONEY_RESULT_EVENT_TYPES } from "./money-results.js";
+import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_TYPES } from "./season-plan.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -24,7 +25,8 @@ import { MONEY_RESULT_EVENT_TYPES } from "./money-results.js";
  * brief any period asked for, and the appointment desk 400 days of bookings
  * (Calendly dates a booking when it was made, often well before the consult),
  * audiences three years of the catalog and consent changes and 104 days of campaign sends,
- * and money list results the orders, deals, reviews, bookings and listings an
+ * the season plan last year's window around the next peak and its 56-day baseline (sales with their lines and
+ * channel, the catalog and stock to place and check each top mover, ad rows and email campaigns), and money list results the orders, deals, reviews, bookings and listings an
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
  * won, reviews written and answered, new bookings, listings live and stock).
  *
@@ -186,6 +188,10 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...AUDIENCE_CONSENT_TYPES,
     ...AUDIENCE_SEND_TYPES,
     ...MONEY_RESULT_EVENT_TYPES,
+    ...SEASON_SALE_TYPES,
+    ...SEASON_CATALOG_TYPES,
+    ...SEASON_AD_TYPES,
+    ...SEASON_EMAIL_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();
