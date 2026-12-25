@@ -135,6 +135,8 @@ describe("money list results: reading outcomes from the store's own data", () =>
     });
     const row = (o: MoneyOutcome) => [o.kind, o.ref, Math.round((NOW_MS - o.at) / DAY * 10) / 10, o.cents, o.keys.join(" "), o.customers.join(" ")];
     expect(outcomes.map(row)).toEqual([
+      // A ticket opened is a repair brought in: a return's save when it stands in for a refund.
+      ["repair_received", "repair_in:R-1", 40, 24_000, "repair_ticket:R-1", "pos:cara"],
       ["invoice_paid", "invoice:i2", 6, 100_000, "invoice:INV-1", "qb:eli"],
       ["repair_collected", "repair:R-1", 7, 24_000, "repair_ticket:R-1", "pos:cara"],
       ["listing_live", "listing:pu2:NECK", 3, 0, "sku:NECK", ""],

@@ -18,6 +18,8 @@
  * cents pass through unchanged.
  */
 
+import { returnReasonCode } from "@karatos/core";
+
 export interface SquareMoney {
   amount?: unknown;
   currency?: unknown;
@@ -200,6 +202,8 @@ export function squareOrderEvents(order: SquareRecord, ctx: SquareContext): Squa
         event(`return:${id}:${uid}`, "sale.returned", soldAt, ctx.receivedAt, {
           saleId: squareRef("order", source),
           returnId: squareRef("return", `${id}:${uid}`),
+          // The order the return was made on, which a refund for it names: the returns desk reads its reason from there.
+          orderId: squareRef("order", id),
           lines: returned,
         }),
       );
@@ -237,7 +241,10 @@ export function squarePaymentEvent(payment: SquareRecord, ctx: SquareContext): S
   }));
 }
 
-/** A refund's state, in the Stripe connector's shape. Square's reason is free text staff type, so it isn't kept. */
+/**
+ * A refund's state, in the Stripe connector's shape. Square's reason is free text staff type, so only its code is kept
+ * (see @karatos/core's returnReasonCode); the returns desk joins it to the return by the order.
+ */
 export function squareRefundEvent(refund: SquareRecord, ctx: SquareContext): SquareBrainEvent | null {
   const id = squareId(refund?.id);
   if (!id) return null;
@@ -251,7 +258,7 @@ export function squareRefundEvent(refund: SquareRecord, ctx: SquareContext): Squ
     amountCents: squareCents(refund.amount_money),
     currency: currencyOf(refund.amount_money)?.toLowerCase(),
     status: status?.toLowerCase() ?? null,
-    reason: null,
+    reason: returnReasonCode(refund.reason),
   }));
 }
 

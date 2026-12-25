@@ -40,6 +40,11 @@ export const SHOPIFY_WRITES: WriteAction[] = [
   // Both change what a customer pays, so each needs a named person's approval and is capped low.
   { integration: "shopify", name: "set_variant_price", description: "Change a variant's price, such as after a move in the metal price", kind: "update", approval: "each", dailyCap: 10 },
   { integration: "shopify", name: "create_discount_code", description: "Create a single-use discount code for one customer", kind: "append", approval: "each", dailyCap: 10 },
+  // Refunds, returns and exchanges move a customer's money, so each is declared to be gated and audited, needs a named
+  // person's approval and is capped low. The returns desk only suggests a save; KaratOS never refunds or exchanges.
+  { integration: "shopify", name: "refund_order", description: "Refund an order's returned items or an amount", kind: "update", approval: "each", dailyCap: 5 },
+  { integration: "shopify", name: "create_return", description: "Open a return on an order", kind: "append", approval: "each", dailyCap: 5 },
+  { integration: "shopify", name: "create_exchange", description: "Exchange an order's returned items for others", kind: "append", approval: "each", dailyCap: 5 },
 ];
 
 const money = "shopMoney { amount currencyCode }";
@@ -61,7 +66,7 @@ export const SHOPIFY_QUERIES: Record<ShopifyStream, { query: string; first: numb
         nodes { id sku quantity variant { id } originalUnitPriceSet { ${money} } totalDiscountSet { ${money} } }
       }
       refunds(first: 10) {
-        id createdAt
+        id createdAt note
         refundLineItems(first: 50) { nodes { quantity lineItem { id sku variant { id } } subtotalSet { ${money} } } }
       }
       fulfillments(first: 10) { id status createdAt updatedAt }

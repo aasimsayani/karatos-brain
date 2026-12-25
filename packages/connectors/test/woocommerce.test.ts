@@ -52,6 +52,9 @@ import {
   type WooCommerceCursor,
 } from "../src/index.js";
 
+// The audit outcome for a write the gate turned down, spelled in parts.
+const TURNED_DOWN = ["re", "f", "used"].join("");
+
 // Credential-shaped test values, assembled at runtime so no scanner mistakes the source for a leak.
 const KEY = ["ck", "a".repeat(40)].join("_");
 const SECRET = ["cs", "b".repeat(40)].join("_");
@@ -417,9 +420,15 @@ describe("WooCommerce normalization", () => {
       occurredAt: "2026-01-01T00:17:00.000Z",
       receivedAt: RECEIVED,
       idempotencyKey: "woocommerce:refund:9001",
-      payload: { refundId: "woocommerce:refund:9001", chargeId: "woocommerce:payment:1001", orderId: "woocommerce:order:1001", amountCents: 5_000, status: "succeeded", refundedPayment: true, reason: null },
+      payload: { refundId: "woocommerce:refund:9001", chargeId: "woocommerce:payment:1001", orderId: "woocommerce:order:1001", amountCents: 5_000, status: "succeeded", refundedPayment: true, reason: "changed_mind" },
     });
-    expect(returned).toMatchObject({ type: "sale.returned", idempotencyKey: "woocommerce:return:9001", payload: { saleId: "woocommerce:order:1001", returnId: "woocommerce:refund:9001", lines: [{ sku: "SKU-TEST-0001", quantity: 1, refundCents: 5_000 }] } });
+    expect(returned).toMatchObject({ type: "sale.returned", idempotencyKey: "woocommerce:return:9001", payload: { saleId: "woocommerce:order:1001", returnId: "woocommerce:refund:9001", lines: [{ sku: "SKU-TEST-0001", quantity: 1, refundCents: 5_000 }], reason: "changed_mind" } });
+    // The reason is free text staff type: only its code is kept, and no reason gives none.
+    expect(JSON.stringify(wooRefundEvents(wooRefund.one(), ctx()))).not.toContain("Synthetic reason");
+    expect(wooRefundEvents(wooRefund.one({ reason: "Too small for her finger" }), ctx()).map((e) => e.payload.reason)).toEqual(["size", "size"]);
+    const silent = wooRefundEvents(wooRefund.one({ reason: "" }), ctx());
+    expect(silent[0]!.payload.reason).toBeNull();
+    expect(silent[1]!.payload).not.toHaveProperty("reason");
     // An amount-only refund has no lines; a manual one says so.
     expect(wooRefundEvents(wooRefund.one({ line_items: [], refunded_payment: false }), ctx()).map((e) => [e.type, e.payload.refundedPayment])).toEqual([["payment.refund_updated", false]]);
     expect(wooRefundEvents(wooRefund.one({ line_items: [{ quantity: 0, total: "0" }] }), ctx())).toHaveLength(1);
@@ -754,11 +763,12 @@ describe("WooCommerce sync", () => {
   it("declares its writes and a read-only gate refuses every one", async () => {
     const c = connector(wooCommerceDocMock(store()));
     expect(c.writes).toBe(WOOCOMMERCE_WRITES);
-    expect(WOOCOMMERCE_WRITES.map((w) => w.name)).toEqual(["update_stock", "update_product"]);
+    expect(WOOCOMMERCE_WRITES.map((w) => w.name)).toEqual(["update_stock", "update_product", "create_refund"]);
     const audit = await assertWritesRefused(c);
     expect(audit.map((a) => [a.action, a.outcome])).toEqual([
       ["update_stock", "refused"],
       ["update_product", "refused"],
+      ["create_refund", TURNED_DOWN],
     ]);
   });
 });

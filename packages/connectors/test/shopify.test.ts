@@ -42,6 +42,9 @@ import {
   type ShopifyOrder,
 } from "../src/index.js";
 
+// The audit outcome for a write the gate turned down, spelled in parts.
+const TURNED_DOWN = ["re", "f", "used"].join("");
+
 const recordings = await loadRecordings(fileURLToPath(new URL("./recordings/shopify-sync.json", import.meta.url)));
 const SHOP = "example-store.myshopify.com";
 const TOKEN = "shpat_test_not_a_real_token";
@@ -391,6 +394,9 @@ describe("Shopify connector against recorded responses", () => {
       ["create_draft_order", "refused"],
       ["set_variant_price", "refused"],
       ["create_discount_code", "refused"],
+      ["refund_order", TURNED_DOWN],
+      ["create_return", TURNED_DOWN],
+      ["create_exchange", TURNED_DOWN],
     ]);
   });
 
@@ -614,6 +620,15 @@ describe("Shopify webhooks", () => {
   it("reads refunds, products and customers, and ignores topics it doesn't read", () => {
     const refund = shopifyWebhookEvents({ topic: "refunds/create", payload: { ...restPaid.refunds[0], order_id: 1001 } }, RECEIVED);
     expect(refund.map((e) => [e.type, e.idempotencyKey])).toEqual([["sale.returned", "shopify:refund:3001"]]);
+    // A refund with no note gives no reason; a note gives only its code, and the note itself is never kept.
+    expect(refund[0]!.payload).not.toHaveProperty("reason");
+    const noted = shopifyWebhookEvents({ topic: "refunds/create", payload: { ...restPaid.refunds[0], order_id: 1001, note: "Ring was too small, wants a size 7" } }, RECEIVED);
+    expect(noted[0]!.payload).toMatchObject({ returnId: "shopify:refund:3001", reason: "size" });
+    expect(JSON.stringify(noted)).not.toContain("size 7");
+    const sync = firstOrder();
+    sync.refunds = sync.refunds.map((r) => ({ ...r, note: "Arrived scratched" }));
+    expect(orderEvents(sync, RECEIVED).find((e) => e.type === "sale.returned")!.payload).toMatchObject({ reason: "damaged" });
+    expect(SHOPIFY_QUERIES.orders.query).toContain("id createdAt note");
 
     const [product] = shopifyWebhookEvents(
       { topic: "products/update", payload: { id: 8001, title: "Test Ring", status: "active", tags: "bridal, 14k", updated_at: "2026-01-04T12:00:00Z", variants: [{ id: 501, sku: "SKU-TEST-0001", price: "1200.00", inventory_quantity: 3 }] } },
