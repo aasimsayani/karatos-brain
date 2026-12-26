@@ -50,6 +50,14 @@ import {
   SEASON_LEAD_DAYS,
   SEASON_LEAD_DAYS_RANGE,
   SEASON_REORDER_DAYS,
+  PAIRING_MIN_ORDERS,
+  PAIRING_MIN_ORDERS_RANGE,
+  PAIRING_WINDOW_DAYS,
+  PAIRING_WINDOW_DAYS_RANGE,
+  pairingCategories,
+  pairingCoincidences,
+  pairingReturnLags,
+  visitsFromSales,
   seasonOrderLeads,
   type SeasonEvent,
   RETURN_EVENT_TYPES,
@@ -115,6 +123,8 @@ export const CALIBRATED_SETTINGS = [
   "APPOINTMENT_CONVERSION_DAYS",
   "AUDIENCE_COOLDOWN_DAYS",
   "SEASON_LEAD_DAYS",
+  "PAIRING_MIN_ORDERS",
+  "PAIRING_WINDOW_DAYS",
   "MONEY_RESULT_DAYS",
   "RETURN_RATE_ALERT_PERCENT",
   "GIFT_CARD_NUDGE_DAYS",
@@ -185,6 +195,10 @@ export interface ThresholdSettings {
   seasonLeadDays?: number;
   /** The store's season calendar (SEASON_EVENTS applied). Absent: the built-in peaks. */
   seasonCalendar?: readonly SeasonEvent[];
+  /** PAIRING_MIN_ORDERS. Absent: 5. */
+  pairingMinOrders?: number;
+  /** PAIRING_WINDOW_DAYS. Absent: 365. */
+  pairingWindowDays?: number;
   /** MONEY_RESULT_DAYS. Absent: 14. */
   moneyResultDays?: number;
   /** RETURN_RATE_ALERT_PERCENT. Absent: 100. */
@@ -201,7 +215,7 @@ export interface ThresholdSuggestion {
   setting: CalibratedSetting;
   /** For BENCH_STAGE_LIMIT_DAYS: the stage, written as the setting takes it ("casting=5"). */
   stage?: LimitStage;
-  unit: "business hours" | "days" | "percent" | "cents";
+  unit: "business hours" | "days" | "percent" | "cents" | "visits";
   /** What the rule runs with now. */
   current: number;
   /** What the store's history suggests, or null when there is too little of it (see reason). */
@@ -1186,6 +1200,47 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
       what: "season orders that came in too soon after the plan showed up to reorder for them",
       basis: `Days before its peak each order in a season window came in (from the window's first day to the peak), for peaks of the store's calendar in the period; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile plus the ${SEASON_REORDER_DAYS} days a reorder needs, from ${SEASON_LEAD_DAYS_RANGE.min} to ${SEASON_LEAD_DAYS_RANGE.max} days, so the plan shows up in time to restock for nine in ten of the season's orders.`,
       tooFew: "orders in a season window",
+    }),
+  );
+
+  // Pairings: the pairs above chance in the first half of the period that weren't in the second are coincidences, and the
+  // minimum should keep nine in ten of them out; the window should hold twice the time nine in ten customers take to come
+  // back for their next piece, so a follow-on that starts in it is seen through.
+  const pairingVisits = visitsFromSales(
+    (input.saleEvents ?? []).filter((e) => e.occurredAt >= period.from && e.occurredAt < period.to),
+    period.timeZone,
+    pairingCategories({ events: input.stockEvents ?? [], truncated: false }, now).categoryOf,
+  );
+  const chance = pairingCoincidences(pairingVisits, period.startDay, period.endDay);
+  suggestions.push(
+    suggestion({
+      setting: "PAIRING_MIN_ORDERS",
+      unit: "visits",
+      current: settings.pairingMinOrders ?? PAIRING_MIN_ORDERS,
+      sample: chance.coincidences,
+      judged: chance.judged,
+      raises: (pair, limit) => !pair.held && pair.count >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90) + 1, PAIRING_MIN_ORDERS_RANGE),
+      shown: (n) => n,
+      what: "coincidences that would show: pairs above chance in the first half of the period that weren't in the second",
+      basis: `For each pair of pieces or categories bought together twice or more in the first half of the period with a lift of 1.5 or more, whether it still had one in the second half; the visits together of those that didn't are coincidences, and a suggestion is one more than their ${THRESHOLD_PERCENTILE * 100}th percentile, from ${PAIRING_MIN_ORDERS_RANGE.min} to ${PAIRING_MIN_ORDERS_RANGE.max}, so nine in ten coincidences never show.`,
+      tooFew: "pairs above chance in the first half of the period that weren't in the second",
+    }),
+  );
+  const returnLags = pairingReturnLags(pairingVisits, period.startDay, period.endDay);
+  suggestions.push(
+    suggestion({
+      setting: "PAIRING_WINDOW_DAYS",
+      unit: "days",
+      current: settings.pairingWindowDays ?? PAIRING_WINDOW_DAYS,
+      sample: returnLags,
+      judged: returnLags,
+      raises: (days, limit) => days * 2 > limit,
+      suggest: (p90) => clamp(Math.ceil((p90 * 2) / 30) * 30, PAIRING_WINDOW_DAYS_RANGE),
+      shown: (n) => n,
+      what: "customers' next purchases the window is too short to see twice over",
+      basis: `Days from each known customer's first purchase in the period to their next; a suggestion is twice the ${THRESHOLD_PERCENTILE * 100}th percentile, rounded up to 30 days, from ${PAIRING_WINDOW_DAYS_RANGE.min} to ${PAIRING_WINDOW_DAYS_RANGE.max}, so a follow-on that starts in the window is seen through for nine in ten customers. A period shorter than the store's return time can only show the shorter returns: read a longer one.`,
+      tooFew: "customers who came back for a second purchase",
     }),
   );
 

@@ -64,7 +64,8 @@ export const sales: DepartmentModule = {
             event,
             "sale.line",
             { kind: "product", id: line.sku },
-            { sku: line.sku, quantity: line.quantity, revenueCents: line.unitPriceCents * line.quantity - line.discountCents },
+            // A gift card line says so, so pairings can leave it out of what sells together.
+            { sku: line.sku, quantity: line.quantity, revenueCents: line.unitPriceCents * line.quantity - line.discountCents, ...(line.giftCard ? { giftCard: true } : {}) },
             { part },
           ),
         );

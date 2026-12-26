@@ -10,6 +10,7 @@ import { VIEW_MEASURES } from "./views.js";
 import { APPOINTMENT_EVENT_TYPES } from "./appointment-desk.js";
 import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, AUDIENCE_PRODUCT_TYPES, AUDIENCE_RETURN_TYPES, AUDIENCE_SEND_TYPES, AUDIENCE_TICKET_TYPES } from "./audiences.js";
 import { MONEY_RESULT_EVENT_TYPES } from "./money-results.js";
+import { PAIRING_CATALOG_TYPES, PAIRING_SALE_TYPES } from "./pairings.js";
 import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_TYPES } from "./season-plan.js";
 import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./returns-desk.js";
 import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
@@ -27,6 +28,8 @@ import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
  * brief any period asked for, and the appointment desk 400 days of bookings
  * (Calendly dates a booking when it was made, often well before the consult),
  * audiences three years of the catalog and consent changes and 104 days of campaign sends,
+ * pairings PAIRING_WINDOW_DAYS (up to three years) of sales with their lines, channel and keyed customer reference
+ * and the catalog and stock that place each piece in its category and say whether its partner is in stock,
  * the season plan last year's window around the next peak and its 56-day baseline (sales with their lines and
  * channel, the catalog and stock to place and check each top mover, ad rows and email campaigns), and money list results the orders, deals, reviews, bookings and listings an
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
@@ -198,6 +201,8 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...AUDIENCE_CONSENT_TYPES,
     ...AUDIENCE_SEND_TYPES,
     ...MONEY_RESULT_EVENT_TYPES,
+    ...PAIRING_SALE_TYPES,
+    ...PAIRING_CATALOG_TYPES,
     ...SEASON_SALE_TYPES,
     ...SEASON_CATALOG_TYPES,
     ...SEASON_AD_TYPES,

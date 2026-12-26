@@ -24,6 +24,7 @@ import {
   type BriefAppointments,
   type BriefAudiences,
   type BriefSeasonPlan,
+  type BriefPairings,
   type BriefReturns,
   type BriefGiftCards,
   type BriefMoneyResults,
@@ -108,6 +109,11 @@ export interface BriefSources {
    */
   season?: (day: string) => Promise<BriefSeasonPlan | null>;
   /**
+   * Pairings' Monday section for the morning a brief is read (the day after it): the top pair, the top cross-sell and
+   * the customers ready for the next piece. Null on other days. Absent: no section. One that fails leaves it out and is logged.
+   */
+  pairings?: (day: string) => Promise<BriefPairings | null>;
+  /**
    * The returns desk's Returns section: open returns to save and the worst hotspot. Null when there are none. Absent: no
    * Returns section. One that fails leaves it out and is logged.
    */
@@ -153,7 +159,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, moneyResults, returns, giftCards, coverage] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, moneyResults, returns, giftCards, coverage] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -227,6 +233,13 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    // Pairings, read the Monday morning after the day the brief covers.
+    sources.pairings
+      ? sources.pairings(addDays(date, 1)).catch((error: unknown) => {
+          console.error(`brief ${date}: pairings couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so they are left out`);
+          return null;
+        })
+      : null,
     sources.moneyResults
       ? sources.moneyResults(date).catch((error: unknown) => {
           console.error(`brief ${date}: money list results couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so they are left out`);
@@ -275,6 +288,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(appointments ? { appointments } : {}),
     ...(audiences ? { audiences } : {}),
     ...(season ? { season } : {}),
+    ...(pairings ? { pairings } : {}),
     ...(moneyResults ? { moneyResults } : {}),
     ...(returns ? { returns } : {}),
     ...(giftCards ? { giftCards } : {}),

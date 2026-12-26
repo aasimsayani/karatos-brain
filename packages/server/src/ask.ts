@@ -25,6 +25,7 @@ import {
   type AppointmentDesk,
   type Audiences,
   type SeasonPlan,
+  type Pairings,
   type ReturnsDesk,
   type GiftCardDesk,
   type MoneyResults,
@@ -66,6 +67,8 @@ export interface AskSources extends BriefSources {
   audienceReport?: () => Promise<Audiences>;
   /** The season plan for the peak a question names, or the next one, for "are we ready for Valentine's?". Absent: the answer says there is none. */
   seasonPlanReport?: (question: string) => Promise<SeasonPlan>;
+  /** Pairings narrowed to the piece or category a question names, for "what sells with this pendant?". Absent: the answer says there are none. */
+  pairingsReport?: (question: string) => Promise<Pairings>;
   /** The returns desk as of now, for "how are returns?". Absent: the answer says there is none. */
   returnsReport?: () => Promise<ReturnsDesk>;
   /** The gift card desk as of now, for "how are gift cards doing?". Absent: the answer says there is none. */
@@ -165,6 +168,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "season_plan") {
     const seasonPlan = sources.seasonPlanReport ? await sources.seasonPlanReport(question) : undefined;
     return answerQuestion(question, route, { ...data, ...(seasonPlan ? { seasonPlan } : {}) });
+  }
+  if (intent === "pairings") {
+    const pairings = sources.pairingsReport ? await sources.pairingsReport(question) : undefined;
+    return answerQuestion(question, route, { ...data, ...(pairings ? { pairings } : {}) });
   }
   if (intent === "review_desk") {
     const reviewDesk = sources.reviewDeskReport ? await sources.reviewDeskReport() : undefined;

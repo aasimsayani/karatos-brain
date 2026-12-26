@@ -58,6 +58,8 @@ export interface MoneyListOptions {
   audiences?: () => Promise<MoneyListInput["audiences"]>;
   /** The season plan's top gaps while the next peak is within SEASON_LEAD_DAYS. Absent: the list has no season entries. */
   season?: () => Promise<MoneyListInput["season"]>;
+  /** Pairings' top cross-sell gaps and the customers ready for the next piece. Absent: the list has no pairing entries. */
+  pairings?: () => Promise<MoneyListInput["pairings"]>;
   /** The returns desk's open returns to save and worst hotspot. Absent: the list has none of them in it. */
   returns?: () => Promise<MoneyListInput["returns"]>;
   /** The gift card desk's biggest cards unredeemed past the nudge age. Absent: the list has none of them in it. */
@@ -112,7 +114,7 @@ export function createMoneyList(options: MoneyListOptions) {
   async function build(at: Date, actions: readonly MoneyListAction[], limit: number): Promise<MoneyList> {
     const nowMs = at.getTime();
     const today = localDay(nowMs, tz);
-    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, returns, giftCards, measuredRates] = await Promise.all([
+    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, returns, giftCards, measuredRates] = await Promise.all([
       readSalesPace({ memory: options.memory, organizationId: org, timeZone: tz, now: () => at, recoverableShown: Number.MAX_SAFE_INTEGER, ...(options.pace ? { settings: options.pace } : {}) }, today),
       // Sales by their signals, which outlast raw-data retention: a year-old purchase still counts.
       options.memory.recentSignals(org, MONEY_SALE_SIGNAL_LIMIT + 1, MONEY_SALE_SIGNAL_KINDS),
@@ -128,6 +130,7 @@ export function createMoneyList(options: MoneyListOptions) {
       options.appointmentDesk ? options.appointmentDesk() : Promise.resolve(null),
       options.audiences ? options.audiences() : Promise.resolve(undefined),
       options.season ? options.season() : Promise.resolve(undefined),
+      options.pairings ? options.pairings() : Promise.resolve(undefined),
       options.returns ? options.returns() : Promise.resolve(undefined),
       options.giftCards ? options.giftCards() : Promise.resolve(undefined),
       options.results ? options.results.measuredRates() : Promise.resolve(undefined),
@@ -151,6 +154,7 @@ export function createMoneyList(options: MoneyListOptions) {
       appointmentDesk: appointmentDesk ?? null,
       ...(options.audiences ? { audiences: audiences ?? null } : {}),
       ...(options.season ? { season: season ?? null } : {}),
+      ...(options.pairings ? { pairings: pairings ?? null } : {}),
       ...(options.returns ? { returns: returns ?? null } : {}),
       ...(options.giftCards ? { giftCards: giftCards ?? null } : {}),
       customerOf: (ref) => links.find(ref),

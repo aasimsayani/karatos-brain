@@ -212,7 +212,7 @@ describe("threshold suggestions from the store's history", () => {
 
     // An empty store: no suggestion anywhere, every one with a reason.
     const empty = await readThresholdSuggestions(new InMemoryStore(), ORG, SETTINGS, NOW, 180);
-    expect(empty.suggestions).toHaveLength(28);
+    expect(empty.suggestions).toHaveLength(30);
     for (const s of empty.suggestions) {
       expect(s.suggested, s.setting).toBeNull();
       expect(s.reason, s.setting).toMatch(/^there are no /);
@@ -995,7 +995,8 @@ describe("threshold suggestions for clienteling's and finance's day limits", () 
     expect(find(theirs, "CASH_DEPOSIT_LAG_DAYS")).toMatchObject({ sample: 30, suggested: 4 });
 
     // A store that hands back another organization's signals anyway has them dropped.
-    const leaky = { recentSignals: async (_org: string, limit: number, kinds?: readonly string[]) => memory.recentSignals(OTHER, limit, kinds).then(async (o) => [...o, ...(await memory.recentSignals(ORG, limit, kinds))]) };
+    // Events are read from the store itself (pairings read the customers' sales from them).
+    const leaky = { eventsBetween: memory.eventsBetween.bind(memory), recentSignals: async (_org: string, limit: number, kinds?: readonly string[]) => memory.recentSignals(OTHER, limit, kinds).then(async (o) => [...o, ...(await memory.recentSignals(ORG, limit, kinds))]) };
     expect(await readThresholdSuggestions(leaky, ORG, LIMIT_SETTINGS, NOW, 180)).toEqual(ours);
   });
 

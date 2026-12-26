@@ -4,6 +4,10 @@ import { dollars, value } from "./department.js";
 import { CATALOG_NOT_LIVE, CATALOG_WEBSITES } from "./catalog-gaps.js";
 import { hasWord, MONEY_RESULT_WORDS, MONEY_SOURCES, type MeasuredMoneyRate, type MoneyList, type MoneySource } from "./money-list.js";
 import { unpaidState } from "./sales-pace.js";
+import { pairRecordSides } from "./pairings.js";
+import { categoryOf } from "./product-performance.js";
+import { CATEGORIES } from "./departments/inventory.js";
+import { stockSkuKey } from "./departments/stock-agreement.js";
 import { isFirstOpenDayOfWeek } from "./lead-scorecard.js";
 import type { StoreHours } from "./store-hours.js";
 
@@ -117,7 +121,7 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
  * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
  * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
  */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none";
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -150,6 +154,9 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   audience_campaign: { outcomes: ["sale"], match: "none" },
   // A season gap is closed by the piece coming back in stock or going live on the website, matched by its SKU.
   season_prep: { outcomes: ["stock_received", "listing_live"], match: "sku" },
+  // A pair: a cross-sell is followed by an order with both pieces (or both categories) in it; a customer ready for the
+  // next piece by their own purchase of it. Credited with the second piece's lines.
+  pairing: { outcomes: ["sale"], match: "pair" },
   // A return saved: the same customer's exchange order, store credit spent, or a resize or repair brought in. A refund
   // is never an outcome, so a return that stays refunded doesn't count.
   return_save: { outcomes: ["sale", "credit_redeemed", "resize_repair", "repair_received"], match: "customer" },
@@ -185,6 +192,8 @@ export interface MoneyOutcome {
   cents: number;
   /** For a sale: each SKU's line revenue, so an entry about one piece is credited with that piece's line only. */
   skuCents?: Readonly<Record<string, number>>;
+  /** For a sale: each category's line revenue, by the catalog's category for each SKU, for an entry about a category pair. */
+  categoryCents?: Readonly<Record<string, number>>;
   /** What it is about: order:…, quote:…, custom_order:…, invoice:…, repair_ticket:…, deal:…, review:…, sku:…, appointment:…. */
   keys: string[];
   /** The customer references it names, before identity matching. */
@@ -279,6 +288,21 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
   for (const [event, l] of lines) {
     if (purchased.has(event)) continue;
     sales.set(`sale:${event}`, { kind: "sale", ref: `sale:${event}`, at: l.at, cents: l.cents, skuCents: Object.fromEntries(l.skus), keys: [...l.skus.keys()].map((k) => `sku:${k}`), customers: [] });
+  }
+  // Each sale's categories, as the catalog places its pieces: the POS's category for a piece received, else its listing's
+  // words. A sale with a category pair's pieces is matched by these.
+  const categories = saleCategories(input);
+  for (const o of sales.values()) {
+    if (!o.skuCents) continue;
+    const byCategory: Record<string, number> = {};
+    for (const [sku, cents] of Object.entries(o.skuCents)) {
+      const c = categories.get(stockSkuKey(sku));
+      if (c) byCategory[c] = (byCategory[c] ?? 0) + cents;
+    }
+    const names = Object.keys(byCategory).sort();
+    if (!names.length) continue;
+    o.categoryCents = byCategory;
+    o.keys.push(...names.map((c) => `category:${c}`));
   }
   out.push(...sales.values());
 
@@ -471,6 +495,28 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
   return out.sort((a, b) => a.at - b.at || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
 }
 
+/** Each SKU's category (by its matching key): a received piece's POS category, else its listing's title, type and tags. */
+function saleCategories(input: MoneyOutcomeInput): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const { e } of sortedEvents(input.events, "product.updated")) {
+    const p = e.payload;
+    const words = [str(p.title) ?? "", str(p.productType) ?? "", ...strings(p.tags)].join(" ");
+    const c = categoryOf(words);
+    if (c === "other") continue;
+    for (const v of Array.isArray(p.variants) ? (p.variants as unknown[]) : []) {
+      const sku = isObject(v) ? str(v.sku) : null;
+      if (sku) out.set(stockSkuKey(sku), c);
+    }
+  }
+  for (const { s } of sortedSignals(input.signals, "inventory.received")) {
+    const v = value<{ sku?: unknown; category?: unknown }>(s);
+    const sku = str(v.sku) ?? s.subject.id;
+    const c = str(v.category);
+    if (sku && c && c !== "other" && (CATEGORIES as readonly string[]).includes(c)) out.set(stockSkuKey(sku), c);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // What the list showed
 
@@ -523,6 +569,12 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
   if (rule.match === "record") return record ? [record] : customer ? [customer] : null;
   if (rule.match === "sku") return [`sku:${r.recordId}`];
   if (rule.match === "none") return null;
+  if (rule.match === "pair") {
+    const sides = r.recordKind === "pair" ? pairRecordSides(r.recordId) : null;
+    if (!sides) return null;
+    // A customer's follow-on: their own purchase of the second piece. A cross-sell: one order with both.
+    return customer ? [customer, sides[1]] : [sides[0], sides[1]];
+  }
   if (rule.match === "record_or_customer") return record ? [record] : customer ? [customer] : null;
   return customer ? [`sku:${r.recordId}`, customer] : null;
 }
@@ -533,6 +585,11 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
  * customer keeps the piece); else the whole outcome.
  */
 function creditedCents(r: Pick<MoneyResultRecord, "source" | "recordId" | "baseCents">, o: MoneyOutcome): number {
+  if (r.source === "pairing" && o.kind === "sale") {
+    const second = pairRecordSides(r.recordId)?.[1] ?? "";
+    if (second.startsWith("sku:")) return o.skuCents?.[second.slice(4)] ?? 0;
+    return o.categoryCents?.[second.slice(9)] ?? 0;
+  }
   if (o.kind === "sale" && (r.source === "product_push" || r.source === "back_in_stock")) return o.skuCents?.[r.recordId] ?? 0;
   if (r.source === "return_save") return o.kind === "resize_repair" || o.kind === "repair_received" ? r.baseCents : Math.min(o.cents, r.baseCents);
   return o.cents;

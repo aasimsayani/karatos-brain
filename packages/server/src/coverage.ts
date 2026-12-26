@@ -124,6 +124,7 @@ export const COVERAGE_ZERO_TEXT = {
   catalog: "Catalog gaps: 0 pieces to compare: neither the website nor the store's stock system has sent a piece yet.",
   appointments: "Appointment desk: 0 bookings in the last 90 days and 0 appointments in the next 7.",
   audiences: "Audiences: 0 customers to group: no sales, repairs or checkouts with a customer have come in.",
+  pairings: "Pairings: 0 completed sales in the window, so nothing sells together yet.",
 } as const;
 
 /**
