@@ -16,7 +16,7 @@ Jewelry sells in sets. A pendant goes home with matching earrings. A bride comes
 
 ### Visits
 
-Pairs are counted by **visit**, not by order. A known customer's orders on one local day (in `STORE_TIME_ZONE`) are one visit: a pendant rung up in store and earrings ordered online that evening were bought together. An order with no customer is its own visit. A visit counts at most 25 different pieces (`PAIRING_VISIT_ITEMS_MAX`, the first 25 by SKU), so a wholesale or estate order doesn't flood the counts.
+Pairs are counted by **visit**, not by order. A known customer's orders on one local day (in `STORE_TIME_ZONE`) are one visit: a pendant rung up in store and earrings ordered online that evening were bought together. An order with no customer is its own visit. A visit counts at most 25 different pieces (`PAIRING_VISIT_ITEMS_MAX`, the first 25 by SKU), so a wholesale or estate order doesn't flood the counts. A gift card sold (a line the system marks as one, see the [gift card desk](gift-cards.md)) isn't a piece: it pairs with nothing, and an order of only gift cards isn't a visit.
 
 ## Basket pairs
 

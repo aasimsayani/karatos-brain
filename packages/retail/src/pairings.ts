@@ -174,7 +174,8 @@ export function visitsFromSales(events: readonly StoredEvent[], timeZone: string
     const seen = orders.get(key);
     const lines: Order["lines"] = [];
     for (const raw of Array.isArray(p.lines) ? (p.lines as unknown[]) : []) {
-      if (!isObject(raw)) continue;
+      // A gift card sold isn't a piece: it pairs with nothing (the gift card desk reads it).
+      if (!isObject(raw) || raw.giftCard === true) continue;
       const sku = str(raw.sku);
       const units = nonNegInt(raw.quantity);
       if (!sku || !units) continue;
@@ -197,10 +198,10 @@ export function visitsFromSignals(signals: readonly Signal[], timeZone: string, 
   for (const s of signals) {
     if (s.kind !== "sale.line") continue;
     const event = s.derivedFromEventIds[0];
-    const v = value<{ sku?: unknown; quantity?: unknown; revenueCents?: unknown }>(s);
+    const v = value<{ sku?: unknown; quantity?: unknown; revenueCents?: unknown; giftCard?: unknown }>(s);
     const sku = str(v.sku);
     const units = nonNegInt(v.quantity);
-    if (!event || !sku || !units) continue;
+    if (!event || !sku || !units || v.giftCard === true) continue;
     lines.set(event, [...(lines.get(event) ?? []), { sku, units, cents: nonNegInt(v.revenueCents) ?? 0 }]);
   }
   const orders = new Map<string, Order>();

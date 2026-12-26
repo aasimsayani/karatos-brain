@@ -223,6 +223,8 @@ describe("GET /v1/audiences", () => {
       ["repair_never_bought", 1, 1_942],
       // No category is followed by another by 5 or more customers in this store: nobody is due a next piece.
       ["ready_for_next_piece", 0, 0],
+      // No gift card desk on this instance: the segment is there, empty.
+      ["gift_card_holders_yet_to_visit", 0, 0],
     ]);
     expect(r).toMatchObject({ customers: 9, totalValueCents: 69_742 });
     // Who was kept out of the second-purchase push, and why.

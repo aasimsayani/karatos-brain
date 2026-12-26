@@ -68,6 +68,8 @@ import {
   parseSeasonEvents,
   RETURN_RATE_ALERT_PERCENT,
   RETURN_RATE_ALERT_PERCENT_RANGE,
+  GIFT_CARD_NUDGE_DAYS,
+  GIFT_CARD_NUDGE_DAYS_RANGE,
   MONEY_RESULT_DAYS,
   MONEY_RESULT_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
@@ -310,6 +312,8 @@ export const InstanceConfigSchema = z
   PAIRING_WINDOW_DAYS: z.coerce.number().int().min(PAIRING_WINDOW_DAYS_RANGE.min).max(PAIRING_WINDOW_DAYS_RANGE.max).default(PAIRING_WINDOW_DAYS),
   /** Percent, 25 to 400, above the store's own return rate at which a SKU (5 or more sold in 90 days) is a returns hotspot. See docs/returns-desk.md. */
   RETURN_RATE_ALERT_PERCENT: z.coerce.number().int().min(RETURN_RATE_ALERT_PERCENT_RANGE.min).max(RETURN_RATE_ALERT_PERCENT_RANGE.max).default(RETURN_RATE_ALERT_PERCENT),
+  /** Days, 7 to 180, after a gift card is sold unredeemed before the gift card desk lists it to nudge. See docs/gift-cards.md. */
+  GIFT_CARD_NUDGE_DAYS: z.coerce.number().int().min(GIFT_CARD_NUDGE_DAYS_RANGE.min).max(GIFT_CARD_NUDGE_DAYS_RANGE.max).default(GIFT_CARD_NUDGE_DAYS),
   /** Days, 1 to 60, after a money list entry is marked done within which its outcome (a sale, a payment, an accepted quote, a booking) is credited to it. See docs/money-list-results.md. */
   MONEY_RESULT_DAYS: z.coerce.number().int().min(MONEY_RESULT_DAYS_RANGE.min).max(MONEY_RESULT_DAYS_RANGE.max).default(MONEY_RESULT_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
@@ -610,6 +614,7 @@ export type TunableSetting =
   | "PAIRING_WINDOW_DAYS"
   | "MONEY_RESULT_DAYS"
   | "RETURN_RATE_ALERT_PERCENT"
+  | "GIFT_CARD_NUDGE_DAYS"
   | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
@@ -655,6 +660,7 @@ export function instanceLimits(
     PAIRING_WINDOW_DAYS: plain(config.PAIRING_WINDOW_DAYS, PAIRING_WINDOW_DAYS),
     MONEY_RESULT_DAYS: plain(config.MONEY_RESULT_DAYS, MONEY_RESULT_DAYS),
     RETURN_RATE_ALERT_PERCENT: plain(config.RETURN_RATE_ALERT_PERCENT, RETURN_RATE_ALERT_PERCENT),
+    GIFT_CARD_NUDGE_DAYS: plain(config.GIFT_CARD_NUDGE_DAYS, GIFT_CARD_NUDGE_DAYS),
     ...retail,
   };
 }

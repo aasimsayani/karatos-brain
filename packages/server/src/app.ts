@@ -31,6 +31,7 @@ import type { ReviewDeskService } from "./review-desk.js";
 import type { AppointmentDeskService } from "./appointment-desk.js";
 import { AudienceExportLimitError, coverAudienceSegments, type AudiencesService } from "./audiences.js";
 import type { ReturnsDeskService } from "./returns-desk.js";
+import type { GiftCardDeskService } from "./gift-cards.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
@@ -196,6 +197,13 @@ export interface BrainAppOptions {
    * docs/returns-desk.md.
    */
   returns?: ReturnsDeskService;
+  /**
+   * The gift card desk at GET /v1/gift-cards, a Gift cards section in the daily brief (when holiday cards are unredeemed
+   * past GIFT_CARD_NUDGE_DAYS), the money list's gift_card_nudge entries, the "gift card holders yet to visit" audience
+   * and "how are gift cards doing?" in /v1/ask. Read-only: KaratOS never issues, adjusts or deactivates a card, and
+   * sends nothing. Instance key only. Without it the route answers 503. See docs/gift-cards.md.
+   */
+  giftCards?: GiftCardDeskService;
   /**
    * Marketing return's settings, for GET /v1/marketing/return, the brief's marketing section, marketing questions to
    * /v1/ask and the spend-without-sales rule: MARKETING_NO_SALES_DAYS, and the store's hours for the weekly brief day.
@@ -720,6 +728,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/appointments$/, async () => [200, await ops.appointments()]],
     // Instance key only: it is worked out from the store's own returns, refunds, sales and repairs.
     ["GET", /^\/v1\/returns$/, async () => [200, await ops.returns()]],
+    // Instance key only: it is worked out from the store's own sales, gift card lines and redemptions.
+    ["GET", /^\/v1\/gift-cards$/, async () => [200, await ops.giftCards()]],
     // Instance key only, never the support key: an export carries customers' contact details. Each export is audited.
     ["GET", /^\/v1\/audiences$/, async () => [200, await ops.audiences()]],
     ["GET", /^\/v1\/audiences\/([^/]+)\/export\.csv$/, async (_req, [id], url) => exportAudience(options, idFrom(id!), url.searchParams.get("by"))],
@@ -873,6 +883,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.season ? { seasonPlanReport: (question: string) => options.season!.forQuestion(question) } : {}),
     ...(options.pairings ? { pairingsReport: (question: string) => options.pairings!.forQuestion(question) } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
+    ...(options.giftCards ? { giftCardsReport: () => options.giftCards!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
     catalogReport: () => readCatalogGaps(catalogSources()),
@@ -940,6 +951,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
+          ...(options.giftCards ? { giftCards: () => options.giftCards!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
           catalog: () => readBriefCatalog(catalogSources(at)),
@@ -1050,6 +1062,16 @@ export function brainOperations(options: BrainAppOptions) {
       if (!options.returns) throw new HttpError(503, "the returns desk isn't set up on this instance");
       const [returns, coverage] = await Promise.all([options.returns.report(), feed("returns")]);
       return { returns: coverReport(returns, coverage, COVERAGE_ZERO_TEXT.returns), ...(coverage ? { coverage } : {}) };
+    },
+    /**
+     * The gift card desk: cards sold by period and channel with the holiday window, the balance outstanding by age,
+     * redemption by month sold, the spend over the card, days to first redemption, the cards unredeemed past the nudge
+     * age and what nudging them is worth. Read-only: no card is issued, adjusted or deactivated, and nothing is sent.
+     */
+    async giftCards() {
+      if (!options.giftCards) throw new HttpError(503, "the gift card desk isn't set up on this instance");
+      const [giftCards, coverage] = await Promise.all([options.giftCards.report(), feed("gift_cards")]);
+      return { giftCards: coverReport(giftCards, coverage, COVERAGE_ZERO_TEXT.giftCards), ...(coverage ? { coverage } : {}) };
     },
     /**
      * Audiences: the store's own customers in campaign segments, each with its size, value, campaign theme, send window

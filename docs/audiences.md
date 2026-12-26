@@ -1,6 +1,6 @@
 # Audiences
 
-A jewelry store's best campaigns go to the right few customers at the right time: the couple who bought an engagement ring last spring and no bands yet, the best customer who hasn't been in for a year, the person whose wish-listed pendant just came back. Audiences groups the store's own customers into eight ready-to-use segments, each with a plain description, a size, an estimated value, a campaign theme and the best send window, keeps out everyone who shouldn't get a campaign, and later reports how campaigns to each segment did.
+A jewelry store's best campaigns go to the right few customers at the right time: the couple who bought an engagement ring last spring and no bands yet, the best customer who hasn't been in for a year, the person whose wish-listed pendant just came back. Audiences groups the store's own customers into ten ready-to-use segments, each with a plain description, a size, an estimated value, a campaign theme and the best send window, keeps out everyone who shouldn't get a campaign, and later reports how campaigns to each segment did.
 
 **KaratOS never sends anything, and never pushes a list into Klaviyo, Mailchimp or Attentive.** Their write actions (adding profiles to a list, subscribing, sending) stay behind the [write gate](architecture/write-back.md), turned down, and a test checks that they are. The store exports a segment as a CSV and sends it from its own tool. **The store is responsible for what it sends**, to whom, and for honoring consent and the law where it sends.
 
@@ -28,6 +28,7 @@ The response is `{ "audiences": { ... }, "exports": [ ... ] }`. `audiences` has:
 | Repair customers who've never bought (`repair_never_bought`) | A repair ticket with a customer and no purchase ever | The store's average order over the last year |
 | First-time buyers 30 to 90 days ago (`second_purchase`) | Exactly one purchase, 30 to 90 days ago: the second-purchase push | That purchase |
 | Ready for the next piece (`ready_for_next_piece`) | Their latest piece of category X is inside a [pairings](pairings.md#follow-on-pairs) follow-on pair's window (the 25th to 75th percentile of the days the store's own customers took to buy Y after X), and they haven't bought Y since: a wedding band 40 to 70 days after the engagement ring | The next piece's average price over `PAIRING_WINDOW_DAYS` |
+| Gift card holders yet to visit (`gift_card_holders_yet_to_visit`) | Was given a gift card (the sale names them as its recipient), hasn't spent it and hasn't bought since it was sold, **only for customers who agreed** to email or text marketing. A card known only by its buyer isn't listed: it isn't the buyer's to spend. From the [gift card desk](gift-cards.md) | The card × (1 + the spend over the card) |
 
 **Engagement rings and bands.** A piece is an engagement ring when its catalog title, type or tags say engagement or solitaire, and a wedding band when they say wedding, band or bands and it isn't an engagement piece (so a bridal set is the ring, not the band).
 
@@ -46,6 +47,7 @@ The response is `{ "audiences": { ... }, "exports": [ ... ] }`. `audiences` has:
 | `repairToSale` | 2% | of repair-only customers sent a campaign make a first purchase |
 | `secondPurchase` | 4% | of first-time buyers sent a second-purchase campaign buy again |
 | `nextPiece` | 10% | of customers ready for the next piece buy it. Used only when no pair's rate is measured: a member is valued at their own pair's follow-on rate, from the store (`rateFrom: store`), and the segment's formula shows each pair: `1 × 71.4% × $1,500.00 (engagement ring → wedding band) = $1,071.00` |
+| `giftCardReminder` | 25% | of gift card holders reminded of their balance come in to spend it |
 
 **Send window.** For segments that aren't time-critical, the store's busiest weekday and two-hour block over its last year of sales, once it has 20 sales; before that, a Tuesday or Thursday, 10:00 to 12:00 store time, marked `default`. Back-in-stock, viewed-but-not-bought and occasion segments say when the reason is freshest instead.
 

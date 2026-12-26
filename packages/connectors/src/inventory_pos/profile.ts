@@ -28,6 +28,14 @@ const SalesColumns = z.object({
   /** On a return line, the receipt it returns. The line's own sale id is used when absent. */
   originalSaleId: optional,
   returnId: optional,
+  /** On a line that sells a gift card, the card's number. Read only to be keyed (under CUSTOMER_REF_KEY), never kept. */
+  giftCard: optional,
+  /** On a gift card line, the customer id of who the card is for, when the POS records it. */
+  giftCardRecipient: optional,
+  /** The number of a gift card that paid for the sale, repeated on its lines. Keyed like giftCard, never kept. */
+  giftCardUsed: optional,
+  /** How much that gift card paid, repeated on the sale's lines. */
+  giftCardAmount: optional,
 });
 
 const ItemColumns = z.object({
@@ -181,6 +189,10 @@ export const GENERIC_POS_PROFILE: PosProfile = parsePosProfile({
       channel: "Channel",
       originalSaleId: ["Original Sale ID", "Original Receipt"],
       returnId: "Return ID",
+      giftCard: ["Gift Card Sold", "Gift Card Issued"],
+      giftCardRecipient: ["Gift Card Recipient", "Recipient ID"],
+      giftCardUsed: ["Gift Card Used", "Gift Card Redeemed"],
+      giftCardAmount: ["Gift Card Amount", "Gift Card Paid"],
     },
     items: {
       sku: ["SKU", "Item Number", "Stock Number"],

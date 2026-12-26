@@ -312,6 +312,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       PAIRING_WINDOW_DAYS: tuned(365, 365),
       MONEY_RESULT_DAYS: tuned(14, 14),
       RETURN_RATE_ALERT_PERCENT: tuned(100, 100),
+      GIFT_CARD_NUDGE_DAYS: tuned(30, 30),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),

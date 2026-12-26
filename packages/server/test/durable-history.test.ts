@@ -13,6 +13,7 @@ import {
   createRetentionRunner,
   createSeasonPlan,
   createReturnsDesk,
+  createGiftCardDesk,
   createReviewDesk,
   instanceDepartments,
   readAnswer,
@@ -71,7 +72,7 @@ function viewSpecs(): ViewSpec[] {
 const RESULT_MARK_DAYS = [75, 45, 20];
 const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
 const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
-const QUESTIONS = ["How are returns?", "Why is this ring coming back?", "Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
+const QUESTIONS = ["How are gift cards doing?", "How much gift card balance is outstanding?", "How are returns?", "Why is this ring coming back?", "Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
 
 /** Every fixed report, as JSON, on the clock the history was built for. */
 async function reports(memory: MemoryStore): Promise<Record<string, string>> {
@@ -90,7 +91,15 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   out["appointment desk"] = JSON.stringify(await appointments.report());
   // Audiences read three years of consent changes and audience members and 104 days of campaign sends, raw, besides
   // the purchase, wish list, occasion and repair signals; never the contact details, which retention clears.
-  const audiences = createAudiences({ ...sources, log: new InMemoryAudienceExportLog() });
+  // The gift card desk reads three years of sales and Squarespace orders, raw: their gift card lines (that a line is a
+  // card, its keyed reference, its recipient, and Squarespace's line type, quantity and price), besides the redemption
+  // and identity signals. Audiences take its cards with a known recipient.
+  const giftCards = createGiftCardDesk({ ...sources, connected: ["shopify", "square", "inventory_pos", "squarespace"] });
+  out["gift card desk"] = JSON.stringify(await giftCards.report());
+  out["gift card brief"] = JSON.stringify(await giftCards.brief());
+  out["gift card holdings"] = JSON.stringify(await giftCards.holdings());
+  out["gift card calibration"] = JSON.stringify(await giftCards.daysToFirst("2026-01-01T00:00:00.000Z", NOW));
+  const audiences = createAudiences({ ...sources, log: new InMemoryAudienceExportLog(), giftCards: () => giftCards.holdings() });
   out["audiences"] = JSON.stringify(await audiences.report());
   out["audiences brief"] = JSON.stringify(await audiences.brief("2026-12-21"));
   // The season plan reads last year's window around the next peak and its 56-day baseline, the last 28 days and the
@@ -131,6 +140,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       season: () => season.forMoneyList(),
       pairings: () => pairings.forMoneyList(),
       returns: () => returnsDesk.forMoneyList(),
+      giftCards: () => giftCards.forMoneyList(),
     }).list(500),
   );
   // Money list results: the list as it stood 75, 45 and 20 days back, its entries marked done then, and what
@@ -145,6 +155,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       const pastDesk = createReviewDesk({ memory, store: new InMemoryReviewAskStore(), organizationId: ORG, timeZone: TZ, now: at });
       const pastAppointments = createAppointmentDesk({ ...then, customFunnel: () => pastFunnel.forMoneyList() });
       const pastReturns = createReturnsDesk(then);
+      const pastGiftCards = createGiftCardDesk(then);
       const list = createMoneyList({
         memory,
         store: actions,
@@ -158,6 +169,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
         catalogGaps: () => catalogForMoneyList(then),
         appointmentDesk: () => pastAppointments.forMoneyList(),
         returns: () => pastReturns.forMoneyList(),
+        giftCards: () => pastGiftCards.forMoneyList(),
       });
       const shown = await list.list(500);
       // Everything is marked done but what the catalog asks for, which is left as the baseline.
@@ -169,8 +181,8 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   out["product performance"] = JSON.stringify(await readProductPerformance(sources, { calloutsShown: 1000 }));
   out["catalog gaps"] = JSON.stringify(await readCatalogGaps(sources, { shown: 1000 }));
   out["thresholds"] = JSON.stringify(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90));
-  for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief({ ...sources, returns: () => returnsDesk.brief() }, day));
-  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report(), appointmentReport: () => appointments.report(), audienceReport: () => audiences.report(), returnsReport: () => returnsDesk.report() }, q));
+  for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief({ ...sources, returns: () => returnsDesk.brief(), giftCards: () => giftCards.brief() }, day));
+  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report(), appointmentReport: () => appointments.report(), audienceReport: () => audiences.report(), returnsReport: () => returnsDesk.report(), giftCardsReport: () => giftCards.report() }, q));
   const views = createDashboardService({ memory, organizationId: ORG, timeZone: TZ, store: new InMemoryDashboardStore(), departments: DEPARTMENTS, now, log: () => undefined });
   for (const spec of viewSpecs()) out[`view ${spec.title}`] = JSON.stringify(await views.evaluate(spec));
   return out;
@@ -263,7 +275,7 @@ describe("durable history: reports give the same answer after retention clears p
       expect(before["ask Who should we email?"]).toContain('"intent":"audiences"');
       // Pairings too: what sells together and what comes next, from a year of sales.
       const pairs = JSON.parse(before["pairings"]!) as { status: string; visits: number; basket: { products: unknown[]; categories: unknown[] }; followOn: { pairs: unknown[] } };
-      expect([pairs.status, pairs.visits]).toEqual(["ok", 323]);
+      expect([pairs.status, pairs.visits]).toEqual(["ok", 324]);
       expect(pairs.followOn.pairs.length).toBeGreaterThan(0);
       expect(before["pairings brief"]).toContain("Ready for the next piece: 14 customers");
       expect(before["pairings money list"]).toContain('"followOns":[{"customer":"shopify:customer:');
@@ -276,6 +288,22 @@ describe("durable history: reports give the same answer after retention clears p
       expect(returnsDesk.outcomes.last30.counts.credited).toBe(1);
       expect(before["money list"]).toContain('"source":"return_save"');
       expect(before["ask How are returns?"]).toContain('"intent":"returns"');
+      // The gift card desk too: three cards sold (one at the counter spent by its own card, one online for a recipient
+      // still to come in, one on Squarespace), the spend over the card, and the cards to nudge.
+      const gift = JSON.parse(before["gift card desk"]!) as { issued: { last90: { cards: number; valueCents: number } }; redemption: { byMethod: Record<string, number> }; spendOver: { visits: number; totalCents: number }; unredeemed: { cards: number; holiday: { cards: number } }; outstanding: { balanceCents: number } };
+      expect(gift.issued.last90).toEqual({ cards: 3, valueCents: 30_000 });
+      expect(gift.redemption.byMethod.card).toBe(1);
+      expect(gift.unredeemed).toMatchObject({ cards: 1, holiday: { cards: 1 } });
+      // The counter visit paid with store credit (gift_card, 4 days ago) takes the Squarespace card by allocation: only
+      // the online card is left.
+      expect(gift.outstanding.balanceCents).toBe(10_000);
+      expect(gift.redemption.byMethod.allocated).toBe(1);
+      expect(gift.spendOver.totalCents).toBeGreaterThanOrEqual(17_000);
+      expect(before["gift card brief"]).toContain("holiday gift card");
+      expect(before["money list"]).toContain('"source":"gift_card_nudge"');
+      expect(aud.segments.find((x) => x.id === "gift_card_holders_yet_to_visit")!.members.map((m) => m.customer)).toEqual(["shopify:customer:gr2"]);
+      expect(before["ask How much gift card balance is outstanding?"]).toContain('"intent":"gift_cards"');
+      expect(before["gift card calibration"]).toBe("[20]");
       // The contact details are on the profile before retention and gone after.
       const contacts = async () => audienceContacts({ events: await memory.eventsBetween(ORG, AUDIENCE_CONTACT_TYPES, "2020-01-01T00:00:00.000Z", NOW, 1000), truncated: false });
       expect((await contacts()).get("shopify:customer:au1")).toEqual({ email: "au1@example.test", phone: "212-555-0111", firstName: "Audience" });
@@ -348,7 +376,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?", "pairings", "pairings brief", "pairings money list", "ask What should we cross-sell?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?", "pairings", "pairings brief", "pairings money list", "ask What should we cross-sell?", "gift card desk", "gift card holdings", "ask How are gift cards doing?"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);

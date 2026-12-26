@@ -27,6 +27,25 @@ export interface ShopifyLineItem {
   variant: { id: string } | null;
   originalUnitPriceSet: Money;
   totalDiscountSet: Money;
+  /**
+   * Whether the line sells a gift card ([LineItem](https://shopify.dev/docs/api/admin-graphql/latest/objects/LineItem)
+   * `isGiftCard`, under read_orders; the REST order's `line_items[].gift_card` in a webhook). Absent on records read
+   * before it was asked for. The card itself (its code, balance and recipient) is on Shopify's GiftCard object, which
+   * needs read_gift_cards, a scope the connector doesn't ask for.
+   */
+  isGiftCard?: boolean;
+}
+
+/**
+ * One of an order's transactions ([OrderTransaction](https://shopify.dev/docs/api/admin-graphql/latest/objects/OrderTransaction),
+ * under read_orders): read only for how much each gateway took, so a sale paid partly with a gift card says how much.
+ * Never its receipt, card details or authorization. Absent on records read before it was asked for.
+ */
+export interface ShopifyTransaction {
+  gateway: string | null;
+  kind: string | null;
+  status: string | null;
+  amountSet: Money | null;
 }
 
 export interface ShopifyRefund {
@@ -66,6 +85,7 @@ export interface ShopifyOrder {
   lineItems: { nodes: ShopifyLineItem[]; pageInfo?: { hasNextPage: boolean } };
   refunds: ShopifyRefund[];
   fulfillments: { id: string; status: string; createdAt: string; updatedAt?: string }[];
+  transactions?: ShopifyTransaction[] | null;
   /**
    * The shopper's first and last visits before the order, for where it came from (see attribution.ts). Absent on
    * records read before it was asked for, and null while Shopify is still working it out.
@@ -164,6 +184,30 @@ export function paymentMethod(gateway: string | undefined): string {
   return "other";
 }
 
+/** Transaction kinds that took the customer's money (OrderTransactionKind), when they succeeded. */
+const TAKEN_KINDS: ReadonlySet<string> = new Set(["SALE", "CAPTURE"]);
+
+/**
+ * A paid order's payments: from its transactions when Shopify gave them (each successful sale or capture, by gateway,
+ * gift card payments as gift_card, the rest under the first other gateway's method), so a sale paid partly with a gift
+ * card says how much the card paid; otherwise the whole total under the first gateway, as before.
+ */
+export function orderPayments(order: Pick<ShopifyOrder, "transactions" | "paymentGatewayNames">, totalCents: number): { method: string; amountCents: number }[] {
+  const taken = (order.transactions ?? []).filter((t) => TAKEN_KINDS.has(t?.kind ?? "") && t?.status === "SUCCESS");
+  let gift = 0;
+  let other: string | null = null;
+  for (const t of taken) {
+    const cents = toCents(t.amountSet?.shopMoney?.amount);
+    if (cents === null || cents <= 0) continue;
+    if (paymentMethod(t.gateway ?? undefined) === "gift_card") gift += cents;
+    else other ??= paymentMethod(t.gateway ?? undefined);
+  }
+  if (gift <= 0) return [{ method: paymentMethod(order.paymentGatewayNames?.[0]), amountCents: totalCents }];
+  const card = Math.min(gift, totalCents);
+  const fallback = other ?? paymentMethod((order.paymentGatewayNames ?? []).find((g) => paymentMethod(g) !== "gift_card"));
+  return [{ method: "gift_card", amountCents: card }, ...(totalCents > card ? [{ method: fallback, amountCents: totalCents - card }] : [])];
+}
+
 export const customerRef = (gid: string) => `shopify:customer:${legacyId(gid)}`;
 export const saleRef = (gid: string) => `shopify:order:${legacyId(gid)}`;
 
@@ -216,6 +260,8 @@ export function orderEvents(order: ShopifyOrder, receivedAt: string): ShopifyEve
     quantity: l.quantity,
     unitPriceCents: toCents(l.originalUnitPriceSet?.shopMoney?.amount),
     discountCents: toCents(l.totalDiscountSet?.shopMoney?.amount) ?? 0,
+    // A gift card sold: the gift card desk counts it. Only that it is one; the card's code is never read.
+    ...(l.isGiftCard === true ? { giftCard: true } : {}),
   }));
   const priced = saleLines.every((l) => l.unitPriceCents !== null && l.unitPriceCents >= 0);
   // Keyed by order, not by update, so later edits never count the sale twice.
@@ -227,7 +273,7 @@ export function orderEvents(order: ShopifyOrder, receivedAt: string): ShopifyEve
         channel,
         lines: saleLines,
         totalCents,
-        payments: [{ method: paymentMethod(order.paymentGatewayNames?.[0]), amountCents: totalCents }],
+        payments: orderPayments(order, totalCents),
         ...(attribution ? { attribution } : {}),
       }),
     );

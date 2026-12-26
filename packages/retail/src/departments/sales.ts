@@ -16,11 +16,18 @@ const SaleCompleted = z.object({
         quantity: z.number().int().positive(),
         unitPriceCents: z.number().int().nonnegative(),
         discountCents: z.number().int().nonnegative().default(0),
+        /** The line sells a gift card (Shopify's isGiftCard, Square's GIFT_CARD line, a POS export's gift card column). */
+        giftCard: z.boolean().optional(),
+        /** The card's keyed reference, when the system names the card; never its number. */
+        giftCardRef: z.string().min(1).optional(),
+        /** Who the card is for, as a keyed customer reference, when the system says. */
+        recipientId: z.string().min(1).optional(),
       }),
     )
     .min(1),
   totalCents: z.number().int().nonnegative(),
-  payments: z.array(z.object({ method: z.enum(PAYMENT_METHODS), amountCents: z.number().int().positive() })).min(1),
+  /** A gift card payment may carry the card's keyed reference (giftCardRef), never its number. */
+  payments: z.array(z.object({ method: z.enum(PAYMENT_METHODS), amountCents: z.number().int().positive(), giftCardRef: z.string().min(1).optional() })).min(1),
   salespersonId: z.string().optional(),
 });
 
@@ -57,7 +64,8 @@ export const sales: DepartmentModule = {
             event,
             "sale.line",
             { kind: "product", id: line.sku },
-            { sku: line.sku, quantity: line.quantity, revenueCents: line.unitPriceCents * line.quantity - line.discountCents },
+            // A gift card line says so, so pairings can leave it out of what sells together.
+            { sku: line.sku, quantity: line.quantity, revenueCents: line.unitPriceCents * line.quantity - line.discountCents, ...(line.giftCard ? { giftCard: true } : {}) },
             { part },
           ),
         );
@@ -73,7 +81,8 @@ export const sales: DepartmentModule = {
               amountCents: pay.amountCents,
             }),
           );
-        // Store credit (a gift card) spent on the sale: the returns desk's and money list results' credit redeemed.
+        // Store credit (a gift card) spent on the sale: the returns desk's and money list results' credit redeemed, and the
+        // gift card desk's redemptions, with the card's keyed reference when the system names the card.
         const credit = p.payments
           .filter((pay) => pay.method === "gift_card")
           .map((pay, i) =>
@@ -81,6 +90,7 @@ export const sales: DepartmentModule = {
               saleId: p.saleId,
               customerId: p.customerId ?? null,
               amountCents: pay.amountCents,
+              ...(pay.giftCardRef ? { giftCardRef: pay.giftCardRef } : {}),
             }),
           );
         return [...lines, ...customer, ...cash, ...credit];

@@ -112,6 +112,19 @@ describe("pairings edges: the payloads it reads", () => {
     // The later purchase's lines (no revenue: $0), at the earlier time, under the earlier event; never online.
     expect(v.map((x) => [x.id, x.at, x.online, x.lines.map((l) => [l.sku, l.units, l.cents])])).toEqual([["e1", Date.parse("2026-06-01T14:00:00.000Z"), false, [["A-1", 1, 0]]]]);
   });
+
+  it("leaves a gift card sold out of the pieces, in sales and in the purchase signals, and an order of only gift cards out of the visits", () => {
+    const both = raw("2026-06-01", [line("PEND-1"), line("GIFT-100", 10_000, 1, { giftCard: true })], { customerId: C("g") }, "gc-both");
+    const only = raw("2026-06-02", [line("GIFT-50", 5_000, 1, { giftCard: true })], { customerId: C("h") }, "gc-only");
+    expect(visitsFromSales([both, only], TZ, () => "other").map((v) => [v.id, v.lines.map((l) => l.sku)])).toEqual([["gc-both", ["PEND-1"]]]);
+    const sig = (id: string, kind: string, value: Record<string, unknown>, event: string): Signal => ({ id, organizationId: ORG, kind, subject: { kind: "customer", id: C("g") }, value, confidence: 1, derivedFromEventIds: [event], observedAt: "2026-06-01T15:00:00.000Z" });
+    const signals = [
+      sig("p1", "sale.customer_purchase", { saleId: "s1", totalCents: 1 }, "e1"),
+      sig("l1", "sale.line", { sku: "PEND-1", quantity: 1, revenueCents: 10_000 }, "e1"),
+      sig("l2", "sale.line", { sku: "GIFT-100", quantity: 1, revenueCents: 10_000, giftCard: true }, "e1"),
+    ];
+    expect(visitsFromSignals(signals, TZ, () => "other").map((v) => v.lines.map((l) => l.sku))).toEqual([["PEND-1"]]);
+  });
 });
 
 describe("pairings edges: the rules at their boundaries", () => {

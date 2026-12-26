@@ -1,3 +1,4 @@
+import { checkCustomerRefKey } from "../custom_forms/customer.js";
 import { readFile } from "node:fs/promises";
 import type { Connector, SourceBatch, SyncContext, WriteAction } from "@karatos/core";
 import { CsvError, parseCsv } from "../files/csv.js";
@@ -31,6 +32,12 @@ export interface InventoryPosOptions {
   /** Events per batch; each batch is one checkpoint. */
   batchSize?: number;
   now?: () => Date;
+  /**
+   * The instance's CUSTOMER_REF_KEY: a gift card number in the export's gift card columns becomes a keyed reference
+   * under it, so the gift card desk can tell which card paid for which sale. Without it the cards are still counted,
+   * but no number is read.
+   */
+  customerKey?: string | undefined;
 }
 
 export class PosFileError extends Error {
@@ -73,6 +80,7 @@ export function inventoryPosConnector(options: InventoryPosOptions): Connector {
   const historyYears = options.historyYears ?? 5;
   const batchSize = options.batchSize ?? 250;
   if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error("batchSize must be a positive whole number");
+  const customerKey = options.customerKey === undefined ? undefined : checkCustomerRefKey(options.customerKey);
 
   function eventsOf(file: SourceFile, kind: FileKind, text: string): PosEvent[] {
     try {
@@ -80,7 +88,7 @@ export function inventoryPosConnector(options: InventoryPosOptions): Connector {
       const get = columnReader(table.headers, profile.columns[kind]!, REQUIRED_COLUMNS[kind], file.name);
       const since = new Date(now());
       since.setUTCFullYear(since.getUTCFullYear() - historyYears);
-      return ROW_EVENTS[kind](table.rows, get, { profile, file, receivedAt: now().toISOString(), since: since.toISOString() });
+      return ROW_EVENTS[kind](table.rows, get, { profile, file, receivedAt: now().toISOString(), since: since.toISOString(), ...(customerKey ? { customerKey } : {}) });
     } catch (error) {
       if (error instanceof CsvError || error instanceof MissingColumnsError) throw new PosFileError(file.name, error.message);
       throw error;

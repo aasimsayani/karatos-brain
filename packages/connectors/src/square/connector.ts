@@ -44,6 +44,11 @@ export const SQUARE_WRITES: WriteAction[] = [
   // Refunds, returns and exchanges move a customer's money, so each is declared to be gated and audited, needs a named
   // person's approval and is capped low. The returns desk only suggests a save; KaratOS never refunds or exchanges.
   { integration: "square", name: "refund_payment", description: "Refund all or part of a payment", kind: "update", approval: "each", dailyCap: 5 },
+  // Gift card writes: each needs a named person's approval and is capped low. The gift card desk only suggests a
+  // reminder; GIFTCARDS_WRITE (and GIFTCARDS_READ) aren't asked for.
+  { integration: "square", name: "issue_gift_card", description: "Create and activate a gift card", kind: "append", approval: "each", dailyCap: 5 },
+  { integration: "square", name: "adjust_gift_card", description: "Load, adjust or clear a gift card's balance", kind: "update", approval: "each", dailyCap: 5 },
+  { integration: "square", name: "deactivate_gift_card", description: "Deactivate a gift card so it can't be spent", kind: "update", approval: "each", dailyCap: 5 },
 ];
 
 export const SQUARE_STREAMS = ["catalog", "inventory", "customers", "orders", "payments", "refunds"] as const;
