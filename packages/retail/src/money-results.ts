@@ -84,6 +84,7 @@ export const MONEY_OUTCOME_KINDS = [
   "credit_redeemed",
   "resize_repair",
   "repair_received",
+  "gift_card_redeemed",
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
 
@@ -107,6 +108,8 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   credit_redeemed: "collected",
   resize_repair: "collected",
   repair_received: "collected",
+  // The gift card desk's nudges: a visit paid with a gift card, the card and the spend above it.
+  gift_card_redeemed: "collected",
 };
 
 /**
@@ -114,7 +117,7 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
  * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
  * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
  */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "none";
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -152,6 +155,8 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   return_save: { outcomes: ["sale", "credit_redeemed", "resize_repair", "repair_received"], match: "customer" },
   // A return hotspot's listing fixed: a new live version of the piece's listing on the website.
   return_hotspot: { outcomes: ["listing_live"], match: "sku" },
+  // A gift card nudged: a visit paid with that card (by its reference, where the system names cards) or by its holder.
+  gift_card_nudge: { outcomes: ["gift_card_redeemed"], match: "record_or_customer" },
 };
 
 /** The key a record kind is matched by, in an outcome's keys; kinds not named here are matched by the customer. */
@@ -164,6 +169,7 @@ const RECORD_KEYS: Readonly<Record<string, string>> = {
   deal: "deal",
   review: "review",
   product: "sku",
+  gift_card: "gift_card",
 };
 
 // ---------------------------------------------------------------------------
@@ -359,6 +365,25 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
     out.push({ kind: "credit_redeemed", ref: `order:${saleId}`, at, cents, keys: [`order:${saleId}`], customers: strings([v.customerId]) });
   }
 
+  // A visit paid with a gift card: the whole sale (the card and the spend above it), once per sale, by the sale, the
+  // card's reference when the system names it, and the customer. Shares the sale's id, so it is credited once.
+  const redeemed = new Map<string, MoneyOutcome>();
+  for (const { s, at } of sortedSignals(input.signals, "sale.credit_redeemed")) {
+    const v = value<{ saleId?: unknown; customerId?: unknown; amountCents?: unknown; giftCardRef?: unknown }>(s);
+    const cents = nonNegInt(v.amountCents);
+    const saleId = str(v.saleId);
+    if (cents === null || !saleId) continue;
+    const seen = redeemed.get(saleId);
+    const card = str(v.giftCardRef);
+    if (seen) {
+      if (card && !seen.keys.includes(`gift_card:${card}`)) seen.keys.push(`gift_card:${card}`);
+      continue;
+    }
+    const total = sales.get(`order:${saleId}`)?.cents ?? lines.get(s.derivedFromEventIds[0] ?? "")?.cents ?? cents;
+    redeemed.set(saleId, { kind: "gift_card_redeemed", ref: `order:${saleId}`, at, cents: Math.max(total, cents), keys: [`order:${saleId}`, ...(card ? [`gift_card:${card}`] : [])], customers: strings([v.customerId]) });
+  }
+  out.push(...redeemed.values());
+
   // Pieces brought in for a resize or a repair, at their estimate: a return's save when it stands in for a refund.
   const opened = new Set<string>();
   for (const { s, at } of sortedSignals(input.signals, "repair.ticket")) {
@@ -498,6 +523,7 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
   if (rule.match === "record") return record ? [record] : customer ? [customer] : null;
   if (rule.match === "sku") return [`sku:${r.recordId}`];
   if (rule.match === "none") return null;
+  if (rule.match === "record_or_customer") return record ? [record] : customer ? [customer] : null;
   return customer ? [`sku:${r.recordId}`, customer] : null;
 }
 
@@ -520,17 +546,31 @@ function resolveOutcomes(outcomes: readonly MoneyOutcome[], customerOf: (ref: st
   return outcomes.map((o) => ({ ...o, all: new Set([...o.keys, ...o.customers.map((c) => `customer:${customerOf(c)}`)]) }));
 }
 
+/**
+ * Each set of keys an outcome may have for a record to be credited with it, any one being enough: one set, the record's
+ * needs, for every match but record_or_customer, whose record and customer each count on their own.
+ */
+export function resultNeedsAny(r: Pick<MoneyResultRecord, "source" | "recordKind" | "recordId" | "customerRef">, customerOf: (ref: string) => string): string[][] | null {
+  if (!isSource(r.source)) return null;
+  if (MONEY_RESULT_RULES[r.source].match !== "record_or_customer") {
+    const needs = resultNeeds(r, customerOf);
+    return needs ? [needs] : null;
+  }
+  const sets = [RECORD_KEYS[r.recordKind] ? [`${RECORD_KEYS[r.recordKind]}:${r.recordId}`] : null, r.customerRef === null ? null : [`customer:${customerOf(r.customerRef)}`]].filter((x): x is string[] => x !== null);
+  return sets.length ? sets : null;
+}
+
 /** The first outcome that fits a record from `from` (exclusive) to `until` (inclusive), not yet claimed. */
 function firstMatch(r: MoneyResultRecord, outcomes: readonly Resolved[], from: number, until: number, claimed: ReadonlySet<string>, customerOf: (ref: string) => string): Resolved | null {
-  const needs = resultNeeds(r, customerOf);
-  if (!needs || !isSource(r.source)) return null;
+  const any = resultNeedsAny(r, customerOf);
+  if (!any || !isSource(r.source)) return null;
   const kinds = MONEY_RESULT_RULES[r.source].outcomes;
   // A rebooked consult is a new booking, never the one that was missed.
   const not = r.source === "consult_rebook" ? `appointment:${r.recordId}` : null;
   for (const o of outcomes) {
     if (o.at <= from) continue;
     if (o.at > until) break;
-    if (claimed.has(o.ref) || !kinds.includes(o.kind) || !needs.every((k) => o.all.has(k)) || (not !== null && o.all.has(not))) continue;
+    if (claimed.has(o.ref) || !kinds.includes(o.kind) || !any.some((needs) => needs.every((k) => o.all.has(k))) || (not !== null && o.all.has(not))) continue;
     return o;
   }
   return null;

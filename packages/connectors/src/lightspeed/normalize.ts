@@ -118,6 +118,8 @@ interface Line {
   priceCents: number | null;
   discountCents: number | null;
   totalCents: number | null;
+  /** The line sells a gift card: it carries a gift card number. The number itself is never kept. */
+  giftCard: boolean;
 }
 
 function lineOf(line: LightspeedRecord, ctx: LightspeedContext, saleId: string, index: number): Line {
@@ -136,6 +138,9 @@ function lineOf(line: LightspeedRecord, ctx: LightspeedContext, saleId: string, 
     priceCents: price === null ? null : price + unitDiscount,
     discountCents: discountTotal ?? (quantity === null ? null : unitDiscount * Math.abs(quantity)),
     totalCents: lightspeedCents(pricing.total),
+    // The sale line's gift_card_number (in Lightspeed's Sales 101 sample response) is set on a line that sells a gift
+    // card. Only that it is set is read; the number, a bearer code, is never kept.
+    giftCard: typeof line.gift_card_number === "string" && line.gift_card_number.trim() !== "",
   };
 }
 
@@ -196,7 +201,7 @@ export function lightspeedSaleEvents(sale: LightspeedRecord, ctx: LightspeedCont
         customerId,
         channel,
         // An unreadable quantity or price stays as it is, so the sales schema dead-letters the sale with its raw record.
-        lines: sold.map((l) => ({ sku: l.sku, quantity: l.quantity, unitPriceCents: l.priceCents, discountCents: l.discountCents ?? 0 })),
+        lines: sold.map((l) => ({ sku: l.sku, quantity: l.quantity, unitPriceCents: l.priceCents, discountCents: l.discountCents ?? 0, ...(l.giftCard ? { giftCard: true } : {}) })),
         totalCents,
         payments: payments.length ? payments : [{ method: "other", amountCents: totalCents }],
       })),

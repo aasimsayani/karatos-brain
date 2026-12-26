@@ -87,6 +87,8 @@ export function restOrder(o: Rest): ShopifyOrder {
         quantity: l.quantity,
         originalUnitPriceSet: shop(l.price),
         totalDiscountSet: shop(l.total_discount ?? "0.00"),
+        // The REST order's line_items[].gift_card: whether the item is a gift card.
+        ...(l.gift_card === true ? { isGiftCard: true } : {}),
       })),
     },
     refunds: ((o.refunds ?? []) as Rest[]).map(restRefund),

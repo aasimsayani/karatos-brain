@@ -45,6 +45,12 @@ export const SHOPIFY_WRITES: WriteAction[] = [
   { integration: "shopify", name: "refund_order", description: "Refund an order's returned items or an amount", kind: "update", approval: "each", dailyCap: 5 },
   { integration: "shopify", name: "create_return", description: "Open a return on an order", kind: "append", approval: "each", dailyCap: 5 },
   { integration: "shopify", name: "create_exchange", description: "Exchange an order's returned items for others", kind: "append", approval: "each", dailyCap: 5 },
+  // A gift card is money the store owes, so issuing one, changing its balance or turning it off each needs a named
+  // person's approval and is capped low. The gift card desk only suggests a reminder; KaratOS never touches a card, and
+  // the read_gift_cards and write_gift_cards scopes aren't asked for.
+  { integration: "shopify", name: "issue_gift_card", description: "Issue a new gift card", kind: "append", approval: "each", dailyCap: 5 },
+  { integration: "shopify", name: "adjust_gift_card", description: "Credit or debit a gift card's balance", kind: "update", approval: "each", dailyCap: 5 },
+  { integration: "shopify", name: "deactivate_gift_card", description: "Deactivate a gift card so it can't be spent", kind: "update", approval: "each", dailyCap: 5 },
 ];
 
 const money = "shopMoney { amount currencyCode }";
@@ -63,8 +69,9 @@ export const SHOPIFY_QUERIES: Record<ShopifyStream, { query: string; first: numb
       customer { id }
       lineItems(first: 50) {
         pageInfo { hasNextPage }
-        nodes { id sku quantity variant { id } originalUnitPriceSet { ${money} } totalDiscountSet { ${money} } }
+        nodes { id sku quantity isGiftCard variant { id } originalUnitPriceSet { ${money} } totalDiscountSet { ${money} } }
       }
+      transactions(first: 20) { gateway kind status amountSet { ${money} } }
       refunds(first: 10) {
         id createdAt note
         refundLineItems(first: 50) { nodes { quantity lineItem { id sku variant { id } } subtotalSet { ${money} } } }

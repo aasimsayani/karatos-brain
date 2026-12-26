@@ -6,6 +6,7 @@ import type { BriefMarketingReturn } from "./marketing-return.js";
 import type { BriefProductPerformance } from "./product-performance.js";
 import type { BriefCatalogGaps } from "./catalog-gaps.js";
 import type { BriefReturns } from "./returns-desk.js";
+import type { BriefGiftCards } from "./gift-cards.js";
 import type { BriefAudiences } from "./audiences.js";
 import type { BriefSeasonPlan } from "./season-plan.js";
 import type { BriefMoneyResults } from "./money-results.js";
@@ -236,6 +237,8 @@ export interface DailyBriefInput {
   moneyResults?: BriefMoneyResults;
   /** The returns desk's Returns section (see returns-desk.ts); absent when there is no open return and no hotspot. */
   returns?: BriefReturns;
+  /** The gift card desk's Gift cards section (see gift-cards.ts); absent unless holiday cards are unredeemed past GIFT_CARD_NUDGE_DAYS. */
+  giftCards?: BriefGiftCards;
   /**
    * Which systems feed each section and how their syncs stand (see coverage.ts). Absent: every section is shown as
    * worked out. Given: a section nothing connected feeds is null and says "not connected: …" instead of 0.
@@ -407,6 +410,11 @@ export interface DailyBrief {
    * when there is an open return or a hotspot and the store or point of sale that feeds it is connected and synced.
    */
   returns?: BriefReturns;
+  /**
+   * Gift cards: holiday gift cards still unredeemed past GIFT_CARD_NUDGE_DAYS, what nudging them is worth and the biggest
+   * ones. Shown only then, and only when a system that reports gift cards is connected and synced.
+   */
+  giftCards?: BriefGiftCards;
   /**
    * Which systems feed each section and how their syncs stand: not connected, connected but not synced (or failed,
    * or stale), or connected and synced. Absent when the server didn't give it. See docs/coverage.md.
@@ -752,6 +760,7 @@ function render(brief: Omit<DailyBrief, "text">): string {
   withheld("Online products", "products", brief.products);
   if (brief.catalog) lines.push("", "Catalog gaps", brief.catalog.text);
   if (brief.returns) lines.push("", "Returns", brief.returns.text);
+  if (brief.giftCards) lines.push("", "Gift cards", brief.giftCards.text);
   if (brief.appointments) lines.push("", "Today's appointments", brief.appointments.text);
   withheld("Today's appointments", "appointments", brief.appointments);
   lines.push("", "Waiting on you");
@@ -791,7 +800,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     input.appointments === undefined || (cov?.appointments ? cov.appointments.state === "not_connected" : input.appointments.status === "no_data") ? undefined : cov?.appointments && !cov.appointments.shown ? null : input.appointments;
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null) || input.returns !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null) || input.returns !== undefined || input.giftCards !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -818,6 +827,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...(input.moneyResults && (!cov || cov.money_list.shown) ? { moneyResults: input.moneyResults } : {}),
     // Only with an open return or a hotspot to show, and only when the systems that feed returns are connected and synced.
     ...(input.returns && (!cov || cov.returns.shown) ? { returns: input.returns } : {}),
+    // Only with holiday cards unredeemed past the nudge age, and only when a system that reports gift cards is connected and synced.
+    ...(input.giftCards && (!cov || cov.gift_cards.shown) ? { giftCards: input.giftCards } : {}),
     ...withSection("appointments", appointments),
     ...withSection("audiences", gate("audiences", input.audiences)),
     ...withSection("season", gate("sales", input.season)),

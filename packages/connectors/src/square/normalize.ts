@@ -165,6 +165,9 @@ export function squareOrderEvents(order: SquareRecord, ctx: SquareContext): Squa
     quantity: squareQuantity(l.quantity),
     unitPriceCents: squareCents(l.base_price_money),
     discountCents: squareCents(l.total_discount_money) ?? 0,
+    // A gift card sold or reloaded (OrderLineItemItemType GIFT_CARD): the gift card desk counts it. Which card it is
+    // (its GAN and balance) is on Square's Gift Cards API, which needs GIFTCARDS_READ, a permission not asked for.
+    ...(enumValue(l.item_type) === "GIFT_CARD" ? { giftCard: true } : {}),
   }));
   const readable = saleLines.every((l) => l.sku && l.quantity !== null && l.quantity > 0 && l.unitPriceCents !== null && l.unitPriceCents >= 0);
   const payments = tenders

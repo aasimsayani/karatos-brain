@@ -397,6 +397,9 @@ describe("Shopify connector against recorded responses", () => {
       ["refund_order", TURNED_DOWN],
       ["create_return", TURNED_DOWN],
       ["create_exchange", TURNED_DOWN],
+      ["issue_gift_card", TURNED_DOWN],
+      ["adjust_gift_card", TURNED_DOWN],
+      ["deactivate_gift_card", TURNED_DOWN],
     ]);
   });
 

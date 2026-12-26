@@ -12,6 +12,7 @@ import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, 
 import { MONEY_RESULT_EVENT_TYPES } from "./money-results.js";
 import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_TYPES } from "./season-plan.js";
 import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./returns-desk.js";
+import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -37,7 +38,7 @@ import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./r
  * hold. Never a person's name, an email address, a phone number, an address,
  * a note or a message. A sale keeps its lines and where its visit came from
  * (already reduced to tags and host names by the storefront connector), not
- * its payments or salesperson (store credit spent is kept as a signal); a CRM deal keeps its amount, stage and dates,
+ * its payments or salesperson (store credit spent is kept as a signal, with a gift card's keyed reference); a gift card line keeps that it is one, its card's keyed reference and its recipient's keyed reference; a CRM deal keeps its amount, stage and dates,
  * not its name, which people often write a customer's name into. A review
  * keeps its rating, platform, whether and when the store replied, and the
  * keyed customer references it links, never its text, title, reviewer or
@@ -50,7 +51,9 @@ import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./r
  * else in a payload is cleared as before. See docs/architecture/data-retention.md.
  */
 
-const SALE_LINE: KeptField = { field: "lines", fields: ["sku", "quantity", "unitPriceCents", "discountCents"] };
+// The gift card desk: whether a line sells a gift card, the card's keyed reference (never its number) and the
+// recipient's keyed customer reference.
+const SALE_LINE: KeptField = { field: "lines", fields: ["sku", "quantity", "unitPriceCents", "discountCents", "giftCard", "giftCardRef", "recipientId"] };
 const ATTRIBUTION: KeptField = { field: "attribution", fields: ["utmSource", "utmMedium", "utmCampaign", "referrerHost", "landingPath", "clickId", "sourceName"] };
 
 /**
@@ -117,6 +120,8 @@ export const DURABLE_FIELDS: KeepPolicy = {
     "cancelledAt",
     // The review desk: an online order delivered or shipped.
     "fulfillmentStatus",
+    // The gift card desk: Squarespace's order lines, by type (GIFT_CARD), quantity and price only.
+    { field: "lines", fields: ["type", "quantity", "unitPriceCents"] },
   ],
   "checkout.abandoned": ["checkoutId", "createdAt", "completedAt", "customerId", "totalCents", { field: "lines", fields: ["sku", "quantity"] }],
   // Sales pace's pieces added to carts, product performance and views: each item's day on its property, at its latest version.
@@ -200,6 +205,8 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...RETURN_EVENT_TYPES,
     ...RETURN_SALE_TYPES,
     ...RETURN_PRODUCT_TYPES,
+    ...GIFT_CARD_SALE_TYPES,
+    ...GIFT_CARD_ORDER_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

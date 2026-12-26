@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { squash, type ColumnGetter } from "../files/columns.js";
 import type { CsvRow } from "../files/csv.js";
 import type { SourceFile } from "../files/source.js";
@@ -33,6 +33,8 @@ export interface RowContext {
   receivedAt: string;
   /** Rows dated before this ISO time are skipped. */
   since: string;
+  /** CUSTOMER_REF_KEY, to key gift card numbers; without it no number is read. */
+  customerKey?: string;
 }
 
 type Getter = ColumnGetter;
@@ -46,6 +48,20 @@ function event(ctx: RowContext, key: string, type: string, occurredAt: string | 
 }
 
 const ref = (ctx: RowContext, kind: string, id: string) => `pos:${ctx.profile.id}:${kind}:${id.trim()}`;
+
+/**
+ * A gift card number as a keyed reference: an HMAC under CUSTOMER_REF_KEY of the number's letters and digits, so the
+ * same card sold and spent gives the same reference and the number (a bearer code) is never kept. Undefined without a
+ * key or a number.
+ */
+export function posGiftCardRef(ctx: Pick<RowContext, "profile" | "customerKey">, number: string | undefined): string | undefined {
+  if (!ctx.customerKey || number === undefined) return undefined;
+  let plain = "";
+  for (const ch of number.toUpperCase()) if ((ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9")) plain += ch;
+  if (!plain) return undefined;
+  const mac = createHmac("sha256", ctx.customerKey).update(`gift_card:${ctx.profile.id}:${plain}`, "utf8").digest("hex");
+  return `pos:${ctx.profile.id}:gift_card:${mac.slice(0, 32)}`;
+}
 const where = (ctx: RowContext, row: CsvRow) => `${ctx.file.name}:${row.line}`;
 
 /** A row's date, or the file's own time when the column is unmapped or empty. Undefined when the value can't be read. */
@@ -219,12 +235,21 @@ export function posSalesEvents(rows: CsvRow[], get: Getter, ctx: RowContext): Po
     const where0 = where(ctx, first);
 
     if (sold.length) {
-      const saleLines = sold.map((r) => ({
-        sku: get(r, "sku")?.trim() ?? "",
-        quantity: quantity(r),
-        unitPriceCents: parseMoney(get(r, "unitPrice")),
-        discountCents: moneyOrZero(get(r, "discount")),
-      }));
+      const saleLines = sold.map((r) => {
+        // A line that sells a gift card: its number keyed, its recipient as a customer reference.
+        const card = get(r, "giftCard");
+        const recipient = get(r, "giftCardRecipient");
+        const cardRef = present(card) ? posGiftCardRef(ctx, card) : undefined;
+        return {
+          sku: get(r, "sku")?.trim() ?? "",
+          quantity: quantity(r),
+          unitPriceCents: parseMoney(get(r, "unitPrice")),
+          discountCents: moneyOrZero(get(r, "discount")),
+          ...(present(card) ? { giftCard: true } : {}),
+          ...(cardRef ? { giftCardRef: cardRef } : {}),
+          ...(present(card) && present(recipient) ? { recipientId: ref(ctx, "customer", recipient) } : {}),
+        };
+      });
       const totalText = get(sold[0]!, "total");
       const summed = saleLines.every((l) => l.quantity !== null && l.unitPriceCents !== null && l.discountCents !== null)
         ? saleLines.reduce((sum, l) => sum + l.quantity! * l.unitPriceCents! - l.discountCents!, 0)
@@ -233,6 +258,18 @@ export function posSalesEvents(rows: CsvRow[], get: Getter, ctx: RowContext): Po
       const methods = new Set(sold.map((r) => get(r, "paymentMethod")).filter(present).map((m) => posPaymentMethod(m, ctx.profile)));
       const customer = sold.map((r) => get(r, "customerId")).find(present);
       const salesperson = sold.map((r) => get(r, "salesperson")).find(present);
+      // A gift card that paid for part of the sale: its amount as a gift_card payment, the rest under the sale's method.
+      const usedRow = sold.find((r) => present(get(r, "giftCardAmount")));
+      const usedCents = usedRow ? parseMoney(get(usedRow, "giftCardAmount")) : null;
+      const usedRef = usedRow ? posGiftCardRef(ctx, get(usedRow, "giftCardUsed")) : undefined;
+      const restMethod = [...methods].find((m) => m !== "gift_card") ?? "other";
+      const payments =
+        usedCents !== null && usedCents > 0 && totalCents !== null && totalCents > 0
+          ? [
+              { method: "gift_card", amountCents: Math.min(usedCents, totalCents), ...(usedRef ? { giftCardRef: usedRef } : {}) },
+              ...(totalCents > usedCents ? [{ method: restMethod, amountCents: totalCents - usedCents }] : []),
+            ]
+          : [{ method: methods.size === 1 ? [...methods][0]! : "other", amountCents: totalCents }];
       events.push(
         event(ctx, `sale:${saleId}`, "sale.completed", occurredAt, {
           saleId: saleId ? ref(ctx, "sale", saleId) : "",
@@ -240,8 +277,9 @@ export function posSalesEvents(rows: CsvRow[], get: Getter, ctx: RowContext): Po
           channel: channel(get(first, "channel")),
           lines: saleLines,
           totalCents,
-          // One tender per sale: exports list it per line, so lines that disagree become "other".
-          payments: [{ method: methods.size === 1 ? [...methods][0]! : "other", amountCents: totalCents }],
+          // One tender per sale: exports list it per line, so lines that disagree become "other"; a gift card amount
+          // column splits the gift card's part out.
+          payments,
           ...(salesperson ? { salespersonId: ref(ctx, "staff", salesperson) } : {}),
           sourceRow: where0,
         }),
