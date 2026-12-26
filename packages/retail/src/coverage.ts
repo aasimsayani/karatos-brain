@@ -38,7 +38,7 @@ export interface SourceGroup {
   integrations: readonly string[];
 }
 
-export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends";
+export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards";
 
 /**
  * Every kind of system a figure can be fed by. The first connector of each is the one named when the label is a
@@ -69,9 +69,16 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   // Audiences' cooldown and results: the email and text tools whose records say who a campaign reached. Klaviyo's
   // campaign figures are per message, not per person, so it isn't one of them.
   sends: { id: "sends", label: "Mailchimp or Attentive (campaign sends that say who they reached)", integrations: ["mailchimp", "attentive"] },
+  // The gift card desk: the store and point-of-sale systems whose records say when a gift card is sold or spent (see
+  // gift-cards.ts GIFT_CARD_SYSTEMS). Wix, Etsy, Amazon, eBay, Lightspeed R-Series and the others say neither.
+  gift_cards: {
+    id: "gift_cards",
+    label: "a store or point of sale that reports gift cards (Shopify, Square, Lightspeed X-Series, point-of-sale exports, Squarespace, WooCommerce, BigCommerce or Clover)",
+    integrations: ["shopify", "square", "lightspeed", "inventory_pos", "sftp_exports", "squarespace", "woocommerce", "bigcommerce", "clover"],
+  },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -100,7 +107,7 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   money_list: {
     id: "money_list",
     label: "Money list",
-    groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics", "reviews"],
+    groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics", "reviews", "gift_cards"],
     eventTypes: [...SALE_TYPES, ...LEAD_TYPES, ...CUSTOM_TYPES, "accounting.invoice_updated", "crm.deal_updated", "repair.received", "order.updated", "checkout.abandoned", "review.updated"],
   },
   marketing: {
@@ -123,6 +130,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   campaign_sends: { id: "campaign_sends", label: "Campaign sends", groups: ["sends"], eventTypes: ["marketing.campaign_updated", "marketing.group_membership_seen"] },
   // The returns desk: returns and the sales they came from, from the store and the point of sale.
   returns: { id: "returns", label: "Returns", groups: ["store", "pos"], eventTypes: SALE_TYPES },
+  // The gift card desk: gift cards sold and spent, from the systems that report them.
+  gift_cards: { id: "gift_cards", label: "Gift cards", groups: ["gift_cards"], eventTypes: ["sale.completed"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -432,6 +441,7 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   season_prep: ["store", "pos"],
   return_save: ["store", "pos"],
   return_hotspot: ["store", "pos"],
+  gift_card_nudge: ["gift_cards"],
 };
 
 /**
@@ -450,6 +460,7 @@ export const AUDIENCE_SEGMENT_GROUPS: Readonly<Record<string, readonly SourceGro
   viewed_not_bought: ["website"],
   repair_never_bought: ["repairs"],
   second_purchase: ["store", "pos"],
+  gift_card_holders_yet_to_visit: ["gift_cards"],
 };
 
 export const MONEY_SOURCE_NEEDS_EVERY: ReadonlySet<string> = new Set(["catalog_unlisted", "catalog_sold_out_online"]);

@@ -221,6 +221,8 @@ describe("GET /v1/audiences", () => {
       ["second_purchase", 2, 5_000],
       ["occasions_next_30_days", 1, 4_800],
       ["repair_never_bought", 1, 1_942],
+      // No gift card desk on this instance: the segment is there, empty.
+      ["gift_card_holders_yet_to_visit", 0, 0],
     ]);
     expect(r).toMatchObject({ customers: 9, totalValueCents: 69_742 });
     // Who was kept out of the second-purchase push, and why.

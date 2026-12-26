@@ -34,6 +34,7 @@ import {
   type BriefAudiences,
   type FeedCoverage,
   type InstanceCoverage,
+  type GiftCardHolding,
   type PaceRead,
 } from "@karatos/retail";
 
@@ -66,6 +67,8 @@ export interface AudienceSources {
   now?: () => Date;
   /** AUDIENCE_COOLDOWN_DAYS. Absent: 14. */
   settings?: Partial<AudienceSettings>;
+  /** The gift card desk's cards with a known recipient, for "gift card holders yet to visit". Absent: that segment is empty. */
+  giftCards?: () => Promise<readonly GiftCardHolding[]>;
 }
 
 async function read(memory: MemoryStore, organizationId: string, types: readonly string[], nowMs: number, days: number): Promise<PaceRead> {
@@ -78,7 +81,7 @@ export async function readAudiences(sources: AudienceSources, membersShown?: num
   const { memory, organizationId: org } = sources;
   const at = (sources.now ?? (() => new Date()))();
   const nowMs = at.getTime();
-  const [sales, signals, identities, products, checkouts, returns, orders, tickets, consents, sends, memberships] = await Promise.all([
+  const [sales, signals, identities, products, checkouts, returns, orders, tickets, consents, sends, memberships, giftCards] = await Promise.all([
     memory.recentSignals(org, AUDIENCE_SIGNAL_LIMIT + 1, AUDIENCE_SALE_SIGNAL_KINDS),
     memory.recentSignals(org, AUDIENCE_SIGNAL_LIMIT, AUDIENCE_SIGNAL_KINDS),
     memory.recentSignals(org, AUDIENCE_SIGNAL_LIMIT, ["customer.identity", "customer.touch"]),
@@ -91,6 +94,7 @@ export async function readAudiences(sources: AudienceSources, membersShown?: num
     read(memory, org, AUDIENCE_SEND_TYPES.filter((t) => t !== "marketing.group_membership_seen"), nowMs, AUDIENCE_SEND_DAYS),
     // Audience members are seen when a sync reads them, which can be long before a campaign goes to that audience.
     read(memory, org, ["marketing.group_membership_seen"], nowMs, AUDIENCE_HISTORY_DAYS),
+    sources.giftCards ? sources.giftCards() : Promise.resolve(undefined),
   ]);
   const links = customerLinks(identities);
   const customerOf = (ref: string) => links.find(ref);
@@ -110,6 +114,7 @@ export async function readAudiences(sources: AudienceSources, membersShown?: num
     consents,
     sends: { events: [...sends.events, ...memberships.events], truncated: sends.truncated || memberships.truncated },
     customerOf,
+    ...(giftCards ? { giftCards } : {}),
     ...(sources.settings ? { settings: sources.settings } : {}),
     ...(membersShown !== undefined ? { membersShown } : {}),
   });
@@ -140,7 +145,7 @@ export function createAudiences(options: AudiencesOptions) {
   const org = options.organizationId;
   const perHour = options.exportsPerHour ?? AUDIENCE_EXPORTS_PER_HOUR;
   const recentExports: number[] = [];
-  const sources = (at: Date): AudienceSources => ({ memory: options.memory, organizationId: org, timeZone: options.timeZone, now: () => at, settings });
+  const sources = (at: Date): AudienceSources => ({ memory: options.memory, organizationId: org, timeZone: options.timeZone, now: () => at, settings, ...(options.giftCards ? { giftCards: options.giftCards } : {}) });
 
   async function report(): Promise<Audiences> {
     return (await readAudiences(sources(now()))).report;

@@ -399,5 +399,17 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("shopify", "sale.completed", ago(16), { saleId: "shopify:order:rd3", customerId: "shopify:customer:rd3", channel: "online", lines: [{ sku: "RING-1", quantity: 2, unitPriceCents: 45_000, discountCents: 0 }], totalCents: 90_000, payments: [{ method: "card", amountCents: 90_000 }] });
   push("shopify", "sale.returned", ago(2), { saleId: "shopify:order:rd3", returnId: "shopify:refund:rd3", lines: [{ sku: "RING-1", quantity: 1, refundCents: 45_000 }], reason: "Ring was too big" });
 
+
+  // ---------------------------------------------------------------------------
+  // The gift card desk: a holiday card sold at the counter for a named recipient with its keyed card reference, spent
+  // by that card with spend over it; a holiday card sold online for a recipient who agreed to hear from the store and
+  // hasn't been in (past the nudge age: the brief, the money list and the audience); and a paid Squarespace order's
+  // gift card line, never spent.
+  const card = "pos:generic:gift_card:5e1f00d2a9c4b7e3";
+  push("inventory_pos", "sale.completed", ago(30), { saleId: "pos:sale:gc1", customerId: "pos:customer:gb1", channel: "store", lines: [{ sku: "GIFT-150", quantity: 1, unitPriceCents: 15_000, discountCents: 0, giftCard: true, giftCardRef: card, recipientId: "pos:customer:gr1" }], totalCents: 15_000, payments: [{ method: "card", amountCents: 15_000 }] });
+  push("inventory_pos", "sale.completed", ago(10), { saleId: "pos:sale:gc2", customerId: "pos:customer:gr1", channel: "store", lines: [{ sku: "RING-9", quantity: 1, unitPriceCents: 32_000, discountCents: 0 }], totalCents: 32_000, payments: [{ method: "gift_card", amountCents: 15_000, giftCardRef: card }, { method: "card", amountCents: 17_000 }] });
+  push("shopify", "sale.completed", ago(31), { saleId: "shopify:order:gc3", customerId: "shopify:customer:gb2", channel: "online", lines: [{ sku: "EGIFT-100", quantity: 1, unitPriceCents: 10_000, discountCents: 0, giftCard: true, recipientId: "shopify:customer:gr2" }], totalCents: 10_000, payments: [{ method: "card", amountCents: 10_000 }] });
+  push("shopify", "customer.profile_updated", ago(31), { customerId: "shopify:customer:gr2", name: "Gift Recipient", marketingConsent: true });
+  push("squarespace", "order.updated", ago(20), { orderId: "squarespace:order:gc4", createdAt: ago(20), customerId: "squarespace:customer:gb3", totalCents: 5_000, payment: "PAID", testMode: false, lines: [{ type: "GIFT_CARD", quantity: 1, unitPriceCents: 5_000 }] });
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }

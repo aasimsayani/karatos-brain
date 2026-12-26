@@ -750,7 +750,7 @@ describe("Square sync", () => {
     const c = connector(squareDocMock(seller()));
     expect(c.writes).toBe(SQUARE_WRITES);
     const audit = await assertWritesRefused(c);
-    expect(audit.map((a) => a.action)).toEqual(["adjust_inventory", "update_catalog_item", "refund_payment"]);
+    expect(audit.map((a) => a.action)).toEqual(["adjust_inventory", "update_catalog_item", "refund_payment", "issue_gift_card", "adjust_gift_card", "deactivate_gift_card"]);
     expect(c).not.toHaveProperty("write");
   });
 });

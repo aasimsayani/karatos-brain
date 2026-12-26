@@ -27,6 +27,7 @@ The response is `{ "audiences": { ... }, "exports": [ ... ] }`. `audiences` has:
 | Viewed but not bought (`viewed_not_bought`) | Left a storefront checkout in the last 30 days, with a customer record, and no purchase since | The checkout's total |
 | Repair customers who've never bought (`repair_never_bought`) | A repair ticket with a customer and no purchase ever | The store's average order over the last year |
 | First-time buyers 30 to 90 days ago (`second_purchase`) | Exactly one purchase, 30 to 90 days ago: the second-purchase push | That purchase |
+| Gift card holders yet to visit (`gift_card_holders_yet_to_visit`) | Was given a gift card (the sale names them as its recipient), hasn't spent it and hasn't bought since it was sold, **only for customers who agreed** to email or text marketing. A card known only by its buyer isn't listed: it isn't the buyer's to spend. From the [gift card desk](gift-cards.md) | The card × (1 + the spend over the card) |
 
 **Engagement rings and bands.** A piece is an engagement ring when its catalog title, type or tags say engagement or solitaire, and a wedding band when they say wedding, band or bands and it isn't an engagement piece (so a bridal set is the ring, not the band).
 
@@ -44,6 +45,7 @@ The response is `{ "audiences": { ... }, "exports": [ ... ] }`. `audiences` has:
 | `browseRecovery` | 5% | of customers who left a checkout and get a reminder come back and buy |
 | `repairToSale` | 2% | of repair-only customers sent a campaign make a first purchase |
 | `secondPurchase` | 4% | of first-time buyers sent a second-purchase campaign buy again |
+| `giftCardReminder` | 25% | of gift card holders reminded of their balance come in to spend it |
 
 **Send window.** For segments that aren't time-critical, the store's busiest weekday and two-hour block over its last year of sales, once it has 20 sales; before that, a Tuesday or Thursday, 10:00 to 12:00 store time, marked `default`. Back-in-stock, viewed-but-not-bought and occasion segments say when the reason is freshest instead.
 

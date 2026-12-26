@@ -35,7 +35,8 @@ async function readerFor(env: Env): Promise<ExportReader> {
   const id = setting(env, "SFTP_EXPORTS_READER") ?? "inventory_pos";
   if (id === "inventory_pos") {
     const profile = await resolvePosProfile(env.POS_MAPPING_PROFILE);
-    return fileConnectorReader(id, (source) => inventoryPosConnector({ source, profile }));
+    const customerKey = setting(env, "CUSTOMER_REF_KEY");
+    return fileConnectorReader(id, (source) => inventoryPosConnector({ source, profile, ...(customerKey ? { customerKey } : {}) }));
   }
   if (id === "rfid_counts") {
     const dateOrder = DATE_ORDERS.find((o) => o === (setting(env, "RFID_COUNTS_DATE_ORDER") ?? "mdy"));

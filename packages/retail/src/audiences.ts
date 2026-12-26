@@ -6,6 +6,7 @@ import { VIP_LIFETIME_CENTS } from "./departments/clienteling.js";
 import { customerRefsOf } from "./departments/customer-match.js";
 import { backInStockAt, BRIDAL_WORDS, hasWord, nextDate } from "./money-list.js";
 import type { PaceRead } from "./sales-pace.js";
+import { GIFT_CARD_RATES, type GiftCardHolding } from "./gift-cards.js";
 
 /**
  * Audiences: the store's own customers grouped into ready-to-use campaign
@@ -15,6 +16,7 @@ import type { PaceRead } from "./sales-pace.js";
  * already keeps: sales (by the purchase signals that outlast retention),
  * bridal pieces in the catalog, occasions, wish lists and stock, abandoned
  * checkouts with a customer, repair tickets, customer profiles and consent,
+ * gift cards whose recipient is known and still unspent (the gift card desk),
  * and the email and text tools' campaign sends.
  *
  * - Anyone whose consent is tracked and who agreed to neither email nor text
@@ -97,7 +99,7 @@ export interface AudienceRate {
   from: "store" | "default";
 }
 
-export type AudienceRateName = "winBackCampaign" | "bridalFollowOn" | "anniversaryCampaign" | "occasionCampaign" | "backInStockCampaign" | "browseRecovery" | "repairToSale" | "secondPurchase";
+export type AudienceRateName = "winBackCampaign" | "bridalFollowOn" | "anniversaryCampaign" | "occasionCampaign" | "backInStockCampaign" | "browseRecovery" | "repairToSale" | "secondPurchase" | "giftCardReminder";
 
 export const AUDIENCE_RATES: Readonly<Record<AudienceRateName, AudienceRate>> = {
   winBackCampaign: { rate: 0.03, label: "of lapsed best customers sent a win-back campaign buy again", from: "default" },
@@ -108,6 +110,8 @@ export const AUDIENCE_RATES: Readonly<Record<AudienceRateName, AudienceRate>> = 
   browseRecovery: { rate: 0.05, label: "of customers who left a checkout and are sent a reminder campaign come back and buy", from: "default" },
   repairToSale: { rate: 0.02, label: "of repair-only customers sent a campaign make a first purchase", from: "default" },
   secondPurchase: { rate: 0.04, label: "of first-time buyers sent a second-purchase campaign buy again", from: "default" },
+  // The gift card desk's nudge rate (see gift-cards.ts): a planning figure until the store's own cards can say.
+  giftCardReminder: { rate: GIFT_CARD_RATES.giftCardNudge.rate, label: "of gift card holders reminded of their balance come in to spend it", from: "default" },
 };
 
 export const AUDIENCE_SEGMENT_IDS = [
@@ -119,6 +123,7 @@ export const AUDIENCE_SEGMENT_IDS = [
   "viewed_not_bought",
   "repair_never_bought",
   "second_purchase",
+  "gift_card_holders_yet_to_visit",
 ] as const;
 export type AudienceSegmentId = (typeof AUDIENCE_SEGMENT_IDS)[number];
 
@@ -136,6 +141,7 @@ export const AUDIENCE_REASON_CODES = [
   "checkout_left",
   "repair_only",
   "first_purchase",
+  "gift_card_unspent",
 ] as const;
 export type AudienceReasonCode = (typeof AUDIENCE_REASON_CODES)[number];
 
@@ -224,6 +230,15 @@ export const AUDIENCE_SEGMENTS: Readonly<Record<AudienceSegmentId, SegmentSpec>>
     storeSlot: true,
     readFrom: "sale.completed, by the purchase signals: one purchase, 30 to 90 days ago",
   },
+  gift_card_holders_yet_to_visit: {
+    name: "Gift card holders yet to visit",
+    description: "Customers someone gave a gift card to, the recipient known to the store, who haven't spent it or bought anything since, and who agreed to hear from the store.",
+    theme: "Your gift card is waiting: come in and find something you love",
+    rateName: "giftCardReminder",
+    timing: "Any week, and soon after the holidays while the gift is fresh",
+    storeSlot: true,
+    readFrom: "the gift card desk: sale.completed gift card lines whose recipient is known, not yet redeemed (sale.credit_redeemed), only for recipients whose consent to marketing is on record",
+  },
 };
 
 export interface AudienceSettings {
@@ -265,6 +280,8 @@ export interface AudienceInput {
   consents?: PaceRead;
   /** AUDIENCE_SEND_TYPES over AUDIENCE_SEND_DAYS (memberships over AUDIENCE_HISTORY_DAYS). */
   sends?: PaceRead;
+  /** Gift cards whose recipient is known (see gift-cards.ts giftCardHoldings), for the gift card holders segment. Absent: none. */
+  giftCards?: readonly GiftCardHolding[];
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
   settings?: Partial<AudienceSettings>;
@@ -707,6 +724,7 @@ interface Prepared {
   signals: readonly Signal[];
   consent: Map<string, ConsentStatement[]>;
   checkouts: Checkout[];
+  giftCards: readonly GiftCardHolding[];
   customerOf: (ref: string) => string;
 }
 
@@ -726,6 +744,7 @@ function prepare(input: AudienceInput): Prepared {
     signals: input.signals,
     consent: readConsent(input.signals, input.consents, customerOf),
     checkouts: readCheckouts(input.checkouts, customerOf),
+    giftCards: input.giftCards ?? [],
     customerOf,
   };
 }
@@ -846,6 +865,25 @@ function criteria(d: Prepared, asOf: number): Map<AudienceSegmentId, Map<string,
     if (c.completed || c.createdAt > asOf || c.createdAt < asOf - AUDIENCE_VIEWED_DAYS * DAY_MS) continue;
     if ((byCustomer.get(c.customer) ?? []).some((s) => s.at >= c.createdAt)) continue;
     put("viewed_not_bought", { customer: c.customer, reason: "checkout_left", why: `Left a ${dollars(c.cents)} checkout${c.skus.length ? ` (${c.skus.slice(0, 3).join(", ")})` : ""} on ${dayOf(c.createdAt)} and hasn't bought since.`, baseCents: c.cents, eventIds: [c.eventId], signalIds: [] });
+  }
+
+  // Gift card holders yet to visit: a card whose recipient is known, unspent at asOf, no purchase by them since it was
+  // sold, and only with their consent on record, as occasions are.
+  for (const g of d.giftCards) {
+    if (g.issuedAt > asOf || (g.firstRedeemedAt !== null && g.firstRedeemedAt <= asOf) || g.balanceCents <= 0) continue;
+    const customer = d.customerOf(g.holderRef);
+    const c = consentAt(d.consent.get(customer), asOf);
+    if (c.email !== true && c.sms !== true) continue;
+    if ((byCustomer.get(customer) ?? []).some((s) => s.at >= g.issuedAt)) continue;
+    const age = Math.floor((asOf - g.issuedAt) / DAY_MS);
+    put("gift_card_holders_yet_to_visit", {
+      customer,
+      reason: "gift_card_unspent",
+      why: `Was given a ${dollars(g.balanceCents)} gift card on ${dayOf(g.issuedAt)}, ${plural(age, "day")} ago, and hasn't spent it or been in since.`,
+      baseCents: g.visitCents,
+      eventIds: g.eventIds,
+      signalIds: [],
+    });
   }
 
   // Repair customers who have never bought.
@@ -1038,6 +1076,8 @@ function segmentBaseWords(id: AudienceSegmentId, bandLabel: string): string {
       return "each first purchase";
     case "repair_never_bought":
       return "the store's average order";
+    case "gift_card_holders_yet_to_visit":
+      return "each card's balance with the spend over the card a redemption visit brings";
     default:
       return "each customer's average order";
   }
