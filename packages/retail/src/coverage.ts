@@ -430,6 +430,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   consult_follow_up: ["booking"],
   audience_campaign: ["store", "pos"],
   season_prep: ["store", "pos"],
+  // Pairings: what sells together and next, from the store's own sales.
+  pairing: ["store", "pos"],
   return_save: ["store", "pos"],
   return_hotspot: ["store", "pos"],
 };
@@ -450,6 +452,7 @@ export const AUDIENCE_SEGMENT_GROUPS: Readonly<Record<string, readonly SourceGro
   viewed_not_bought: ["website"],
   repair_never_bought: ["repairs"],
   second_purchase: ["store", "pos"],
+  ready_for_next_piece: ["store", "pos"],
 };
 
 export const MONEY_SOURCE_NEEDS_EVERY: ReadonlySet<string> = new Set(["catalog_unlisted", "catalog_sold_out_online"]);

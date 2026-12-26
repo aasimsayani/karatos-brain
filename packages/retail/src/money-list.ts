@@ -13,6 +13,7 @@ import { CATALOG_RATES, type CatalogGap, type CatalogRate } from "./catalog-gaps
 import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from "./appointment-desk.js";
 import type { AudienceForMoneyList } from "./audiences.js";
 import type { SeasonForMoneyList } from "./season-plan.js";
+import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
 import { RETURN_RATES, type ReturnRateName, type ReturnsForMoneyList } from "./returns-desk.js";
 import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
 
@@ -140,6 +141,8 @@ export type MoneyRateName =
   | "consultClose"
   | "audienceCampaign"
   | "seasonPrep"
+  | "pairingAttach"
+  | "pairingFollowOn"
   | ReturnRateName
   | CustomRateName
   | ReviewRateName;
@@ -165,6 +168,10 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   audienceCampaign: { rate: 0.03, label: "of customers in an audience sent its campaign buy", from: "default" },
   // The season plan's gaps: a planning figure for how much of the season sales a gap puts at risk closing it keeps.
   seasonPrep: { rate: 0.5, label: "of the season sales a gap puts at risk are kept by closing it before the window opens", from: "default" },
+  // Pairings: each entry carries its own measured rate (the pair's attach rate, or its follow-on rate); these stand only
+  // in the list's rates, for a store with no pair yet.
+  pairingAttach: { rate: 0.1, label: "of visits with a piece that also have its partner, once it is shown on the piece's page", from: "default" },
+  pairingFollowOn: { rate: 0.1, label: "of customers inside a follow-on pair's typical window who buy the next piece", from: "default" },
   ...RETURN_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
   depositCollect: CUSTOM_FUNNEL_RATES.depositCollect,
@@ -206,6 +213,7 @@ export const MONEY_SOURCES = [
   "consult_follow_up",
   "audience_campaign",
   "season_prep",
+  "pairing",
   "return_save",
   "return_hotspot",
 ] as const;
@@ -391,6 +399,12 @@ export interface MoneyListInput {
    */
   season?: SeasonForMoneyList | null;
   /**
+   * Pairings (see pairings.ts): the top cross-sell gaps (show a piece's partner on its page) and the customers ready for
+   * the next piece, from the audiences segment after its consent rules. Each entry is valued at its own measured rate.
+   * Null (or absent) without pairings or with nothing to show.
+   */
+  pairings?: PairingsForMoneyList | null;
+  /**
    * The returns desk's open returns to save and its worst hotspot, with the rates they were valued with (see
    * returns-desk.ts), or null (or absent) when no sale or return has come in.
    */
@@ -470,6 +484,8 @@ interface Draft {
   words: { overdue: string; due: string; open: string };
   eventIds: readonly string[];
   signalIds?: readonly string[];
+  /** A rate measured for this entry alone (a pair's attach or follow-on rate), in place of its rate name's. */
+  rate?: MoneyRate;
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,6 +1241,51 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // Pairings: each cross-sell gap, keyed by the pair and its direction, so one marked done stays done; and each customer
+  // ready for the next piece, keyed by the pair, the customer and the day they bought the first, so the entry holds until
+  // their window closes. Followed by an order with both pieces, or the customer's follow-on purchase (money results).
+  if (input.pairings !== undefined) seen("pairing");
+  if (input.pairings) {
+    for (const c of input.pairings.crossSells) {
+      const id = pairRecordId(c.level, c.from, c.to);
+      drafts.push({
+        source: "pairing",
+        key: `cross:${id}`,
+        record: { kind: "pair", id, system: null },
+        customerRef: null,
+        why: `${c.to.name} sells with ${c.from.name}: ${c.together} of ${c.from.visits} visits with ${c.from.name} also had ${c.to.name}. Whether ${c.from.name}${c.level === "product" ? "'s page" : " pages"} already show${c.level === "product" ? "s" : ""} it is not read.`,
+        nextStep: c.nextStep,
+        baseCents: c.baseCents,
+        baseLabel: `(${plural(c.from.onlineVisits, "online order")} with ${c.from.name} × ${dollars(c.to.averagePriceCents)} ${c.to.name}'s average price)`,
+        rateName: "pairingAttach",
+        rate: { rate: c.attachRate, label: `the measured attach rate: ${c.together} of ${c.from.visits} visits with ${c.from.name} also had ${c.to.name}`, from: "store" },
+        dueAt: null,
+        words: { overdue: "", due: "", open: "no due date: update the listing this week" },
+        eventIds: c.citation.eventIds,
+      });
+    }
+    const seg = input.pairings.segment;
+    for (const f of input.pairings.followOns) {
+      const id = pairRecordId("category", { key: f.from, sku: null }, { key: f.to, sku: null });
+      const next = f.from === f.to ? anotherPiece(categoryWords(f.to)) : categoryWords(f.to);
+      drafts.push({
+        source: "pairing",
+        key: `follow:${id}:${f.customer}:${f.boughtOn}`,
+        record: { kind: "pair", id, system: null },
+        customerRef: f.customer,
+        why: f.why,
+        nextStep: `Reach out about ${next} that goes with their ${categoryWords(f.from)}, by ${f.dueTo}.${seg ? ` They are in the "${seg.name}" audience: export it at GET ${seg.exportPath}.` : ""} KaratOS sends nothing.`,
+        baseCents: f.baseCents,
+        baseLabel: `(the average ${categoryWords(f.to)} price)`,
+        rateName: "pairingFollowOn",
+        rate: { rate: f.rate, label: `the measured follow-on rate of ${categoryWords(f.from)} buyers buying ${next}`, from: "store" },
+        dueAt: Date.parse(dayBounds(f.dueTo, tz).to) - 1,
+        words: { overdue: "follow-on window closed", due: "follow-on window closes", open: "" },
+        eventIds: f.eventIds,
+      });
+    }
+  }
+
   // The returns desk: each open return, keyed by the return, so one marked done stays done; and the worst hotspot, keyed
   // by its SKU and the week, so a listing marked fixed comes back only if the piece is still coming back the week after.
   if (input.returns !== undefined) {
@@ -1278,7 +1339,7 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
   const ids = new Set<string>();
   const measuredUsed = new Set<MoneySource>();
   for (const d of drafts) {
-    const planned = rates[d.rateName];
+    const planned = d.rate ?? rates[d.rateName];
     const measured = planned.from === "default" ? input.measuredRates?.[d.source] : undefined;
     if (measured) measuredUsed.add(d.source);
     const r: MoneyRate = measured
@@ -1430,6 +1491,7 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   consult_follow_up: "a sale or an accepted quote",
   audience_campaign: "a sale from the audience, as audiences measure it",
   season_prep: "stock received or a live listing",
+  pairing: "an order with both pieces, or the customer's follow-on purchase",
   return_save: "an exchange order, a resize or repair, or store credit spent",
   return_hotspot: "the listing updated",
 };
@@ -1463,6 +1525,7 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   consult_follow_up: "a kept consult to follow up",
   audience_campaign: "an audience to send a campaign to",
   season_prep: "a top seller to restock or list before the season",
+  pairing: "a piece that sells with another, or the next piece due",
   return_save: "a return to save",
   return_hotspot: "a piece that keeps coming back",
 };
@@ -1496,6 +1559,7 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   consult_follow_up: "the appointment desk: kept consults (not repair drop-offs) 2 to 30 days ago with no quote, sale, answer from the store or later booking, less those the custom deal funnel follows up",
   audience_campaign: "audiences: the biggest segment by value, one entry a week to send its campaign; valued at its members' bases times its rate",
   season_prep: "the season plan: last season's top movers that are out of stock, short of cover for the season or not live online, the 10 worth the most, while the next peak is within SEASON_LEAD_DAYS",
+  pairing: "pairings: the 5 cross-sells worth the most (sale.completed over PAIRING_WINDOW_DAYS, pairs with PAIRING_MIN_ORDERS or more visits together and a lift of 1.5 or more), valued at the piece's online orders × the attach rate × the partner's average price; and the 10 customers ready for the next piece worth the most, from the ready_for_next_piece audience, valued at the follow-on rate × the next piece's average price",
   return_save: "the returns desk: sale.returned from the last 30 days with no exchange, store credit spent or repair from the same customer yet, valued at the refund times the save rate for its reason",
   return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",
 };

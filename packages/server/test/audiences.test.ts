@@ -221,6 +221,8 @@ describe("GET /v1/audiences", () => {
       ["second_purchase", 2, 5_000],
       ["occasions_next_30_days", 1, 4_800],
       ["repair_never_bought", 1, 1_942],
+      // No category is followed by another by 5 or more customers in this store: nobody is due a next piece.
+      ["ready_for_next_piece", 0, 0],
     ]);
     expect(r).toMatchObject({ customers: 9, totalValueCents: 69_742 });
     // Who was kept out of the second-purchase push, and why.

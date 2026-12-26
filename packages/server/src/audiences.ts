@@ -35,6 +35,7 @@ import {
   type FeedCoverage,
   type InstanceCoverage,
   type PaceRead,
+  type PairingSettings,
 } from "@karatos/retail";
 
 /**
@@ -66,6 +67,8 @@ export interface AudienceSources {
   now?: () => Date;
   /** AUDIENCE_COOLDOWN_DAYS. Absent: 14. */
   settings?: Partial<AudienceSettings>;
+  /** PAIRING_MIN_ORDERS and PAIRING_WINDOW_DAYS, for ready_for_next_piece. Absent: 5 and 365. */
+  pairing?: Partial<PairingSettings>;
 }
 
 async function read(memory: MemoryStore, organizationId: string, types: readonly string[], nowMs: number, days: number): Promise<PaceRead> {
@@ -111,6 +114,7 @@ export async function readAudiences(sources: AudienceSources, membersShown?: num
     sends: { events: [...sends.events, ...memberships.events], truncated: sends.truncated || memberships.truncated },
     customerOf,
     ...(sources.settings ? { settings: sources.settings } : {}),
+    ...(sources.pairing ? { pairing: sources.pairing } : {}),
     ...(membersShown !== undefined ? { membersShown } : {}),
   });
   return { report, customerOf };
@@ -140,7 +144,7 @@ export function createAudiences(options: AudiencesOptions) {
   const org = options.organizationId;
   const perHour = options.exportsPerHour ?? AUDIENCE_EXPORTS_PER_HOUR;
   const recentExports: number[] = [];
-  const sources = (at: Date): AudienceSources => ({ memory: options.memory, organizationId: org, timeZone: options.timeZone, now: () => at, settings });
+  const sources = (at: Date): AudienceSources => ({ memory: options.memory, organizationId: org, timeZone: options.timeZone, now: () => at, settings, ...(options.pairing ? { pairing: options.pairing } : {}) });
 
   async function report(): Promise<Audiences> {
     return (await readAudiences(sources(now()))).report;

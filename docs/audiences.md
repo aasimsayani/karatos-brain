@@ -27,6 +27,7 @@ The response is `{ "audiences": { ... }, "exports": [ ... ] }`. `audiences` has:
 | Viewed but not bought (`viewed_not_bought`) | Left a storefront checkout in the last 30 days, with a customer record, and no purchase since | The checkout's total |
 | Repair customers who've never bought (`repair_never_bought`) | A repair ticket with a customer and no purchase ever | The store's average order over the last year |
 | First-time buyers 30 to 90 days ago (`second_purchase`) | Exactly one purchase, 30 to 90 days ago: the second-purchase push | That purchase |
+| Ready for the next piece (`ready_for_next_piece`) | Their latest piece of category X is inside a [pairings](pairings.md#follow-on-pairs) follow-on pair's window (the 25th to 75th percentile of the days the store's own customers took to buy Y after X), and they haven't bought Y since: a wedding band 40 to 70 days after the engagement ring | The next piece's average price over `PAIRING_WINDOW_DAYS` |
 
 **Engagement rings and bands.** A piece is an engagement ring when its catalog title, type or tags say engagement or solitaire, and a wedding band when they say wedding, band or bands and it isn't an engagement piece (so a bridal set is the ring, not the band).
 
@@ -44,6 +45,7 @@ The response is `{ "audiences": { ... }, "exports": [ ... ] }`. `audiences` has:
 | `browseRecovery` | 5% | of customers who left a checkout and get a reminder come back and buy |
 | `repairToSale` | 2% | of repair-only customers sent a campaign make a first purchase |
 | `secondPurchase` | 4% | of first-time buyers sent a second-purchase campaign buy again |
+| `nextPiece` | 10% | of customers ready for the next piece buy it. Used only when no pair's rate is measured: a member is valued at their own pair's follow-on rate, from the store (`rateFrom: store`), and the segment's formula shows each pair: `1 × 71.4% × $1,500.00 (engagement ring → wedding band) = $1,071.00` |
 
 **Send window.** For segments that aren't time-critical, the store's busiest weekday and two-hour block over its last year of sales, once it has 20 sales; before that, a Tuesday or Thursday, 10:00 to 12:00 store time, marked `default`. Back-in-stock, viewed-but-not-bought and occasion segments say when the reason is freshest instead.
 

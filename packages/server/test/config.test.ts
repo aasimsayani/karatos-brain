@@ -364,6 +364,8 @@ describe("tunable limits for support", () => {
       "AUDIENCE_COOLDOWN_DAYS",
       "SEASON_LEAD_DAYS",
       "SEASON_SHIP_DAYS",
+      "PAIRING_MIN_ORDERS",
+      "PAIRING_WINDOW_DAYS",
       "MONEY_RESULT_DAYS",
       "RETURN_RATE_ALERT_PERCENT",
       "INVENTORY_AGED_DAYS",

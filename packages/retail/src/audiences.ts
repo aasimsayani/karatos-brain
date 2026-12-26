@@ -6,6 +6,7 @@ import { VIP_LIFETIME_CENTS } from "./departments/clienteling.js";
 import { customerRefsOf } from "./departments/customer-match.js";
 import { backInStockAt, BRIDAL_WORDS, hasWord, nextDate } from "./money-list.js";
 import type { PaceRead } from "./sales-pace.js";
+import { categoryWords, followOnDue, followOnPairs, pairingCategories, pairingSettings, visitsFromSignals, type PairingSettings, type PairingVisit } from "./pairings.js";
 
 /**
  * Audiences: the store's own customers grouped into ready-to-use campaign
@@ -77,7 +78,8 @@ export const AUDIENCE_BAND_DEFAULT_CENTS = 150_000;
 const CITED = 20;
 
 /** The event types and signal kinds audiences read. */
-export const AUDIENCE_PRODUCT_TYPES = ["product.updated", "inventory.counted"] as const;
+/** inventory.received gives the category a point of sale files a piece under, which ready_for_next_piece pairs by. */
+export const AUDIENCE_PRODUCT_TYPES = ["product.updated", "inventory.counted", "inventory.received"] as const;
 export const AUDIENCE_CHECKOUT_TYPES = ["checkout.abandoned"] as const;
 export const AUDIENCE_RETURN_TYPES = ["sale.returned", "payment.refund_updated"] as const;
 export const AUDIENCE_ORDER_TYPES = ["order.updated"] as const;
@@ -97,7 +99,7 @@ export interface AudienceRate {
   from: "store" | "default";
 }
 
-export type AudienceRateName = "winBackCampaign" | "bridalFollowOn" | "anniversaryCampaign" | "occasionCampaign" | "backInStockCampaign" | "browseRecovery" | "repairToSale" | "secondPurchase";
+export type AudienceRateName = "winBackCampaign" | "bridalFollowOn" | "anniversaryCampaign" | "occasionCampaign" | "backInStockCampaign" | "browseRecovery" | "repairToSale" | "secondPurchase" | "nextPiece";
 
 export const AUDIENCE_RATES: Readonly<Record<AudienceRateName, AudienceRate>> = {
   winBackCampaign: { rate: 0.03, label: "of lapsed best customers sent a win-back campaign buy again", from: "default" },
@@ -108,6 +110,8 @@ export const AUDIENCE_RATES: Readonly<Record<AudienceRateName, AudienceRate>> = 
   browseRecovery: { rate: 0.05, label: "of customers who left a checkout and are sent a reminder campaign come back and buy", from: "default" },
   repairToSale: { rate: 0.02, label: "of repair-only customers sent a campaign make a first purchase", from: "default" },
   secondPurchase: { rate: 0.04, label: "of first-time buyers sent a second-purchase campaign buy again", from: "default" },
+  // Each member is valued at their own pair's measured follow-on rate (see pairings.ts); this stands only with no member.
+  nextPiece: { rate: 0.1, label: "of customers inside a follow-on pair's typical window buy the next piece", from: "default" },
 };
 
 export const AUDIENCE_SEGMENT_IDS = [
@@ -119,6 +123,7 @@ export const AUDIENCE_SEGMENT_IDS = [
   "viewed_not_bought",
   "repair_never_bought",
   "second_purchase",
+  "ready_for_next_piece",
 ] as const;
 export type AudienceSegmentId = (typeof AUDIENCE_SEGMENT_IDS)[number];
 
@@ -136,6 +141,7 @@ export const AUDIENCE_REASON_CODES = [
   "checkout_left",
   "repair_only",
   "first_purchase",
+  "follow_on_due",
 ] as const;
 export type AudienceReasonCode = (typeof AUDIENCE_REASON_CODES)[number];
 
@@ -224,6 +230,15 @@ export const AUDIENCE_SEGMENTS: Readonly<Record<AudienceSegmentId, SegmentSpec>>
     storeSlot: true,
     readFrom: "sale.completed, by the purchase signals: one purchase, 30 to 90 days ago",
   },
+  ready_for_next_piece: {
+    name: "Ready for the next piece",
+    description: "Customers who bought the first piece of a follow-on pair the store's own sales show (an engagement ring then a wedding band, a pendant then earrings, a ring then another) and not yet the second, inside the typical days between the two.",
+    theme: "The piece that goes with what they bought",
+    rateName: "nextPiece",
+    timing: "Inside each member's typical follow-on window",
+    storeSlot: true,
+    readFrom: "sale.completed, by the purchase signals, over PAIRING_WINDOW_DAYS: follow-on pairs by category with PAIRING_MIN_ORDERS or more customers (see pairings), categories as catalog gaps places them",
+  },
 };
 
 export interface AudienceSettings {
@@ -270,6 +285,8 @@ export interface AudienceInput {
   settings?: Partial<AudienceSettings>;
   /** Members each segment lists: AUDIENCE_MEMBERS_SHOWN unless given (the export asks for all). */
   membersShown?: number;
+  /** PAIRING_MIN_ORDERS and PAIRING_WINDOW_DAYS, for ready_for_next_piece. Absent: 5 and 365. */
+  pairing?: Partial<PairingSettings>;
 }
 
 export interface AudienceMember {
@@ -283,6 +300,8 @@ export interface AudienceMember {
   consent: { email: boolean | null; sms: boolean | null };
   eventIds: string[];
   signalIds: string[];
+  /** For ready_for_next_piece: the pair (categories), the measured rate the member is valued at, and the typical window. */
+  next?: { from: string; to: string; rate: number; boughtOn: string; dueFrom: string; dueTo: string };
 }
 
 export const AUDIENCE_EXCLUSIONS = ["no_consent", "complaint", "refund", "recently_sent"] as const;
@@ -697,6 +716,9 @@ interface Draft {
   baseCents: number;
   eventIds: string[];
   signalIds: string[];
+  /** A rate of the member's own, in place of the segment's (ready_for_next_piece: their pair's measured rate). */
+  rate?: number;
+  next?: AudienceMember["next"];
 }
 
 interface Prepared {
@@ -708,6 +730,8 @@ interface Prepared {
   consent: Map<string, ConsentStatement[]>;
   checkouts: Checkout[];
   customerOf: (ref: string) => string;
+  visits: PairingVisit[];
+  pairing: PairingSettings;
 }
 
 function prepare(input: AudienceInput): Prepared {
@@ -727,6 +751,9 @@ function prepare(input: AudienceInput): Prepared {
     consent: readConsent(input.signals, input.consents, customerOf),
     checkouts: readCheckouts(input.checkouts, customerOf),
     customerOf,
+    // The purchases as pairings read them, each piece in the category catalog gaps gives it.
+    visits: visitsFromSignals(input.sales, input.timeZone, pairingCategories(input.products, input.now).categoryOf, customerOf),
+    pairing: pairingSettings(input.pairing ?? {}),
   };
 }
 
@@ -737,7 +764,7 @@ function criteria(d: Prepared, asOf: number): Map<AudienceSegmentId, Map<string,
     const m = out.get(segment)!;
     const seen = m.get(draft.customer);
     // One entry per customer: the most valuable reason stands.
-    if (!seen || draft.baseCents > seen.baseCents) m.set(draft.customer, draft);
+    if (!seen || draft.baseCents * (draft.rate ?? 1) > seen.baseCents * (seen.rate ?? 1)) m.set(draft.customer, draft);
   };
   const tz = d.tz;
   const today = localDay(asOf, tz);
@@ -858,6 +885,22 @@ function criteria(d: Prepared, asOf: number): Map<AudienceSegmentId, Map<string,
     const base = storeAverage !== null ? storeAverage : ASSUMPTIONS.averageOrderCents.likely;
     put("repair_never_bought", { customer, reason: "repair_only", why: `Brought a piece in for repair on ${dayOf(Date.parse(s.observedAt))} and has never bought from the store.`, baseCents: base, eventIds: s.derivedFromEventIds.slice(0, CITED), signalIds: [s.id] });
   }
+
+  // Ready for the next piece: follow-on pairs measured from the store's own sales as of this moment, and the customers
+  // inside a pair's typical window who haven't bought its second piece (see pairings.ts).
+  const pairs = followOnPairs(d.visits, today, d.pairing).pairs;
+  for (const due of followOnDue(d.visits, pairs, today, d.pairing.windowDays)) {
+    put("ready_for_next_piece", {
+      customer: due.customer,
+      reason: "follow_on_due",
+      why: due.why,
+      baseCents: due.baseCents,
+      rate: due.rate,
+      next: { from: due.from, to: due.to, rate: due.rate, boughtOn: due.boughtOn, dueFrom: due.dueFrom, dueTo: due.dueTo },
+      eventIds: due.eventIds,
+      signalIds: [],
+    });
+  }
   return out;
 }
 
@@ -968,7 +1011,7 @@ export function buildAudiences(input: AudienceInput): Audiences {
         excluded[reason]++;
         continue;
       }
-      members.push({ customer: draft.customer, reason: draft.reason, why: draft.why, baseCents: draft.baseCents, valueCents: Math.round(draft.baseCents * r.rate), consent, eventIds: draft.eventIds, signalIds: draft.signalIds });
+      members.push({ customer: draft.customer, reason: draft.reason, why: draft.why, baseCents: draft.baseCents, valueCents: Math.round(draft.baseCents * (draft.rate ?? r.rate)), consent, eventIds: draft.eventIds, signalIds: draft.signalIds, ...(draft.next ? { next: draft.next } : {}) });
     }
     members.sort((a, b) => b.valueCents - a.valueCents || a.customer.localeCompare(b.customer));
     for (const m of members) all.add(m.customer);
@@ -976,6 +1019,10 @@ export function buildAudiences(input: AudienceInput): Audiences {
     const valueCents = members.reduce((n, m) => n + m.valueCents, 0);
     const window = sendWindow(spec, d.sales, nowMs, d.tz);
     const citation: Citation = { eventIds: [...new Set(members.flatMap((m) => m.eventIds))].slice(0, CITED), systems: [] };
+    // Ready for the next piece: each member at their own pair's measured rate, so the segment's rate is what they come to.
+    const own = id === "ready_for_next_piece" && members.length > 0 && baseCents > 0;
+    const rate = own ? { rate: Math.round((valueCents / baseCents) * 10_000) / 10_000, label: "the measured follow-on rate of each member's pair, as the formula sets out", from: "store" as const } : r;
+    if (own) rates.nextPiece = rate;
     const out: Omit<AudienceSegment, "text"> = {
       id,
       name: spec.name,
@@ -983,11 +1030,11 @@ export function buildAudiences(input: AudienceInput): Audiences {
       size: members.length,
       baseCents,
       rateName: spec.rateName,
-      rate: r.rate,
-      rateLabel: r.label,
-      rateFrom: r.from,
+      rate: rate.rate,
+      rateLabel: rate.label,
+      rateFrom: rate.from,
       valueCents,
-      formula: `${dollars(baseCents)} (the members' bases: ${segmentBaseWords(id, d.bandBase.label)}) × ${pctText(r.rate)} (${r.label}) = ${dollars(valueCents)}`,
+      formula: own ? nextPieceFormula(members, valueCents) : `${dollars(baseCents)} (the members' bases: ${segmentBaseWords(id, d.bandBase.label)}) × ${pctText(r.rate)} (${r.label}) = ${dollars(valueCents)}`,
       campaign: { theme: spec.theme },
       sendWindow: window,
       excluded,
@@ -1024,6 +1071,22 @@ export function buildAudiences(input: AudienceInput): Audiences {
     notes,
   };
   return { ...report, text: audiencesText(report) };
+}
+
+/** Members × the follow-on rate × the next piece's average price, pair by pair. */
+function nextPieceFormula(members: readonly AudienceMember[], valueCents: number): string {
+  const by = new Map<string, { from: string; to: string; rate: number; base: number; n: number }>();
+  for (const m of members) {
+    if (!m.next) continue;
+    const k = `${m.next.from}\u0000${m.next.to}`;
+    const row = by.get(k) ?? { from: m.next.from, to: m.next.to, rate: m.next.rate, base: m.baseCents, n: 0 };
+    row.n++;
+    by.set(k, row);
+  }
+  const parts = [...by.values()]
+    .sort((a, b) => b.n * b.rate * b.base - a.n * a.rate * a.base || a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
+    .map((p) => `${p.n} × ${pctText(p.rate)} × ${dollars(p.base)} (${categoryWords(p.from)} → ${p.from === p.to ? "another " : ""}${categoryWords(p.to)})`);
+  return `${parts.join(" + ")} = ${dollars(valueCents)}: members × their pair's measured follow-on rate × the next piece's average price`;
 }
 
 function segmentBaseWords(id: AudienceSegmentId, bandLabel: string): string {

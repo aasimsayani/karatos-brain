@@ -60,6 +60,7 @@ With the inventory department on, each reasoning run works out the report and, f
 | [Money list](money-list.md) | `product_push` and `product_restock` entries, one per piece, with stable ids: a push is keyed by its month and a restock by its week, so marking one done hides it for that month or week |
 | [Ask](ask.md) | "Which products should we push?", "What's selling online?", "Which pieces convert best?", "Which product pages need fixing?": a piece word (product, piece, item, SKU, listing, style) with push, promote, feature, perform, convert, views, online, website, best, worst, fix or selling, or a phrase such as "selling online" or "product performance", with views, purchases, online units and online revenue as cited facts. "Which pieces are low on stock?" and "what should we restock?" stay with stock |
 | [Slack agents](agent-runtime.md) | A request about which pieces to push, fix or restock, or how pieces sell online, gets the report as context |
+| [Pairings](pairings.md) | What sells with each piece, from the same completed sales and catalog: the cross-sells to show on a piece's page, valued at its online orders × the attach rate × the partner's price, and a top pair's partner out of stock |
 | [Dashboards](dashboards.md) | The `product_views` and `product_adds_to_cart` measures, by system and GA4 item id (`sku`), each item's day at its latest version |
 
 ## Reading it

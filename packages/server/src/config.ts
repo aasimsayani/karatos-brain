@@ -61,6 +61,10 @@ import {
   SEASON_LEAD_DAYS_RANGE,
   SEASON_SHIP_DAYS,
   SEASON_SHIP_DAYS_RANGE,
+  PAIRING_MIN_ORDERS,
+  PAIRING_MIN_ORDERS_RANGE,
+  PAIRING_WINDOW_DAYS,
+  PAIRING_WINDOW_DAYS_RANGE,
   parseSeasonEvents,
   RETURN_RATE_ALERT_PERCENT,
   RETURN_RATE_ALERT_PERCENT_RANGE,
@@ -300,6 +304,10 @@ export const InstanceConfigSchema = z
    * peak), graduation=05-20 moves a built-in one. Empty: the built-in calendar. See docs/season-plan.md#the-calendar.
    */
   SEASON_EVENTS: z.string().default("").transform(readWith(parseSeasonEvents)),
+  /** Visits together, 2 to 100, a basket pair needs to show, and customers following on a follow-on pair needs. See docs/pairings.md. */
+  PAIRING_MIN_ORDERS: z.coerce.number().int().min(PAIRING_MIN_ORDERS_RANGE.min).max(PAIRING_MIN_ORDERS_RANGE.max).default(PAIRING_MIN_ORDERS),
+  /** Days, 30 to 1096, of sales pairings are measured over. See docs/pairings.md. */
+  PAIRING_WINDOW_DAYS: z.coerce.number().int().min(PAIRING_WINDOW_DAYS_RANGE.min).max(PAIRING_WINDOW_DAYS_RANGE.max).default(PAIRING_WINDOW_DAYS),
   /** Percent, 25 to 400, above the store's own return rate at which a SKU (5 or more sold in 90 days) is a returns hotspot. See docs/returns-desk.md. */
   RETURN_RATE_ALERT_PERCENT: z.coerce.number().int().min(RETURN_RATE_ALERT_PERCENT_RANGE.min).max(RETURN_RATE_ALERT_PERCENT_RANGE.max).default(RETURN_RATE_ALERT_PERCENT),
   /** Days, 1 to 60, after a money list entry is marked done within which its outcome (a sale, a payment, an accepted quote, a booking) is credited to it. See docs/money-list-results.md. */
@@ -598,6 +606,8 @@ export type TunableSetting =
   | "AUDIENCE_COOLDOWN_DAYS"
   | "SEASON_LEAD_DAYS"
   | "SEASON_SHIP_DAYS"
+  | "PAIRING_MIN_ORDERS"
+  | "PAIRING_WINDOW_DAYS"
   | "MONEY_RESULT_DAYS"
   | "RETURN_RATE_ALERT_PERCENT"
   | RetailLimitSetting;
@@ -641,6 +651,8 @@ export function instanceLimits(
     AUDIENCE_COOLDOWN_DAYS: plain(config.AUDIENCE_COOLDOWN_DAYS, AUDIENCE_COOLDOWN_DAYS),
     SEASON_LEAD_DAYS: plain(config.SEASON_LEAD_DAYS, SEASON_LEAD_DAYS),
     SEASON_SHIP_DAYS: plain(config.SEASON_SHIP_DAYS, SEASON_SHIP_DAYS),
+    PAIRING_MIN_ORDERS: plain(config.PAIRING_MIN_ORDERS, PAIRING_MIN_ORDERS),
+    PAIRING_WINDOW_DAYS: plain(config.PAIRING_WINDOW_DAYS, PAIRING_WINDOW_DAYS),
     MONEY_RESULT_DAYS: plain(config.MONEY_RESULT_DAYS, MONEY_RESULT_DAYS),
     RETURN_RATE_ALERT_PERCENT: plain(config.RETURN_RATE_ALERT_PERCENT, RETURN_RATE_ALERT_PERCENT),
     ...retail,

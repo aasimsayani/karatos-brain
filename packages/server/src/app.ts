@@ -33,6 +33,7 @@ import { AudienceExportLimitError, coverAudienceSegments, type AudiencesService 
 import type { ReturnsDeskService } from "./returns-desk.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
+import { coverPairings, type PairingsService } from "./pairings.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -181,6 +182,13 @@ export interface BrainAppOptions {
    * nothing is ordered, listed or sent. Without it the route answers 503. See docs/season-plan.md.
    */
   season?: SeasonPlanService;
+  /**
+   * Pairings at GET /v1/pairings: what sells together (basket pairs with support, confidence and lift), what the same
+   * customer buys next and when, the cross-sells to show, a top pair's partner out of stock and the customers ready for
+   * the next piece; the brief's Monday section, the money list's pairing entries and "what sells with this pendant?" in
+   * /v1/ask. Instance key only; nothing is listed, linked or sent. Without it the route answers 503. See docs/pairings.md.
+   */
+  pairings?: PairingsService;
   /**
    * The returns desk at GET /v1/returns, a Returns section in the daily brief (when there are open returns or a
    * hotspot), the money list's return_save and return_hotspot entries and "how are returns?" in /v1/ask. Read-only:
@@ -717,6 +725,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/audiences\/([^/]+)\/export\.csv$/, async (_req, [id], url) => exportAudience(options, idFrom(id!), url.searchParams.get("by"))],
     // Instance key only: it is worked out from the store's own sales, stock, listings and ad spend.
     ["GET", /^\/v1\/season$/, async (_req, _params, url) => [200, await ops.season(url.searchParams.get("event"))]],
+    // Instance key only: it is worked out from the store's own sales, catalog and stock.
+    ["GET", /^\/v1\/pairings$/, async () => [200, await ops.pairings()]],
     ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
@@ -861,6 +871,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.appointments ? { appointmentReport: () => options.appointments!.report() } : {}),
     ...(options.audiences ? { audienceReport: () => options.audiences!.report() } : {}),
     ...(options.season ? { seasonPlanReport: (question: string) => options.season!.forQuestion(question) } : {}),
+    ...(options.pairings ? { pairingsReport: (question: string) => options.pairings!.forQuestion(question) } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
@@ -927,6 +938,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.appointments ? { appointments: (day: string) => options.appointments!.brief(day) } : {}),
           ...(options.audiences ? { audiences: (day: string) => options.audiences!.brief(day) } : {}),
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
+          ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
@@ -1058,6 +1070,16 @@ export function brainOperations(options: BrainAppOptions) {
      * movers against stock and listings now, ads then and now, the planned revenue with its formula, and a dated
      * checklist. Withheld, never 0, when no sales system is connected. Read-only.
      */
+    /**
+     * Pairings: basket pairs (pieces and categories) with support, confidence and lift, follow-on pairs with their days
+     * and rate, cross-sells with their value, partners out of stock and the ready-for-the-next-piece segment. Withheld,
+     * never 0, when no sales system is connected; the stock flags when no stock system is. Read-only.
+     */
+    async pairings() {
+      if (!options.pairings) throw new HttpError(503, "pairings aren't set up on this instance");
+      const [report, coverage, catalog] = await Promise.all([options.pairings.report(), feed("sales"), feed("catalog")]);
+      return { pairings: coverReport(coverPairings(report, catalog), coverage, COVERAGE_ZERO_TEXT.pairings), ...(coverage ? { coverage } : {}) };
+    },
     async season(eventId: string | null) {
       if (!options.season) throw new HttpError(503, "the season plan isn't set up on this instance");
       if (eventId !== null && !/^[a-z][a-z0-9_]{1,39}$/.test(eventId)) throw new HttpError(400, "event must be an event id, such as valentines or mothers_day");

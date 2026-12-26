@@ -8,6 +8,7 @@ import type { BriefCatalogGaps } from "./catalog-gaps.js";
 import type { BriefReturns } from "./returns-desk.js";
 import type { BriefAudiences } from "./audiences.js";
 import type { BriefSeasonPlan } from "./season-plan.js";
+import type { BriefPairings } from "./pairings.js";
 import type { BriefMoneyResults } from "./money-results.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
@@ -232,6 +233,8 @@ export interface DailyBriefInput {
   audiences?: BriefAudiences;
   /** The season plan, daily from SEASON_LEAD_DAYS before the next peak to the peak (see season-plan.ts); absent otherwise. */
   season?: BriefSeasonPlan;
+  /** On Mondays, the top pair, the top cross-sell and the customers ready for the next piece (see pairings.ts); absent otherwise. */
+  pairings?: BriefPairings;
   /** Money list results' weekly "What the money list brought in" (see money-results.ts); absent when it isn't the week's first open day or nothing came of the week. */
   moneyResults?: BriefMoneyResults;
   /** The returns desk's Returns section (see returns-desk.ts); absent when there is no open return and no hotspot. */
@@ -390,6 +393,8 @@ export interface DailyBrief {
   audiences?: BriefAudiences | null;
   /** The next peak, daily from SEASON_LEAD_DAYS before it to the day: the days to go, the plan, the gaps and what is due. Null when sales aren't connected. */
   season?: BriefSeasonPlan | null;
+  /** On Mondays, what sells together: the top pair, the top cross-sell and the follow-on segment. Null when sales aren't connected. */
+  pairings?: BriefPairings | null;
   /**
    * What is in the case but not on the website, and what the website lists wrongly. Shown only when both a website store
    * and a point of sale or inventory system are connected and synced: it is a comparison of the two, so with one
@@ -735,6 +740,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   withheld("Audiences this week", "audiences", brief.audiences);
   if (brief.season) lines.push("", "Season plan", brief.season.text);
   withheld("Season plan", "sales", brief.season);
+  if (brief.pairings) lines.push("", "Pairings this week", brief.pairings.text);
+  withheld("Pairings this week", "sales", brief.pairings);
   lines.push("", "Unusual");
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
@@ -821,6 +828,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("appointments", appointments),
     ...withSection("audiences", gate("audiences", input.audiences)),
     ...withSection("season", gate("sales", input.season)),
+    // Only on the days it has a section (Mondays): not a "not connected" line every morning.
+    ...withSection("pairings", input.pairings === undefined ? undefined : gate("sales", input.pairings)),
     ...(cov ? { coverage: cov } : {}),
   };
   return { ...brief, text: render(brief) };
