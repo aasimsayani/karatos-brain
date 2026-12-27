@@ -254,7 +254,7 @@ describe("main: the retail rules' day limits", () => {
 // on the support status. Kept apart like the block above: these settings are set while the file is collected, and this
 // test runs after both above, on the port and keys they set.
 describe("main: clienteling, buying and finance day limits", () => {
-  Object.assign(process.env, { MISSED_CALL_DAYS: "14", VIP_LAPSED_DAYS: "200", OCCASION_LEAD_DAYS: "30", MEMO_WARNING_DAYS: "21", INVOICE_OVERDUE_DAYS: "45", CASH_DEPOSIT_LAG_DAYS: "5" });
+  Object.assign(process.env, { MISSED_CALL_DAYS: "14", VIP_LAPSED_DAYS: "200", OCCASION_LEAD_DAYS: "30", MEMO_WARNING_DAYS: "21", INVOICE_OVERDUE_DAYS: "45", CASH_DEPOSIT_LAG_DAYS: "5", FUNNEL_DROP_ALERT_PERCENT: "30" });
 
   it("runs the missed-calls rule with its window, lists every limit for support, and threshold suggestions report them", async () => {
     await import("../src/main.js");
@@ -310,6 +310,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       SEASON_SHIP_DAYS: tuned(5, 5),
       PAIRING_MIN_ORDERS: tuned(5, 5),
       PAIRING_WINDOW_DAYS: tuned(365, 365),
+      FUNNEL_DROP_ALERT_PERCENT: tuned(30, 25),
       MONEY_RESULT_DAYS: tuned(14, 14),
       RETURN_RATE_ALERT_PERCENT: tuned(100, 100),
       GIFT_CARD_NUDGE_DAYS: tuned(30, 30),
@@ -337,7 +338,7 @@ describe("main: clienteling, buying and finance day limits", () => {
     const suggestions = await fetch(`${base}/v1/thresholds/suggestions?days=30`, { headers: instance });
     const { thresholds } = (await suggestions.json()) as { thresholds: { suggestions: { setting: string; current: number }[] } };
     const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.setting, s.current]));
-    expect(current).toMatchObject({ VIP_LAPSED_DAYS: 200, INVOICE_OVERDUE_DAYS: 45, CASH_DEPOSIT_LAG_DAYS: 5, SALES_PACE_ALERT_PERCENT: 40 });
+    expect(current).toMatchObject({ VIP_LAPSED_DAYS: 200, INVOICE_OVERDUE_DAYS: 45, CASH_DEPOSIT_LAG_DAYS: 5, SALES_PACE_ALERT_PERCENT: 40, FUNNEL_DROP_ALERT_PERCENT: 30 });
   });
 });
 

@@ -9,7 +9,7 @@ import { INTEGRATIONS } from "@karatos/core";
  *
  * Every report that shows a count reads its coverage from here: the lead desk,
  * the lead scorecard, sales pace, the money list, marketing return, the custom
- * deal funnel, the review desk, product performance, the appointment desk, the daily brief, ask and
+ * deal funnel, the review desk, product performance, the appointment desk, the website funnel, the daily brief, ask and
  * the Slack agents' context. Each figure is in one of three states, written the same way
  * everywhere:
  *
@@ -78,7 +78,7 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -132,6 +132,9 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   returns: { id: "returns", label: "Returns", groups: ["store", "pos"], eventTypes: SALE_TYPES },
   // The gift card desk: gift cards sold and spent, from the systems that report them.
   gift_cards: { id: "gift_cards", label: "Gift cards", groups: ["gift_cards"], eventTypes: ["sale.completed"] },
+  // The website funnel: sessions, product views and adds to cart from Google Analytics; checkouts started and purchases
+  // from the website store (or Google Analytics). Each step says which of the two it is missing.
+  funnel: { id: "funnel", label: "Website funnel", groups: ["analytics", "website"], eventTypes: ["analytics.funnel_reported", "checkout.abandoned", "sale.completed"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -441,6 +444,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   season_prep: ["store", "pos"],
   // Pairings: what sells together and next, from the store's own sales.
   pairing: ["store", "pos"],
+  // The website funnel: Google Analytics' sessions and the website store's checkouts and orders.
+  funnel_fix: ["analytics", "store"],
   return_save: ["store", "pos"],
   return_hotspot: ["store", "pos"],
   gift_card_nudge: ["gift_cards"],

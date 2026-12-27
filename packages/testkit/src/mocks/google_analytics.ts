@@ -16,6 +16,15 @@ import { checkDocMock, docMockFetch, type DocMock, type DocMockFetch, type DocMo
  * - Item-scoped dimensions and metrics (itemId, itemsViewed, ...) can't be
  *   mixed with event- or session-scoped ones in one report.
  *   https://developers.google.com/analytics/devguides/reporting/data/v1/api-schema
+ * - dimensionFilter is a FilterExpression: here a `filter` with a
+ *   `fieldName` and an `inListFilter` of `values` (non-empty) and
+ *   `caseSensitive`, the one shape the connector sends.
+ *   https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/FilterExpression
+ * - Funnel rows: sessions, engaged sessions and event counts by day,
+ *   deviceCategory, sessionDefaultChannelGroup, sessionSourceMedium,
+ *   landingPage and eventName (the schema page names each dimension;
+ *   session_start, view_item, add_to_cart, begin_checkout and purchase are
+ *   the event names Analytics Help documents).
  * - Token refresh: POST https://oauth2.googleapis.com/token, answering the
  *   scopes the access token holds.
  *   https://developers.google.com/identity/protocols/oauth2/web-server
@@ -52,7 +61,21 @@ export interface Ga4MockItemRow {
   itemRevenue: string;
 }
 
+/** A day's sessions for one device, channel, source / medium, landing page and event. */
+export interface Ga4MockFunnelRow {
+  date: string;
+  deviceCategory: string;
+  sessionDefaultChannelGroup: string;
+  sessionSourceMedium: string;
+  landingPage: string;
+  eventName: string;
+  sessions: string;
+  engagedSessions: string;
+  eventCount: string;
+}
+
 const SESSION_FIELDS = ["date", "sessionDefaultChannelGroup", "sessionSourceMedium", "sessions", "totalUsers", "newUsers", "engagedSessions", "keyEvents", "ecommercePurchases", "totalRevenue"];
+const FUNNEL_FIELDS = ["date", "deviceCategory", "sessionDefaultChannelGroup", "sessionSourceMedium", "landingPage", "eventName", "sessions", "engagedSessions", "eventCount"];
 const ITEM_FIELDS = ["date", "itemId", "itemName", "itemsViewed", "itemsAddedToCart", "itemsPurchased", "itemRevenue"];
 
 const ymd = (n: number, start: string) => new Date(Date.parse(`${start}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10).replaceAll("-", "");
@@ -91,11 +114,37 @@ export const ga4ItemRow = fixtureBuilder<Ga4MockItemRow>((n) => ({
   itemRevenue: n % 2 ? "2450.25" : "0",
 }));
 
+const FUNNEL_EVENTS = ["session_start", "view_item", "add_to_cart", "begin_checkout", "purchase"] as const;
+const FUNNEL_SESSIONS = [100, 40, 10, 6, 3] as const;
+
+/**
+ * One funnel event's row on 2026-10-01, cycling through the five events (session_start, view_item, add_to_cart,
+ * begin_checkout, purchase) for desktop, then mobile: 100, 40, 10, 6 and 3 sessions, times the round.
+ */
+export const ga4FunnelRow = fixtureBuilder<Ga4MockFunnelRow>((n) => {
+  const i = (n - 1) % FUNNEL_EVENTS.length;
+  const round = Math.floor((n - 1) / FUNNEL_EVENTS.length);
+  const sessions = FUNNEL_SESSIONS[i]! * (round + 1);
+  return {
+    date: "20261001",
+    deviceCategory: round % 2 ? "mobile" : "desktop",
+    sessionDefaultChannelGroup: "Organic Search",
+    sessionSourceMedium: "google / organic",
+    landingPage: "/",
+    eventName: FUNNEL_EVENTS[i]!,
+    sessions: String(sessions),
+    engagedSessions: String(Math.ceil(sessions / 2)),
+    eventCount: String(sessions + i),
+  };
+});
+
 export interface GoogleAnalyticsMockData {
   /** The one property the connected account can read. */
   propertyId: string;
   traffic: Ga4MockTrafficRow[];
   items: Ga4MockItemRow[];
+  /** Funnel rows; none when left out. */
+  funnel?: Ga4MockFunnelRow[];
   refreshToken: string;
   /** Scopes the refreshed token holds. Defaults to analytics.readonly. */
   scopes?: string[];
@@ -192,7 +241,19 @@ export function googleAnalyticsDocMock(data: GoogleAnalyticsMockData): GoogleAna
           const all = [...dims, ...metrics];
           const itemScoped = all.every((n) => ITEM_FIELDS.includes(n));
           const sessionScoped = all.every((n) => SESSION_FIELDS.includes(n));
-          if (!metrics.length || (!itemScoped && !sessionScoped)) return apiError(400, "INVALID_ARGUMENT", "Please remove incompatible dimensions or metrics from the request.");
+          const funnelScoped = all.every((n) => FUNNEL_FIELDS.includes(n));
+          if (!metrics.length || (!itemScoped && !sessionScoped && !funnelScoped)) return apiError(400, "INVALID_ARGUMENT", "Please remove incompatible dimensions or metrics from the request.");
+          // A dimension filter: only the documented filter / inListFilter shape, on a dimension asked for.
+          let keep: (r: Record<string, string>) => boolean = () => true;
+          if (body.dimensionFilter !== undefined) {
+            const f = (body.dimensionFilter as { filter?: { fieldName?: unknown; inListFilter?: { values?: unknown; caseSensitive?: unknown } } }).filter;
+            const values = f?.inListFilter?.values;
+            if (!f || typeof f.fieldName !== "string" || !dims.includes(f.fieldName) || !Array.isArray(values) || !values.length || !values.every((v) => typeof v === "string")) return apiError(400, "INVALID_ARGUMENT", "Invalid dimension filter.");
+            const field = f.fieldName;
+            const exact = f.inListFilter?.caseSensitive === true;
+            const allowed = new Set((values as string[]).map((v) => (exact ? v : v.toLowerCase())));
+            keep = (r) => allowed.has(exact ? (r[field] ?? "") : (r[field] ?? "").toLowerCase());
+          }
           const range = Array.isArray(body.dateRanges) && body.dateRanges.length === 1 ? (body.dateRanges[0] as Record<string, unknown>) : {};
           const from = dayOf(range.startDate);
           const to = dayOf(range.endDate);
@@ -200,10 +261,10 @@ export function googleAnalyticsDocMock(data: GoogleAnalyticsMockData): GoogleAna
           const limit = Number(body.limit ?? 10_000);
           const offset = Number(body.offset ?? 0);
           if (!Number.isInteger(limit) || limit < 1 || limit > 250_000 || !Number.isInteger(offset) || offset < 0) return apiError(400, "INVALID_ARGUMENT", "limit must be positive and offset non-negative.");
-          const source = (itemScoped && !sessionScoped ? data.items : data.traffic) as unknown as Record<string, string>[];
+          const source = (itemScoped && !sessionScoped ? data.items : sessionScoped ? data.traffic : (data.funnel ?? [])) as unknown as Record<string, string>[];
           const order = Array.isArray(body.orderBys) ? (body.orderBys as { dimension?: { dimensionName?: string } }[]).map((o) => o.dimension?.dimensionName ?? "") : [];
           const rows = source
-            .filter((r) => r.date! >= from && r.date! <= to && metrics.some((m) => r[m] !== "0"))
+            .filter((r) => r.date! >= from && r.date! <= to && keep(r) && metrics.some((m) => r[m] !== "0"))
             .sort((a, b) => {
               for (const d of order) if (a[d] !== b[d]) return a[d]! < b[d]! ? -1 : 1;
               return 0;
@@ -256,7 +317,7 @@ export function googleAnalyticsDocMock(data: GoogleAnalyticsMockData): GoogleAna
 
 export default {
   integration: "google_analytics",
-  covers: "The Google Analytics Data API's `runReport` (v1beta) with Google's token refresh, enforcing analytics scopes, date ranges and the rule that item-scoped fields can't be mixed with session ones",
+  covers: "The Google Analytics Data API's `runReport` (v1beta) with Google's token refresh, enforcing analytics scopes, date ranges, the rule that item-scoped fields can't be mixed with session ones, and the funnel report's eventName inListFilter",
   watchPages: [
     "https://developers.google.com/identity/protocols/oauth2/web-server",
     "https://developers.google.com/identity/protocols/oauth2",

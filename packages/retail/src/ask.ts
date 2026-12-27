@@ -14,6 +14,7 @@ import { APPOINTMENT_EVENT_TYPES, appointmentActionsText, appointmentDeskLine, a
 import { asksAudiences, audiencesWithoutMembers, type Audiences } from "./audiences.js";
 import { asksSeasonPlan, seasonFacts, SEASON_SALE_TYPES, type SeasonPlan } from "./season-plan.js";
 import { asksPairings, pairingFacts, PAIRING_SALE_TYPES, type Pairings } from "./pairings.js";
+import { asksSiteFunnel, siteFunnelFacts, FUNNEL_ANALYTICS_TYPES, FUNNEL_CHECKOUT_TYPES, FUNNEL_SALE_TYPES, type SiteFunnel } from "./site-funnel.js";
 import { asksReturns, returnsAnswerText, returnsFacts, returnsWithoutCustomers, type ReturnsDesk } from "./returns-desk.js";
 import { asksGiftCards, giftCardAnswerText, giftCardFacts, giftCardsWithoutCustomers, type GiftCardDesk } from "./gift-cards.js";
 import { asksProductPerformance, productAnswerText, productFacts, PRODUCT_ANALYTICS_TYPES, PRODUCT_SALE_TYPES, type ProductPerformance } from "./product-performance.js";
@@ -57,7 +58,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "money_results" | "appointments" | "audiences" | "season_plan" | "pairings" | "gift_cards" | "returns" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "money_results" | "appointments" | "audiences" | "season_plan" | "pairings" | "site_funnel" | "gift_cards" | "returns" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -80,6 +81,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "audiences", example: "Who should we email?", answers: "audiences: the store's own customers in ready-to-use campaign segments (lapsed best customers, bridal follow-on, anniversaries and occasions in the next 30 days, back-in-stock wish lists, viewed but not bought, repair customers who've never bought, first-time buyers 30 to 90 days ago), each with its size, an estimated value, a campaign theme and the best send window, and how later campaigns to it did (\"which customers should we win back?\"). KaratOS sends nothing" },
   { intent: "season_plan", example: "Are we ready for Valentine's?", answers: "the season plan: the next retail jewelry peak (Valentine's Day, Mother's Day, graduation, Black Friday to Cyber Monday, the holidays, the engagement season, or one of the store's own), the days to go and the last day to ship, last year's same window by category and SKU with its lift, whether last season's top movers are in stock and live online, ads then and now, the planned revenue with its formula, and a dated checklist (\"what should we stock for Mother's Day?\"). KaratOS orders, lists and sends nothing" },
   { intent: "pairings", example: "What sells with this pendant?", answers: "pairings: the pieces and categories bought together in one visit over PAIRING_WINDOW_DAYS, with support, confidence and lift (only pairs with PAIRING_MIN_ORDERS or more visits together and a lift of 1.5 or more), what the same customer buys next and how many days later (a ring then a band, a pendant then earrings), the cross-sells to show on each piece's page with what they are worth, a top pair's partner out of stock, and the customers ready for the next piece (\"what should we cross-sell?\"). KaratOS lists and sends nothing" },
+  { intent: "site_funnel", example: "Where are we losing online shoppers?", answers: "the website funnel: sessions, product views, adds to cart, checkouts started and purchases over the last 7, 28 and 90 days against the period before, each step's conversion, splits by device, channel, source and landing page (from Google Analytics) and by product, and the fixes worth the most: the biggest drop against the store's own past (FUNNEL_DROP_ALERT_PERCENT), a step below the planning benchmark, pieces with many views and few carts, mobile far below desktop at checkout, a channel with sessions and no carts and a landing page with a high exit rate, each valued at sessions × (the better rate − the current rate) × the average order (\"why aren't website visitors buying?\"). KaratOS changes nothing on the website" },
   { intent: "custom_funnel", example: "How are custom deals converting?", answers: "the custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days, with conversion, median days between steps, average quote, deposit share, conversion by source and won value, and the quotes and deals to follow up, each with an expected value" },
   { intent: "review_desk", example: "How are our reviews?", answers: "the review desk: reviews on Google and the website over the last 30 and 90 days against the period before, per platform and overall, with the average rating and its trend, the share of 1 and 2 star reviews, the median time to reply, reviews still unanswered and reviews per 100 orders, then the reviews to reply to and the happy customers to ask for one (\"who should we ask for a review?\")" },
   { intent: "money_list", example: "What should we do today to make money?", answers: "the money list: the specific actions most likely to bring in revenue today, each with its customer, why, an expected value and its formula, how urgent it is and a next step" },
@@ -110,6 +112,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   audiences: ["sale.completed", "repair.received", "checkout.abandoned"],
   season_plan: SEASON_SALE_TYPES,
   pairings: PAIRING_SALE_TYPES,
+  site_funnel: [...FUNNEL_ANALYTICS_TYPES, ...FUNNEL_CHECKOUT_TYPES, ...FUNNEL_SALE_TYPES],
   returns: ["sale.returned", "sale.completed"],
   gift_cards: ["sale.completed"],
   custom_funnel: ["custom_quote.sent", "custom_quote.status_changed", "custom_order.created"],
@@ -243,6 +246,10 @@ function intentOf(text: string): AskIntent | null {
   // "Who's coming in today?" and "how do consultations convert?" are about the appointment desk, before the custom deal
   // funnel and the words that name sales or to-dos, unless the question asks whether something is syncing or names leads.
   if (asksAppointments(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "appointments";
+  // "Where are we losing online shoppers?" and "why aren't website visitors buying?" are about the website funnel, before
+  // the custom deal funnel (a question naming quotes or custom work is never the website's) and the words that name
+  // checkouts, carts or sales, unless the question asks whether something is syncing or names leads.
+  if (asksSiteFunnel(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "site_funnel";
   // "How are custom deals converting?" and "which quotes need a follow-up?" are about the custom deal funnel, before the
   // scorecard and the words that name leads, deposits or sales, unless the question asks whether something is syncing.
   if (asksCustomFunnel(text) && !INTENT_WORDS[0]![1].test(text)) return "custom_funnel";
@@ -402,7 +409,8 @@ export function routeQuestion(question: string, clock: AskClock): AskRoute {
   // "Find the … file about …" is answered from the business's files whatever period it names: the period is part of what to look for.
   if (isFileFind(text)) return { kind: "intent", intent: "files" };
   const period = periodOf(text, clock);
-  if (period === null && isHowTo(text)) return { kind: "intent", intent: "docs" };
+  // "Where are we losing online shoppers?" asks where, not how to: it is the website funnel's.
+  if (period === null && isHowTo(text) && !(text.startsWith("where ") && asksSiteFunnel(text))) return { kind: "intent", intent: "docs" };
   const intent = intentOf(text);
   if (!intent) return { kind: "unsupported" };
   if (period && "problem" in period) return { kind: "unclear_period", problem: period.problem };
@@ -468,6 +476,8 @@ export interface AskData {
   seasonPlan?: SeasonPlan;
   /** For pairings: what sells together, narrowed to the piece or category the question names. Absent when the instance has none. */
   pairings?: Pairings;
+  /** For site_funnel: the website funnel as of now. Absent when the instance has none. */
+  siteFunnel?: SiteFunnel;
   /** For gift cards: the gift card desk as of now. Absent when the instance has none. */
   giftCards?: GiftCardDesk;
   /** For returns: the returns desk as of now. Absent when the instance has none. */
@@ -549,6 +559,8 @@ export interface AskAnswer {
   seasonPlan?: SeasonPlan;
   /** For pairings: the report the answer is drawn from. It names pieces and categories, never a customer. */
   pairings?: Pairings;
+  /** For site_funnel: the funnel the answer is drawn from. Aggregates only, never a shopper. */
+  siteFunnel?: SiteFunnel;
   /** For gift cards: the desk the answer is drawn from, without holder or card references: an answer can be passed on. */
   giftCards?: GiftCardDesk;
   /** For returns: the desk the answer is drawn from, without customer references: an answer can be passed on. */
@@ -1141,6 +1153,15 @@ function answerPairings(question: string, data: AskData, period: AskPeriod | und
   return { ...answer, pairings: report, facts: pairingFacts(report), text: [report.text, ...answer.notes].join("\n") };
 }
 
+function answerSiteFunnel(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "site_funnel", "answered"), ...(period ? { period } : {}) };
+  const report = data.siteFunnel;
+  if (!report) return { ...answer, status: "no_data", text: "The website funnel isn't set up on this instance." };
+  if (report.status === "no_data") return { ...answer, status: "no_data", siteFunnel: report, text: report.text };
+  if (period) answer.notes.push(`The website funnel is read over the last 7, 28 and 90 days; the period asked about (${period.label}) doesn't narrow it.`);
+  return { ...answer, siteFunnel: report, facts: siteFunnelFacts(report), text: [report.text, ...answer.notes].join("\n") };
+}
+
 // ---------------------------------------------------------------------------
 
 // Coverage ----------------------------------------------------------------------
@@ -1163,6 +1184,7 @@ export const ASK_INTENT_FEEDS: Readonly<Partial<Record<AskIntent, FeedId>>> = {
   audiences: "audiences",
   season_plan: "sales",
   pairings: "sales",
+  site_funnel: "funnel",
   returns: "returns",
   gift_cards: "gift_cards",
 };
@@ -1184,6 +1206,7 @@ const ZERO_WORDS: Readonly<Partial<Record<AskIntent, string>>> = {
   audiences: "0 customers in any audience: no sales, repairs or checkouts with a customer have come in.",
   season_plan: "0 sales have come in, so there is no last season to plan from: no plan, not a $0 one.",
   pairings: "0 sales have come in, so nothing is known to sell together yet.",
+  site_funnel: "0 sessions, checkouts and online orders have come in, so there is no funnel yet.",
   returns: "0 returns and 0 units sold in the last 90 days.",
   gift_cards: "0 gift cards sold or spent in the last three years.",
 };
@@ -1217,6 +1240,7 @@ function coveredAnswer(answer: AskAnswer, data: AskData, coverage: FeedCoverage)
     audiences: data.audiences !== undefined,
     season_plan: data.seasonPlan !== undefined,
     pairings: data.pairings !== undefined,
+    site_funnel: data.siteFunnel !== undefined,
     returns: data.returns !== undefined,
     gift_cards: data.giftCards !== undefined,
     awaiting_reply: !data.latestSynced,
@@ -1251,6 +1275,7 @@ function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent
   if (intent === "audiences") return answerAudiences(question, data, period);
   if (intent === "season_plan") return answerSeasonPlan(question, data, period);
   if (intent === "pairings") return answerPairings(question, data, period);
+  if (intent === "site_funnel") return answerSiteFunnel(question, data, period);
   if (intent === "returns") return answerReturns(question, data, period);
   if (intent === "gift_cards") return answerGiftCards(question, data, period);
   if (intent === "custom_funnel") return answerCustomFunnel(question, data, period);

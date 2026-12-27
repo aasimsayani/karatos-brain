@@ -6,6 +6,7 @@ import {
   assertSynthetic,
   assertWritesRefused,
   checkConnectorSync,
+  ga4FunnelRow,
   ga4ItemRow,
   ga4TrafficRow,
   googleAnalyticsDocMock,
@@ -16,6 +17,9 @@ import {
 import {
   ANALYTICS_READONLY_SCOPE,
   GA4_EVENTS,
+  GA4_FUNNEL_BACKFILL_DAYS,
+  GA4_FUNNEL_EVENTS,
+  GA4_FUNNEL_STEPS,
   GA4_MAX_RANGE_DAYS,
   GA4_PAGE_SIZE,
   GA4_REPORTS,
@@ -28,7 +32,10 @@ import {
   ga4Count,
   ga4Day,
   ga4DayMs,
+  ga4Device,
+  ga4FunnelEvent,
   ga4Label,
+  ga4LandingPage,
   ga4Page,
   ga4PageEvents,
   ga4ProductEvent,
@@ -56,11 +63,13 @@ const PAGE_META = { currency: "USD", timeZone: "America/New_York", thresholded: 
 const noSleep = async () => {};
 
 function property(overrides: Partial<GoogleAnalyticsMockData> = {}): GoogleAnalyticsMockData {
-  for (const b of [ga4TrafficRow, ga4ItemRow]) b.reset();
+  for (const b of [ga4TrafficRow, ga4ItemRow, ga4FunnelRow]) b.reset();
   // Four channels on 2026-10-01 and 2026-10-02, and one row on the first day of the two years.
   const traffic = [ga4TrafficRow.one({ date: "20241020" }), ...ga4TrafficRow.many(8)];
   const items = ga4ItemRow.many(3);
-  return { propertyId: PROPERTY, traffic, items, refreshToken: REFRESH, ...overrides };
+  // The five funnel events for desktop and then mobile on 2026-10-01, and a page_view the report's filter leaves out.
+  const funnel = [...ga4FunnelRow.many(10), ga4FunnelRow.one({ eventName: "page_view", sessions: "500" })];
+  return { propertyId: PROPERTY, traffic, items, funnel, refreshToken: REFRESH, ...overrides };
 }
 
 function connector(mock: GoogleAnalyticsMock, overrides: Partial<GoogleAnalyticsConnectorOptions> = {}) {
@@ -82,10 +91,12 @@ async function drain(batches: AsyncIterable<SourceBatch>): Promise<SourceBatch[]
   return out;
 }
 
+/** Each report asked for, as its first metric (or "funnel" for the funnel report) and its range. */
 const ranges = (mock: GoogleAnalyticsMock) =>
   mock.reports.map((r) => {
     const range = (r.dateRanges as { startDate: string; endDate: string }[])[0]!;
-    return `${(r.metrics as { name: string }[])[0]!.name} ${range.startDate}..${range.endDate}`;
+    const funnel = (r.dimensions as { name: string }[]).some((d) => d.name === "eventName");
+    return `${funnel ? "funnel" : (r.metrics as { name: string }[])[0]!.name} ${range.startDate}..${range.endDate}`;
   });
 
 describe("Google Analytics 4 normalizer", () => {
@@ -235,13 +246,78 @@ describe("Google Analytics 4 normalizer", () => {
     expect(ga4PageEvents("traffic", { ...PAGE_META, rows: [trafficRow()], rowCount: 1 }, CTX).map((x) => x.type)).toEqual([GA4_EVENTS.traffic]);
   });
 
+  const funnelRow = (overrides: Record<string, string> = {}) => ({
+    dimensions: { date: "20261001", deviceCategory: "Mobile", sessionDefaultChannelGroup: "Paid Social", sessionSourceMedium: "instagram / paid", landingPage: "/rings/solitaire", eventName: "add_to_cart", ...overrides },
+    metrics: { sessions: "12", engagedSessions: "9", eventCount: "15" },
+  });
+
+  it("turns a funnel row into analytics.funnel_reported with its step, device, channel and landing page", () => {
+    const e = ga4FunnelEvent(funnelRow(), PAGE_META, CTX);
+    expect(e.type).toBe(GA4_EVENTS.funnel);
+    expect(e.occurredAt).toBe("2026-10-01T00:00:00.000Z");
+    expect(e.idempotencyKey).toMatch(/^ga4:funnel:123456789:2026-10-01:[0-9a-f]{12}:[0-9a-f]{16}$/);
+    expect(e.payload).toEqual({
+      propertyId: "ga4:property:123456789",
+      day: "2026-10-01",
+      step: "add_to_cart",
+      device: "mobile",
+      channel: "Paid Social",
+      source: "instagram",
+      medium: "paid",
+      landingPage: "/rings/solitaire",
+      sessions: 12,
+      engagedSessions: 9,
+      events: 15,
+      timeZone: "America/New_York",
+    });
+    expect(ga4FunnelEvent(funnelRow(), { ...PAGE_META, thresholded: true }, CTX).payload.thresholded).toBe(true);
+    expect(Object.entries(GA4_FUNNEL_STEPS).map(([eventName, step]) => ga4FunnelEvent(funnelRow({ eventName }), PAGE_META, CTX).payload.step === step)).toEqual([true, true, true, true, true]);
+    expect(ga4PageEvents("funnel", { ...PAGE_META, rows: [funnelRow()], rowCount: 1 }, CTX).map((x) => x.type)).toEqual([GA4_EVENTS.funnel]);
+  });
+
+  it("keys a funnel row by day and its dimensions, and its numbers by digest", () => {
+    const a = ga4FunnelEvent(funnelRow(), PAGE_META, CTX);
+    const revised = funnelRow();
+    revised.metrics.sessions = "13";
+    const b = ga4FunnelEvent(revised, PAGE_META, CTX);
+    expect(b.idempotencyKey.split(":").slice(0, 5)).toEqual(a.idempotencyKey.split(":").slice(0, 5));
+    expect(b.idempotencyKey).not.toBe(a.idempotencyKey);
+    for (const change of [{ deviceCategory: "desktop" }, { sessionDefaultChannelGroup: "Email" }, { sessionSourceMedium: "instagram / social" }, { sessionSourceMedium: "facebook / paid" }, { landingPage: "/" }, { eventName: "purchase" }]) {
+      expect(ga4FunnelEvent(funnelRow(change), PAGE_META, CTX).idempotencyKey.split(":")[4], JSON.stringify(change)).not.toBe(a.idempotencyKey.split(":")[4]);
+    }
+    expect(ga4FunnelEvent(funnelRow(), PAGE_META, { ...CTX, receivedAt: "2026-10-22T00:00:00.000Z" }).idempotencyKey).toBe(a.idempotencyKey);
+  });
+
+  it("leaves a funnel row for an event it didn't ask for, or an unreadable day, undated so it is dead-lettered", () => {
+    for (const eventName of ["page_view", "Purchase", "toString", ""]) {
+      const e = ga4FunnelEvent(funnelRow({ eventName }), PAGE_META, CTX);
+      expect(e.occurredAt, eventName).toBeUndefined();
+      expect(e.payload, eventName).not.toHaveProperty("step");
+    }
+    expect(ga4FunnelEvent(funnelRow({ date: "(other)" }), PAGE_META, CTX).occurredAt).toBeUndefined();
+  });
+
+  it("keeps a landing page's path short, drops one holding an @, and lowercases the device", () => {
+    expect(ga4LandingPage("/rings")).toBe("/rings");
+    expect(ga4LandingPage("/" + "x".repeat(300))).toHaveLength(200);
+    for (const bad of ["/unsubscribe/customer1@example.test", "", "  ", undefined, 7]) expect(ga4LandingPage(bad)).toBe("(not set)");
+    expect(ga4Device("Desktop")).toBe("desktop");
+    expect(ga4Device("smart tv")).toBe("smart tv");
+    expect(ga4Device("")).toBe("(not set)");
+    // GA4's device categories are short: a label is kept to its first 40 characters.
+    expect(ga4Device("x".repeat(45))).toBe("x".repeat(40));
+    const tagged = ga4FunnelEvent(funnelRow({ landingPage: "/thanks?email=customer1@example.test" }), PAGE_META, CTX);
+    expect(tagged.payload.landingPage).toBe("(not set)");
+    expect(JSON.stringify(tagged)).not.toContain("@");
+  });
+
   it("builds fixtures that look synthetic", () => {
     assertSynthetic(property());
   });
 });
 
 describe("Google Analytics 4 client", () => {
-  it("builds a runReport body only from the two fixed reports, a checked range and offset", () => {
+  it("builds a runReport body only from the three fixed reports, a checked range and offset", () => {
     expect(ga4ReportBody({ report: "traffic", startDate: "2026-10-01", endDate: "2026-10-31", offset: 10_000 })).toEqual({
       dateRanges: [{ startDate: "2026-10-01", endDate: "2026-10-31" }],
       dimensions: [{ name: "date" }, { name: "sessionDefaultChannelGroup" }, { name: "sessionSourceMedium" }],
@@ -252,10 +328,24 @@ describe("Google Analytics 4 client", () => {
       keepEmptyRows: false,
     });
     expect(ga4ReportBody({ report: "products", startDate: "2026-10-01", endDate: "2026-10-01", offset: 0 }).dimensions).toEqual([{ name: "date" }, { name: "itemId" }, { name: "itemName" }]);
+    expect(ga4ReportBody({ report: "traffic", startDate: "2026-10-01", endDate: "2026-10-01", offset: 0 })).not.toHaveProperty("dimensionFilter");
+    expect(ga4ReportBody({ report: "products", startDate: "2026-10-01", endDate: "2026-10-01", offset: 0 })).not.toHaveProperty("dimensionFilter");
+    // The funnel report: sessions by day, device, channel, source / medium, landing page and event, filtered to the five events.
+    expect(ga4ReportBody({ report: "funnel", startDate: "2026-10-01", endDate: "2026-10-31", offset: 0 })).toEqual({
+      dateRanges: [{ startDate: "2026-10-01", endDate: "2026-10-31" }],
+      dimensions: ["date", "deviceCategory", "sessionDefaultChannelGroup", "sessionSourceMedium", "landingPage", "eventName"].map((name) => ({ name })),
+      metrics: [{ name: "sessions" }, { name: "engagedSessions" }, { name: "eventCount" }],
+      dimensionFilter: { filter: { fieldName: "eventName", inListFilter: { values: ["session_start", "view_item", "add_to_cart", "begin_checkout", "purchase"], caseSensitive: true } } },
+      orderBys: ["date", "deviceCategory", "sessionDefaultChannelGroup", "sessionSourceMedium", "landingPage", "eventName"].map((dimensionName) => ({ dimension: { dimensionName } })),
+      limit: String(GA4_PAGE_SIZE),
+      offset: "0",
+      keepEmptyRows: false,
+    });
+    expect(GA4_FUNNEL_EVENTS).toEqual(Object.keys(GA4_FUNNEL_STEPS));
     const ok = { report: "traffic" as const, startDate: "2026-10-01", endDate: "2026-10-02", offset: 0 };
     const bad: [unknown, string][] = [
-      [{ ...ok, report: "audience" }, "only reads its two listed reports"],
-      [{ ...ok, report: "toString" }, "only reads its two listed reports"],
+      [{ ...ok, report: "audience" }, "only reads its three listed reports"],
+      [{ ...ok, report: "toString" }, "only reads its three listed reports"],
       [{ ...ok, dimensionFilter: {} }, "doesn't take dimensionFilter"],
       [{ ...ok, startDate: "2026-02-30" }, "YYYY-MM-DD"],
       [{ ...ok, endDate: "today" }, "YYYY-MM-DD"],
@@ -427,6 +517,47 @@ describe("Google Analytics 4 client", () => {
     expect(e3.reason).toHaveLength(40);
   });
 
+  it("reads the funnel through the mock's documented filter, which turns down any other filter shape", async () => {
+    const mock = googleAnalyticsDocMock(property());
+    const client = googleAnalyticsClient({ clientId: "id", clientSecret: CLIENT_SECRET, tokens: memoryTokenStore(REFRESH), propertyId: PROPERTY, fetch: mock.fetch, sleep: noSleep });
+    const page = ga4Page("funnel", await client.runReport({ report: "funnel", startDate: "2026-10-01", endDate: "2026-10-01", offset: 0 }));
+    expect(page.rows.map((r) => r.dimensions.eventName)).not.toContain("page_view");
+    expect(page.rows).toHaveLength(10);
+    const body = ga4ReportBody({ report: "funnel", startDate: "2026-10-01", endDate: "2026-10-01", offset: 0 });
+    const send = (dimensionFilter: unknown) =>
+      mock.fetch(RUN_URL, { method: "POST", headers: { authorization: "Bearer AT-TEST-1", "content-type": "application/json" }, body: JSON.stringify({ ...body, dimensionFilter }) });
+    for (const bad of [{}, { filter: { fieldName: "pagePath", inListFilter: { values: ["purchase"] } } }, { filter: { fieldName: "eventName", inListFilter: { values: [] } } }, { filter: { fieldName: "eventName", stringFilter: { value: "purchase" } } }]) {
+      expect((await send(bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    // Without caseSensitive, the mock matches regardless of case, as the FilterExpression page says.
+    const loose = (await (await send({ filter: { fieldName: "eventName", inListFilter: { values: ["PURCHASE"] } } })).json()) as { rows: unknown[] };
+    expect(loose.rows).toHaveLength(2);
+    const exact = (await (await send({ filter: { fieldName: "eventName", inListFilter: { values: ["PURCHASE"], caseSensitive: true } } })).json()) as { rows?: unknown[] };
+    expect(exact.rows ?? []).toHaveLength(0);
+    // A report with no metrics is GA4's 400 INVALID_ARGUMENT, whatever its dimensions.
+    const noMetrics = await mock.fetch(RUN_URL, { method: "POST", headers: { authorization: "Bearer AT-TEST-1", "content-type": "application/json" }, body: JSON.stringify({ ...body, metrics: [] }) });
+    expect([noMetrics.status, ((await noMetrics.json()) as { error: { status: string } }).error.status]).toEqual([400, "INVALID_ARGUMENT"]);
+  });
+
+  it("builds the test kit's funnel rows: the five events, desktop then mobile, each round's sessions a multiple of the first", () => {
+    ga4FunnelRow.reset();
+    const rows = ga4FunnelRow.many(10);
+    expect(rows.map((r) => [r.date, r.deviceCategory, r.eventName, r.sessions, r.engagedSessions, r.eventCount])).toEqual([
+      ["20261001", "desktop", "session_start", "100", "50", "100"],
+      ["20261001", "desktop", "view_item", "40", "20", "41"],
+      ["20261001", "desktop", "add_to_cart", "10", "5", "12"],
+      ["20261001", "desktop", "begin_checkout", "6", "3", "9"],
+      ["20261001", "desktop", "purchase", "3", "2", "7"],
+      ["20261001", "mobile", "session_start", "200", "100", "200"],
+      ["20261001", "mobile", "view_item", "80", "40", "81"],
+      ["20261001", "mobile", "add_to_cart", "20", "10", "22"],
+      ["20261001", "mobile", "begin_checkout", "12", "6", "15"],
+      ["20261001", "mobile", "purchase", "6", "3", "10"],
+    ]);
+    expect(ga4FunnelRow.one()).toMatchObject({ deviceCategory: "desktop", eventName: "session_start", sessions: "300" });
+    ga4FunnelRow.reset();
+  });
+
   it("checks a report before any request is sent", async () => {
     const mock = googleAnalyticsDocMock(property());
     const client = googleAnalyticsClient({ clientId: "id", clientSecret: CLIENT_SECRET, tokens: memoryTokenStore(REFRESH), propertyId: PROPERTY, fetch: mock.fetch, sleep: noSleep });
@@ -437,25 +568,28 @@ describe("Google Analytics 4 client", () => {
 
 describe("Google Analytics 4 connector", () => {
   it("passes every runSync scenario: full import, replay, resume and retry", async () => {
-    const result = await checkConnectorSync({ makeConnector: () => connector(googleAnalyticsDocMock(property())), expected: { ingested: 12 } });
-    expect(result.full.batches).toBe(2 * 24);
+    const result = await checkConnectorSync({ makeConnector: () => connector(googleAnalyticsDocMock(property())), expected: { ingested: 22 } });
+    expect(result.full.batches).toBe(3 * 24);
     expect(parseGa4Cursor(result.full.cursor)).toMatchObject({ pass: "historical", step: "done", from: "2024-10-20", until: "2026-10-20" });
   });
 
-  it("reads two years of traffic and then products in 31-day windows, up to today", async () => {
+  it("reads two years of traffic, then products, then the funnel in 31-day windows, up to today", async () => {
     const mock = googleAnalyticsDocMock(property());
     const { memory, pipeline } = testPipeline();
     const report = await runSync({ connector: connector(mock), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
-    expect(report.ingested).toBe(12);
+    expect(report.ingested).toBe(22);
+    expect(report.deadLettered).toBe(0);
     const read = ranges(mock);
-    expect(read).toHaveLength(48);
+    expect(read).toHaveLength(72);
     expect(read[0]).toBe("sessions 2024-10-20..2024-11-19");
     expect(read[1]).toBe("sessions 2024-11-20..2024-12-20");
     expect(read[23]).toMatch(/^sessions 2026-\d{2}-\d{2}\.\.2026-10-20$/);
     expect(read[24]).toBe("itemsViewed 2024-10-20..2024-11-19");
     expect(read[47]).toMatch(/^itemsViewed 2026-\d{2}-\d{2}\.\.2026-10-20$/);
+    expect(read[48]).toBe("funnel 2024-10-20..2024-11-19");
+    expect(read[71]).toMatch(/^funnel 2026-\d{2}-\d{2}\.\.2026-10-20$/);
     // Every day read once per report, with no gap or overlap between windows.
-    for (const half of [read.slice(0, 24), read.slice(24)]) {
+    for (const half of [read.slice(0, 24), read.slice(24, 48), read.slice(48)]) {
       for (let i = 1; i < half.length; i++) {
         const prevEnd = half[i - 1]!.split("..")[1]!;
         const start = half[i]!.split(" ")[1]!.split("..")[0]!;
@@ -465,6 +599,18 @@ describe("Google Analytics 4 connector", () => {
     const types = memory.events.map((e) => e.type);
     expect(types.filter((t) => t === GA4_EVENTS.traffic)).toHaveLength(9);
     expect(types.filter((t) => t === GA4_EVENTS.products)).toHaveLength(3);
+    // The page_view row is left out by the report's own filter, so it is never stored.
+    const funnel = memory.events.filter((e) => e.type === GA4_EVENTS.funnel);
+    const seen = funnel.map((e) => {
+      const p = e.payload as { device: string; step: string; sessions: number };
+      return `${p.device} ${p.step} ${p.sessions}`;
+    });
+    expect(seen.sort()).toEqual(
+      [
+        "desktop sessions 100", "desktop product_view 40", "desktop add_to_cart 10", "desktop checkout 6", "desktop purchase 3",
+        "mobile sessions 200", "mobile product_view 80", "mobile add_to_cart 20", "mobile checkout 12", "mobile purchase 6",
+      ].sort(),
+    );
     expect(memory.events.every((e) => e.source === "google_analytics")).toBe(true);
   });
 
@@ -473,7 +619,7 @@ describe("Google Analytics 4 connector", () => {
     const batches = await drain(connector(mock).historicalImport({ organizationId: TEST_ORG, cursor: null }));
     const last = mock.reports.filter((r) => {
       const range = (r.dateRanges as { startDate: string; endDate: string }[])[0]!;
-      return range.startDate <= "2026-10-01" && range.endDate >= "2026-10-01" && (r.metrics as { name: string }[])[0]!.name === "sessions";
+      return range.startDate <= "2026-10-01" && range.endDate >= "2026-10-01" && ranges({ reports: [r] } as GoogleAnalyticsMock)[0]!.startsWith("sessions ");
     });
     expect(last.map((r) => r.offset)).toEqual(["0", "3", "6"]);
     expect(batches.flatMap((b) => b.events).filter((e) => (e as { type: string }).type === GA4_EVENTS.traffic)).toHaveLength(9);
@@ -489,8 +635,8 @@ describe("Google Analytics 4 connector", () => {
       },
     };
     const batches = await drain(connector(googleAnalyticsDocMock(property()), { client: client as never }).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
-    expect(queries.map((q) => `${q.report} ${q.offset}`)).toEqual(["traffic 0", "products 0"]);
-    expect(batches).toHaveLength(2);
+    expect(queries.map((q) => `${q.report} ${q.offset}`)).toEqual(["traffic 0", "products 0", "funnel 0"]);
+    expect(batches).toHaveLength(3);
   });
 
   it("reads again from three days before the last day it read, storing revised rows as new versions", async () => {
@@ -500,36 +646,68 @@ describe("Google Analytics 4 connector", () => {
     let now = new Date("2026-10-04T12:00:00Z");
     const c = connector(mock, { now: () => now });
     await runSync({ connector: c, mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
-    expect(ranges(mock)).toEqual(["sessions 2026-10-01..2026-10-04", "itemsViewed 2026-10-01..2026-10-04"]);
+    expect(ranges(mock)).toEqual(["sessions 2026-10-01..2026-10-04", "itemsViewed 2026-10-01..2026-10-04", "funnel 2026-10-01..2026-10-04"]);
     mock.reports.length = 0;
     // A late hit revises one row; nothing else changes.
     data.traffic[1]!.sessions = "11";
     now = new Date("2026-10-06T12:00:00Z");
     const report = await runSync({ connector: c, mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
-    expect(ranges(mock)).toEqual(["sessions 2026-10-01..2026-10-06", "itemsViewed 2026-10-01..2026-10-06"]);
+    expect(ranges(mock)).toEqual(["sessions 2026-10-01..2026-10-06", "itemsViewed 2026-10-01..2026-10-06", "funnel 2026-10-01..2026-10-06"]);
     expect(report.ingested).toBe(1);
-    expect(report.duplicates).toBe(10);
+    expect(report.duplicates).toBe(20);
     expect(GA4_REVISIT_DAYS).toBe(3);
   });
 
   it("starts an incremental sync with no checkpoint three days back", async () => {
     const mock = googleAnalyticsDocMock(property());
     await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: null }));
-    expect(ranges(mock)).toEqual(["sessions 2026-10-17..2026-10-20", "itemsViewed 2026-10-17..2026-10-20"]);
+    expect(ranges(mock)).toEqual(["sessions 2026-10-17..2026-10-20", "itemsViewed 2026-10-17..2026-10-20", "funnel 2026-10-17..2026-10-20"]);
   });
 
   it("resumes an unfinished pass from its checkpoint, and keeps a finished import finished", async () => {
     const mock = googleAnalyticsDocMock(property());
-    const mid: Ga4Cursor = { pass: "incremental", step: "products", from: "2026-10-01", until: "2026-10-20", windowStart: "2026-10-01", offset: 0 };
+    const mid: Ga4Cursor = { pass: "incremental", step: "products", from: "2026-10-01", until: "2026-10-20", windowStart: "2026-10-01", offset: 0, funnelFrom: "2026-10-01" };
     await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(mid) }));
-    expect(ranges(mock)).toEqual(["itemsViewed 2026-10-01..2026-10-20"]);
+    expect(ranges(mock)).toEqual(["itemsViewed 2026-10-01..2026-10-20", "funnel 2026-10-01..2026-10-20"]);
     mock.reports.length = 0;
     const done: Ga4Cursor = { ...mid, pass: "historical", step: "done" };
     expect(await drain(connector(mock).historicalImport({ organizationId: TEST_ORG, cursor: JSON.stringify(done) }))).toEqual([]);
     expect(mock.reports).toEqual([]);
     // An incremental sync after a finished import reads from three days before its last day.
     await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify({ ...done, until: "2026-10-15" }) }));
-    expect(ranges(mock)[0]).toBe("sessions 2026-10-12..2026-10-20");
+    expect(ranges(mock)).toEqual(["sessions 2026-10-12..2026-10-20", "itemsViewed 2026-10-12..2026-10-20", "funnel 2026-10-12..2026-10-20"]);
+  });
+
+  it("reads the funnel's history once, on the first pass after a checkpoint saved before the funnel report", async () => {
+    const mock = googleAnalyticsDocMock(property());
+    // A finished import from before the funnel report: no funnelFrom.
+    const old = { pass: "historical", step: "done", from: "2024-10-20", until: "2026-10-15", windowStart: "2024-10-20", offset: 0 };
+    const batches = await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(old) }));
+    expect(GA4_FUNNEL_BACKFILL_DAYS).toBe(240);
+    // 240 days before 2026-10-20 is 2026-02-22: eight 31-day windows of the funnel, while traffic and products read from the 12th.
+    const read = ranges(mock);
+    expect(read.slice(0, 2)).toEqual(["sessions 2026-10-12..2026-10-20", "itemsViewed 2026-10-12..2026-10-20"]);
+    expect(read.slice(2)).toEqual([
+      "funnel 2026-02-22..2026-03-24",
+      "funnel 2026-03-25..2026-04-24",
+      "funnel 2026-04-25..2026-05-25",
+      "funnel 2026-05-26..2026-06-25",
+      "funnel 2026-06-26..2026-07-26",
+      "funnel 2026-07-27..2026-08-26",
+      "funnel 2026-08-27..2026-09-26",
+      "funnel 2026-09-27..2026-10-20",
+    ]);
+    const last = parseGa4Cursor(batches.at(-1)!.cursor)!;
+    expect(last).toMatchObject({ pass: "incremental", step: "done", from: "2026-10-12", funnelFrom: "2026-02-22" });
+    // The next pass has a funnelFrom, so it reads the funnel from the same day as the rest.
+    mock.reports.length = 0;
+    await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(last) }));
+    expect(ranges(mock)).toEqual(["sessions 2026-10-17..2026-10-20", "itemsViewed 2026-10-17..2026-10-20", "funnel 2026-10-17..2026-10-20"]);
+    // A resumed backfill keeps reading the funnel from its own first day.
+    mock.reports.length = 0;
+    const mid: Ga4Cursor = { pass: "incremental", step: "funnel", from: "2026-10-12", until: "2026-10-20", windowStart: "2026-09-27", offset: 0, funnelFrom: "2026-02-22" };
+    await drain(connector(mock).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(mid) }));
+    expect(ranges(mock)).toEqual(["funnel 2026-09-27..2026-10-20"]);
   });
 
   it("dead-letters a row with an unreadable day and stores the rest", async () => {
@@ -546,6 +724,13 @@ describe("Google Analytics 4 connector", () => {
     expect(parseGa4Cursor(null)).toBeNull();
     const ok: Ga4Cursor = { pass: "historical", step: "traffic", from: "2024-10-20", until: "2026-10-20", windowStart: "2025-01-01", offset: 0 };
     expect(parseGa4Cursor(JSON.stringify(ok))).toEqual(ok);
+    // A backfilling pass reads the funnel from before the pass's own first day.
+    const backfill: Ga4Cursor = { ...ok, step: "funnel", funnelFrom: "2024-06-01", windowStart: "2024-06-01" };
+    expect(parseGa4Cursor(JSON.stringify(backfill))).toEqual(backfill);
+    expect(parseGa4Cursor(JSON.stringify({ ...ok, funnelFrom: "2024-10-20" }))).toEqual({ ...ok, funnelFrom: "2024-10-20" });
+    // A pass of one day, the funnel's first day the same.
+    const oneDay: Ga4Cursor = { ...ok, from: "2026-10-20", until: "2026-10-20", windowStart: "2026-10-20", funnelFrom: "2026-10-20" };
+    expect(parseGa4Cursor(JSON.stringify(oneDay))).toEqual(oneDay);
     const bad: unknown[] = [
       null,
       {},
@@ -559,6 +744,12 @@ describe("Google Analytics 4 connector", () => {
       { ...ok, windowStart: "2026-10-21" },
       { ...ok, offset: -1 },
       { ...ok, offset: "0" },
+      { ...ok, funnelFrom: "2024-13-01" },
+      { ...ok, funnelFrom: "2026-10-21" },
+      // The funnel's first day is never after the pass's.
+      { ...ok, funnelFrom: "2024-10-21" },
+      { ...ok, step: "funnel", funnelFrom: "2024-06-01", windowStart: "2024-05-31" },
+      { ...ok, step: "funnel", windowStart: "2024-10-19" },
     ];
     for (const c of bad) expect(() => parseGa4Cursor(JSON.stringify(c)), JSON.stringify(c)).toThrow("not in the expected shape");
   });
@@ -571,14 +762,17 @@ describe("Google Analytics 4 connector", () => {
     expect(await assertWritesRefused(c)).toEqual([]);
   });
 
-  it("never asks GA4 for anything but the two fixed reports", async () => {
+  it("never asks GA4 for anything but the three fixed reports, and filters only the funnel's events", async () => {
     const mock = googleAnalyticsDocMock(property());
     await drain(connector(mock).historicalImport({ organizationId: TEST_ORG, cursor: null }));
     for (const r of mock.reports) {
-      expect(Object.keys(r).sort()).toEqual(["dateRanges", "dimensions", "keepEmptyRows", "limit", "metrics", "offset", "orderBys"]);
       const dims = (r.dimensions as { name: string }[]).map((d) => d.name);
-      expect([GA4_REPORTS.traffic.dimensions, GA4_REPORTS.products.dimensions].map((d) => JSON.stringify(d))).toContain(JSON.stringify(dims));
+      const funnel = JSON.stringify(dims) === JSON.stringify(GA4_REPORTS.funnel.dimensions);
+      expect(Object.keys(r).sort()).toEqual(["dateRanges", "dimensions", ...(funnel ? ["dimensionFilter"] : []), "keepEmptyRows", "limit", "metrics", "offset", "orderBys"].sort());
+      expect([GA4_REPORTS.traffic.dimensions, GA4_REPORTS.products.dimensions, GA4_REPORTS.funnel.dimensions].map((d) => JSON.stringify(d))).toContain(JSON.stringify(dims));
+      if (funnel) expect(r.dimensionFilter).toEqual({ filter: { fieldName: "eventName", inListFilter: { values: [...GA4_FUNNEL_EVENTS], caseSensitive: true } } });
     }
+    expect(new Set(mock.reports.map((r) => JSON.stringify(r.dimensions))).size).toBe(3);
     expect(new Set(mock.fetch.calls.map((c) => `${c.method} ${c.url}`))).toEqual(new Set(["POST https://oauth2.googleapis.com/token", `POST ${RUN_URL}`]));
   });
 });

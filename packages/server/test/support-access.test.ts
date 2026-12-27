@@ -426,6 +426,7 @@ describe("GET /v1/support/status", () => {
         SEASON_SHIP_DAYS: { value: 5, default: 5, isDefault: true },
         PAIRING_MIN_ORDERS: { value: 5, default: 5, isDefault: true },
         PAIRING_WINDOW_DAYS: { value: 365, default: 365, isDefault: true },
+        FUNNEL_DROP_ALERT_PERCENT: { value: 25, default: 25, isDefault: true },
         MONEY_RESULT_DAYS: { value: 14, default: 14, isDefault: true },
         RETURN_RATE_ALERT_PERCENT: { value: 100, default: 100, isDefault: true },
         GIFT_CARD_NUDGE_DAYS: { value: 30, default: 30, isDefault: true },

@@ -35,6 +35,7 @@ import type { GiftCardDeskService } from "./gift-cards.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
+import { coverSiteFunnel, type SiteFunnelService } from "./site-funnel.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -190,6 +191,14 @@ export interface BrainAppOptions {
    * /v1/ask. Instance key only; nothing is listed, linked or sent. Without it the route answers 503. See docs/pairings.md.
    */
   pairings?: PairingsService;
+  /**
+   * The website funnel at GET /v1/funnel: sessions, product views, adds to cart, checkouts started and purchases over 7,
+   * 28 and 90 days against the period before, with splits by device, channel, source, landing page and product, the
+   * diagnosis rules and each fix's value; the brief's section (Mondays, and days a step drops past the alert), the money
+   * list's funnel_fix entries and "where are we losing online shoppers?" in /v1/ask. Instance key only; nothing is
+   * changed or sent. Without it the route answers 503. See docs/website-funnel.md.
+   */
+  siteFunnel?: SiteFunnelService;
   /**
    * The returns desk at GET /v1/returns, a Returns section in the daily brief (when there are open returns or a
    * hotspot), the money list's return_save and return_hotspot entries and "how are returns?" in /v1/ask. Read-only:
@@ -737,6 +746,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/season$/, async (_req, _params, url) => [200, await ops.season(url.searchParams.get("event"))]],
     // Instance key only: it is worked out from the store's own sales, catalog and stock.
     ["GET", /^\/v1\/pairings$/, async () => [200, await ops.pairings()]],
+    // Instance key only: it is worked out from the store's own analytics, checkouts and orders.
+    ["GET", /^\/v1\/funnel$/, async () => [200, await ops.siteFunnel()]],
     ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
@@ -882,6 +893,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.audiences ? { audienceReport: () => options.audiences!.report() } : {}),
     ...(options.season ? { seasonPlanReport: (question: string) => options.season!.forQuestion(question) } : {}),
     ...(options.pairings ? { pairingsReport: (question: string) => options.pairings!.forQuestion(question) } : {}),
+    ...(options.siteFunnel ? { siteFunnelReport: () => options.siteFunnel!.report() } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
     ...(options.giftCards ? { giftCardsReport: () => options.giftCards!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
@@ -950,6 +962,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.audiences ? { audiences: (day: string) => options.audiences!.brief(day) } : {}),
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
+          ...(options.siteFunnel ? { siteFunnel: (day: string) => options.siteFunnel!.brief(day) } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
           ...(options.giftCards ? { giftCards: () => options.giftCards!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
@@ -1097,6 +1110,16 @@ export function brainOperations(options: BrainAppOptions) {
      * and rate, cross-sells with their value, partners out of stock and the ready-for-the-next-piece segment. Withheld,
      * never 0, when no sales system is connected; the stock flags when no stock system is. Read-only.
      */
+    /**
+     * The website funnel: each step's count and conversion over 7, 28 and 90 days against the period before, the splits,
+     * the rules with their evidence and each fix's value with its formula. Each step not fed says what is missing, never
+     * 0; withheld as a whole when neither Google Analytics nor a website store is connected. Read-only.
+     */
+    async siteFunnel() {
+      if (!options.siteFunnel) throw new HttpError(503, "the website funnel isn't set up on this instance");
+      const [report, coverage] = await Promise.all([options.siteFunnel.report(), feed("funnel")]);
+      return { funnel: coverReport(coverSiteFunnel(report, coverage), coverage, COVERAGE_ZERO_TEXT.siteFunnel), ...(coverage ? { coverage } : {}) };
+    },
     async pairings() {
       if (!options.pairings) throw new HttpError(503, "pairings aren't set up on this instance");
       const [report, coverage, catalog] = await Promise.all([options.pairings.report(), feed("sales"), feed("catalog")]);
@@ -1164,7 +1187,11 @@ export function brainOperations(options: BrainAppOptions) {
       if (!/^\d{1,4}$/.test(rawDays ?? "0") || days < THRESHOLD_MIN_DAYS || days > THRESHOLD_MAX_DAYS) {
         throw new HttpError(400, `days must be a whole number from ${THRESHOLD_MIN_DAYS} to ${THRESHOLD_MAX_DAYS}`);
       }
-      const settings = options.moneyResults ? { ...options.thresholds, moneyResultLags: (from: string, to: string) => options.moneyResults!.lags(from, to) } : options.thresholds;
+      const settings = {
+        ...options.thresholds,
+        ...(options.moneyResults ? { moneyResultLags: (from: string, to: string) => options.moneyResults!.lags(from, to) } : {}),
+        ...(options.siteFunnel ? { funnelDropAlertPercent: options.thresholds.funnelDropAlertPercent ?? options.siteFunnel.settings.dropAlertPercent, funnelWeeklyDrops: (fromDay: string, toDay: string, from: string, to: string) => options.siteFunnel!.weeklyDrops(fromDay, toDay, from, to) } : {}),
+      };
       return { thresholds: await readThresholdSuggestions(options.memory, options.organizationId, settings, now().toISOString(), days) };
     },
     /**

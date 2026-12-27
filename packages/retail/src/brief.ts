@@ -10,6 +10,7 @@ import type { BriefGiftCards } from "./gift-cards.js";
 import type { BriefAudiences } from "./audiences.js";
 import type { BriefSeasonPlan } from "./season-plan.js";
 import type { BriefPairings } from "./pairings.js";
+import type { BriefSiteFunnel } from "./site-funnel.js";
 import type { BriefMoneyResults } from "./money-results.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
@@ -236,6 +237,8 @@ export interface DailyBriefInput {
   season?: BriefSeasonPlan;
   /** On Mondays, the top pair, the top cross-sell and the customers ready for the next piece (see pairings.ts); absent otherwise. */
   pairings?: BriefPairings;
+  /** The website funnel: weekly on Mondays, and on other days when a step's 7-day conversion fell past FUNNEL_DROP_ALERT_PERCENT (see site-funnel.ts); absent otherwise. */
+  siteFunnel?: BriefSiteFunnel;
   /** Money list results' weekly "What the money list brought in" (see money-results.ts); absent when it isn't the week's first open day or nothing came of the week. */
   moneyResults?: BriefMoneyResults;
   /** The returns desk's Returns section (see returns-desk.ts); absent when there is no open return and no hotspot. */
@@ -398,6 +401,8 @@ export interface DailyBrief {
   season?: BriefSeasonPlan | null;
   /** On Mondays, what sells together: the top pair, the top cross-sell and the follow-on segment. Null when sales aren't connected. */
   pairings?: BriefPairings | null;
+  /** Where website shoppers drop off: weekly on Mondays, daily while a step is down past the alert. Null when neither Google Analytics nor a website store is connected. */
+  siteFunnel?: BriefSiteFunnel | null;
   /**
    * What is in the case but not on the website, and what the website lists wrongly. Shown only when both a website store
    * and a point of sale or inventory system are connected and synced: it is a comparison of the two, so with one
@@ -750,6 +755,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   withheld("Season plan", "sales", brief.season);
   if (brief.pairings) lines.push("", "Pairings this week", brief.pairings.text);
   withheld("Pairings this week", "sales", brief.pairings);
+  if (brief.siteFunnel) lines.push("", brief.siteFunnel.kind === "weekly" ? "Website funnel this week" : "Website funnel alert", brief.siteFunnel.text);
+  withheld("Website funnel", "funnel", brief.siteFunnel);
   lines.push("", "Unusual");
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
@@ -841,6 +848,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("season", gate("sales", input.season)),
     // Only on the days it has a section (Mondays): not a "not connected" line every morning.
     ...withSection("pairings", input.pairings === undefined ? undefined : gate("sales", input.pairings)),
+    // Only on the days it has a section (Mondays, or a drop past the alert): not a "not connected" line every morning.
+    ...withSection("siteFunnel", input.siteFunnel === undefined ? undefined : gate("funnel", input.siteFunnel)),
     ...(cov ? { coverage: cov } : {}),
   };
   return { ...brief, text: render(brief) };

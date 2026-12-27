@@ -11,6 +11,7 @@ import { APPOINTMENT_EVENT_TYPES } from "./appointment-desk.js";
 import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, AUDIENCE_PRODUCT_TYPES, AUDIENCE_RETURN_TYPES, AUDIENCE_SEND_TYPES, AUDIENCE_TICKET_TYPES } from "./audiences.js";
 import { MONEY_RESULT_EVENT_TYPES } from "./money-results.js";
 import { PAIRING_CATALOG_TYPES, PAIRING_SALE_TYPES } from "./pairings.js";
+import { FUNNEL_ANALYTICS_TYPES, FUNNEL_CATALOG_TYPES, FUNNEL_CHECKOUT_TYPES, FUNNEL_PRODUCT_TYPES, FUNNEL_SALE_TYPES } from "./site-funnel.js";
 import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_TYPES } from "./season-plan.js";
 import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./returns-desk.js";
 import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
@@ -30,6 +31,9 @@ import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
  * audiences three years of the catalog and consent changes and 104 days of campaign sends,
  * pairings PAIRING_WINDOW_DAYS (up to three years) of sales with their lines, channel and keyed customer reference
  * and the catalog and stock that place each piece in its category and say whether its partner is in stock,
+ * the website funnel 182 days of GA4 funnel rows (sessions by day, device, channel, source / medium, landing page and
+ * step, never a visitor) and item rows, the website store's abandoned checkouts and online orders, and the catalog's
+ * listing flags,
  * the season plan last year's window around the next peak and its 56-day baseline (sales with their lines and
  * channel, the catalog and stock to place and check each top mover, ad rows and email campaigns), and money list results the orders, deals, reviews, bookings and listings an
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
@@ -129,6 +133,9 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "checkout.abandoned": ["checkoutId", "createdAt", "completedAt", "customerId", "totalCents", { field: "lines", fields: ["sku", "quantity"] }],
   // Sales pace's pieces added to carts, product performance and views: each item's day on its property, at its latest version.
   "analytics.product_views_reported": ["propertyId", "day", "itemId", "itemName", "views", "addedToCart", "purchased", "revenueCents", "thresholded"],
+  // The website funnel: each GA4 funnel row's day, step and dimensions (device, channel, source / medium, landing page
+  // path, already cut short and cleared of anything with an @ by the connector) and its counts. Aggregates only.
+  "analytics.funnel_reported": ["propertyId", "day", "step", "device", "channel", "source", "medium", "landingPage", "sessions", "engagedSessions", "thresholded"],
   // The money list's CRM deals.
   "crm.deal_updated": ["dealId", "amountCents", "currency", "stage", "closeDate", "contactIds"],
   // Marketing return, views and thresholds: ad rows, analytics rows and email campaigns.
@@ -203,6 +210,11 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...MONEY_RESULT_EVENT_TYPES,
     ...PAIRING_SALE_TYPES,
     ...PAIRING_CATALOG_TYPES,
+    ...FUNNEL_ANALYTICS_TYPES,
+    ...FUNNEL_PRODUCT_TYPES,
+    ...FUNNEL_CHECKOUT_TYPES,
+    ...FUNNEL_SALE_TYPES,
+    ...FUNNEL_CATALOG_TYPES,
     ...SEASON_SALE_TYPES,
     ...SEASON_CATALOG_TYPES,
     ...SEASON_AD_TYPES,
