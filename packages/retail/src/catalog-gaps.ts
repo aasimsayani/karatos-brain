@@ -592,6 +592,45 @@ export function catalogStanding(input: { generatedAt: string; catalog: PaceRead;
   return { pieces, websites: [...websites].sort(), stockSystems: [...stockSystems].sort() };
 }
 
+/** A listing's own gaps: no photos, no price (or $0), no description. The website funnel reads them too. */
+function listingGapReasons(l: Pick<Listing, "imageCount" | "priceCents" | "described">): CatalogGapReason[] {
+  const reasons: CatalogGapReason[] = [];
+  if (l.imageCount === 0) reasons.push("no_image");
+  if (l.priceCents !== undefined && (l.priceCents === null || l.priceCents === 0)) reasons.push("no_price");
+  if (l.described === false) reasons.push("no_description");
+  return reasons;
+}
+
+/** A website listing's flags, as catalog gaps reads them: what the listing lacks that a shopper looks for. */
+export interface CatalogListingFlags {
+  sku: string;
+  title: string | null;
+  system: string;
+  live: boolean;
+  /** no_image, no_price and no_description, as catalog gaps flags a listing with gaps. Empty when it has all three. */
+  reasons: Extract<CatalogGapReason, "no_image" | "no_price" | "no_description">[];
+  eventIds: string[];
+}
+
+/**
+ * Each website listing's flags by its SKU's matching key (stockSkuKey): the best listing (live first, then the latest)
+ * with the same photo, price and description checks catalog gaps makes, for reports that ask why a piece doesn't sell
+ * online (the website funnel). Empty when no website catalog has synced.
+ */
+export function catalogListingFlags(input: { generatedAt: string; catalog: PaceRead }): Map<string, CatalogListingFlags> {
+  const now = Date.parse(input.generatedAt);
+  if (Number.isNaN(now)) throw new RangeError("generatedAt must be a time");
+  const { web } = readCatalog(input.catalog.events, now);
+  const out = new Map<string, CatalogListingFlags>();
+  for (const [key, w] of web) {
+    const best = [...w.listings.values()].sort((a, b) => Number(b.live) - Number(a.live) || b.at - a.at || a.system.localeCompare(b.system))[0];
+    if (!best) continue;
+    const reasons = listingGapReasons(best) as CatalogListingFlags["reasons"];
+    out.set(key, { sku: best.sku, title: best.title, system: best.system, live: best.live, reasons, eventIds: best.eventIds.slice(-CITED) });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // The report
 
@@ -822,10 +861,7 @@ export function buildCatalogGaps(input: CatalogGapsInput): CatalogGaps {
     }
     // Listed with gaps, while there is stock to sell.
     const l = p.listing!;
-    const reasons: CatalogGapReason[] = [];
-    if (l.imageCount === 0) reasons.push("no_image");
-    if (l.priceCents !== undefined && (l.priceCents === null || l.priceCents === 0)) reasons.push("no_price");
-    if (l.described === false) reasons.push("no_description");
+    const reasons: CatalogGapReason[] = listingGapReasons(l);
     const listingWords = [l.title ?? "", l.words].join(" ");
     if (p.posMetal && metalOf(listingWords) === "unknown") reasons.push("no_metal");
     if (p.posCategory && categoryOf(listingWords) === "other") reasons.push("no_category");

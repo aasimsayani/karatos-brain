@@ -54,6 +54,9 @@ import {
   PAIRING_MIN_ORDERS_RANGE,
   PAIRING_WINDOW_DAYS,
   PAIRING_WINDOW_DAYS_RANGE,
+  FUNNEL_DROP_ALERT_PERCENT,
+  FUNNEL_DROP_ALERT_PERCENT_RANGE,
+  FUNNEL_MIN_ENTRIES,
   PRICE_CATALOG_TYPES,
   PRICE_SALES_DAYS,
   PRICE_SUPPLIER_TYPES,
@@ -131,6 +134,7 @@ export const CALIBRATED_SETTINGS = [
   "SEASON_LEAD_DAYS",
   "PAIRING_MIN_ORDERS",
   "PAIRING_WINDOW_DAYS",
+  "FUNNEL_DROP_ALERT_PERCENT",
   "PRICE_TARGET_MARGIN_PERCENT",
   "MONEY_RESULT_DAYS",
   "RETURN_RATE_ALERT_PERCENT",
@@ -206,6 +210,13 @@ export interface ThresholdSettings {
   pairingMinOrders?: number;
   /** PAIRING_WINDOW_DAYS. Absent: 365. */
   pairingWindowDays?: number;
+  /** FUNNEL_DROP_ALERT_PERCENT. Absent: 25. */
+  funnelDropAlertPercent?: number;
+  /**
+   * Each website funnel step's week-over-week drop in percent, for each whole week from fromDay to toDay (from and to
+   * are the instants they span), for FUNNEL_DROP_ALERT_PERCENT. Absent: none.
+   */
+  funnelWeeklyDrops?: (fromDay: string, toDay: string, from: string, to: string) => Promise<readonly number[]>;
   /** PRICE_TARGET_MARGIN_PERCENT. Absent: 50. */
   priceTargetMarginPercent?: number;
   /** MONEY_RESULT_DAYS. Absent: 14. */
@@ -786,6 +797,8 @@ export interface ThresholdInput {
   stockEvents?: readonly StoredEvent[];
   /** Days from each money list mark in the period to its first outcome, for MONEY_RESULT_DAYS. Absent: none. */
   moneyResultLags?: readonly number[];
+  /** Each website funnel step's week-over-week drop in percent, for FUNNEL_DROP_ALERT_PERCENT. Absent: none. */
+  funnelDrops?: readonly number[];
   /** Booking events from APPOINTMENT_HISTORY_DAYS before the period to now, for APPOINTMENT_CONVERSION_DAYS. Absent: none. */
   appointmentEvents?: readonly StoredEvent[];
   /** Campaign sends (Mailchimp campaigns and audience members, Attentive messages) from before the period to now, for AUDIENCE_COOLDOWN_DAYS. Absent: none. */
@@ -1255,6 +1268,25 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // How far the store's own funnel steps fall from one week to the next: an alert below most of those drops fires on an
+  // ordinary week, so the suggestion fires only on the worst tenth.
+  const drops = [...(input.funnelDrops ?? [])];
+  suggestions.push(
+    suggestion({
+      setting: "FUNNEL_DROP_ALERT_PERCENT",
+      unit: "percent",
+      current: settings.funnelDropAlertPercent ?? FUNNEL_DROP_ALERT_PERCENT,
+      sample: drops,
+      judged: drops,
+      raises: (drop, limit) => drop >= limit,
+      suggest: (p90) => clamp(Math.ceil(p90), FUNNEL_DROP_ALERT_PERCENT_RANGE),
+      shown: (n) => Math.round(n * 10) / 10,
+      what: "weeks a website funnel step would be raised as a drop",
+      basis: `For each whole week in the period and each website funnel step with ${FUNNEL_MIN_ENTRIES} or more entries that week and the week before, how far its conversion fell against the week before, in percent (a rise is a negative drop); a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from ${FUNNEL_DROP_ALERT_PERCENT_RANGE.min} to ${FUNNEL_DROP_ALERT_PERCENT_RANGE.max}, so only the worst tenth of the store's own weeks raise an alert.`,
+      tooFew: "weeks of website funnel steps with enough entries to compare",
+    }),
+  );
+
   // The store's own sold margins: a target under nine in ten of them flags only the pieces priced thinner than the store
   // usually sells, so the suggestion is the 10th percentile.
   const margins = soldMargins({ catalog: input.costEvents ?? [], suppliers: input.costEvents ?? [], sales: input.saleEvents ?? [], timeZone: period.timeZone, from: period.from, to: period.to });
@@ -1388,6 +1420,7 @@ export async function readThresholdSuggestions(
     costEvents: costs.filter((e) => e.organizationId === organizationId),
     giftCardDays: daysToFirstRedemption(giftCardSales.filter((e) => e.organizationId === organizationId), own(giftCardSignals), period.from, new Date(Date.parse(period.to) + 1).toISOString(), now, timeZone),
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
+    funnelDrops: settings.funnelWeeklyDrops ? await settings.funnelWeeklyDrops(period.startDay, addDays(period.endDay, -1), period.from, period.to) : [],
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,
     settings,

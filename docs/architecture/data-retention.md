@@ -18,7 +18,7 @@ Kept for as long as the instance runs:
 | Connections, sync runs, checkpoints, webhook deliveries | `integration_connections`, `sync_runs`, `sync_checkpoints`, `webhook_deliveries` | What ran and when. Webhook deliveries already hold only a SHA-256 of what was sent. |
 | Audit trails | `audit_log`, `write_audit` | Who changed what |
 | Every event row, minus its raw payload once cleared | `events` | See below |
-| The few payload fields the long-window reports read, for events of the types they read | `events.kept` | So sales pace, the money list, marketing return, the review desk, the appointment desk, audiences, the season plan, pairings, the price check, views, ask and the brief give the same answer for an old event as for a new one. See [durable history](#durable-history) |
+| The few payload fields the long-window reports read, for events of the types they read | `events.kept` | So sales pace, the money list, marketing return, the review desk, the appointment desk, audiences, the season plan, pairings, the website funnel, the price check, views, ask and the brief give the same answer for an old event as for a new one. See [durable history](#durable-history) |
 | Every retention run | `retention_runs` | So the owner can see the purge ran and what it cleared |
 | Business file search's passages, and the text read from files where `FILE_CONTENT_FETCH` is on | `doc_chunks`, `documentation_registry`, `file_contents` | What file search finds. Kept while the file is indexed, and deleted when it is removed in its system, excluded, or its connector's content is turned off. See [file search](../file-search.md#reading-what-is-inside-files) |
 

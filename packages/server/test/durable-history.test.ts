@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryMoneyResultStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
 import { PostgresMemoryStore } from "@karatos/store-postgres";
-import { AUDIENCE_CONTACT_TYPES, audienceContacts, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, priceCheckForMoneyList, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
+import { AUDIENCE_CONTACT_TYPES, audienceContacts, briefSiteFunnel, siteFunnelForMoneyList, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, priceCheckForMoneyList, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
 import {
   createAppointmentDesk,
   createAudiences,
@@ -13,6 +13,7 @@ import {
   createPriceCheck,
   createRetentionRunner,
   createSeasonPlan,
+  createSiteFunnel,
   createReturnsDesk,
   createGiftCardDesk,
   createReviewDesk,
@@ -120,6 +121,17 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   out["pairings brief"] = JSON.stringify(await pairings.brief("2026-12-21"));
   out["pairings money list"] = JSON.stringify(await pairings.forMoneyList());
   out["ask What should we cross-sell?"] = JSON.stringify(await readAnswer({ ...sources, pairingsReport: (q: string) => pairings.forQuestion(q) }, "What should we cross-sell?"));
+  // The website funnel reads half a year of GA4's funnel and item rows, the website store's abandoned checkouts and
+  // online orders, raw, and a year of the catalog for listing flags; never a shopper.
+  // Worked out once and passed on, as the brief, the money list and ask would each work it out again.
+  const siteFunnel = createSiteFunnel(sources);
+  const funnelReport = await siteFunnel.report();
+  const funnelFixes = siteFunnelForMoneyList(funnelReport);
+  out["site funnel"] = JSON.stringify(funnelReport);
+  out["site funnel brief 2026-12-14"] = JSON.stringify(briefSiteFunnel(funnelReport, "2026-12-14"));
+  out["site funnel money list"] = JSON.stringify(funnelFixes);
+  out["site funnel calibration"] = JSON.stringify(await siteFunnel.weeklyDrops("2026-09-19", "2026-12-17", "2026-09-19T04:00:00.000Z", NOW));
+  out["ask Where are we losing online shoppers?"] = JSON.stringify(await readAnswer({ ...sources, siteFunnelReport: async () => funnelReport }, "Where are we losing online shoppers?"));
   // The price check reads a year of the catalog (each piece's metal, karat, weight, cost and price over time), supplier
   // and Stuller invoice lines, a year of sales and a year and a week of metal prices, raw.
   // Read once and shared by its money list entries, ask and the money list, which read it the same way.
@@ -152,6 +164,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       pairings: () => pairings.forMoneyList(),
       returns: () => returnsDesk.forMoneyList(),
       giftCards: () => giftCards.forMoneyList(),
+      siteFunnel: async () => funnelFixes,
       priceCheck: async () => priceFixes,
     }).list(500),
   );
@@ -159,7 +172,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   // they brought in worked out now, against the entries shown and never marked. Every outcome it reads must last.
   {
     const actions = new InMemoryMoneyListStore();
-    const results = createMoneyResults({ memory, store: new InMemoryMoneyResultStore(), actions, organizationId: ORG, timeZone: TZ, now });
+    const results = createMoneyResults({ memory, store: new InMemoryMoneyResultStore(), actions, organizationId: ORG, timeZone: TZ, now, funnel: (from) => siteFunnel.measurer(from) });
     for (const days of RESULT_MARK_DAYS) {
       const at = () => new Date(Date.parse(NOW) - days * 86_400_000);
       const then = { ...sources, now: at };
@@ -168,6 +181,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       const pastAppointments = createAppointmentDesk({ ...then, customFunnel: () => pastFunnel.forMoneyList() });
       const pastReturns = createReturnsDesk(then);
       const pastGiftCards = createGiftCardDesk(then);
+      const pastSiteFunnel = createSiteFunnel(then);
       const list = createMoneyList({
         memory,
         store: actions,
@@ -182,6 +196,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
         appointmentDesk: () => pastAppointments.forMoneyList(),
         returns: () => pastReturns.forMoneyList(),
         giftCards: () => pastGiftCards.forMoneyList(),
+        siteFunnel: () => pastSiteFunnel.forMoneyList(),
       });
       const shown = await list.list(500);
       // Everything is marked done but what the catalog asks for, which is left as the baseline.
@@ -399,7 +414,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?", "pairings", "pairings brief", "pairings money list", "ask What should we cross-sell?", "price check", "price check money list", "ask Are any pieces underpriced?", "gift card desk", "gift card holdings", "ask How are gift cards doing?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?", "pairings", "pairings brief", "pairings money list", "ask What should we cross-sell?", "price check", "price check money list", "ask Are any pieces underpriced?", "gift card desk", "gift card holdings", "ask How are gift cards doing?", "site funnel", "site funnel brief 2026-12-14", "ask Where are we losing online shoppers?"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);
@@ -442,6 +457,7 @@ describe("durable history keeps only what the reports read", () => {
       }
     }
     expect(unneeded).toEqual([]);
+    // One full history and every report per field kept: over 240 of them.
   }, 1_200_000);
 });
 

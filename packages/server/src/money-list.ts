@@ -60,6 +60,8 @@ export interface MoneyListOptions {
   season?: () => Promise<MoneyListInput["season"]>;
   /** Pairings' top cross-sell gaps and the customers ready for the next piece. Absent: the list has no pairing entries. */
   pairings?: () => Promise<MoneyListInput["pairings"]>;
+  /** The website funnel's fixes with a dollar value. Absent: the list has no funnel_fix entries. */
+  siteFunnel?: () => Promise<MoneyListInput["siteFunnel"]>;
   /** The price check's flagged pieces worth the most. Absent: the list has no price_fix entries. */
   priceCheck?: () => Promise<MoneyListInput["priceCheck"]>;
   /** The returns desk's open returns to save and worst hotspot. Absent: the list has none of them in it. */
@@ -116,7 +118,7 @@ export function createMoneyList(options: MoneyListOptions) {
   async function build(at: Date, actions: readonly MoneyListAction[], limit: number): Promise<MoneyList> {
     const nowMs = at.getTime();
     const today = localDay(nowMs, tz);
-    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, priceCheck, returns, giftCards, measuredRates] = await Promise.all([
+    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, siteFunnel, priceCheck, returns, giftCards, measuredRates] = await Promise.all([
       readSalesPace({ memory: options.memory, organizationId: org, timeZone: tz, now: () => at, recoverableShown: Number.MAX_SAFE_INTEGER, ...(options.pace ? { settings: options.pace } : {}) }, today),
       // Sales by their signals, which outlast raw-data retention: a year-old purchase still counts.
       options.memory.recentSignals(org, MONEY_SALE_SIGNAL_LIMIT + 1, MONEY_SALE_SIGNAL_KINDS),
@@ -133,6 +135,7 @@ export function createMoneyList(options: MoneyListOptions) {
       options.audiences ? options.audiences() : Promise.resolve(undefined),
       options.season ? options.season() : Promise.resolve(undefined),
       options.pairings ? options.pairings() : Promise.resolve(undefined),
+      options.siteFunnel ? options.siteFunnel() : Promise.resolve(undefined),
       options.priceCheck ? options.priceCheck() : Promise.resolve(undefined),
       options.returns ? options.returns() : Promise.resolve(undefined),
       options.giftCards ? options.giftCards() : Promise.resolve(undefined),
@@ -158,6 +161,7 @@ export function createMoneyList(options: MoneyListOptions) {
       ...(options.audiences ? { audiences: audiences ?? null } : {}),
       ...(options.season ? { season: season ?? null } : {}),
       ...(options.pairings ? { pairings: pairings ?? null } : {}),
+      ...(options.siteFunnel ? { siteFunnel: siteFunnel ?? null } : {}),
       ...(options.priceCheck ? { priceCheck: priceCheck ?? null } : {}),
       ...(options.returns ? { returns: returns ?? null } : {}),
       ...(options.giftCards ? { giftCards: giftCards ?? null } : {}),

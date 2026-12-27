@@ -26,6 +26,7 @@ import {
   type Audiences,
   type SeasonPlan,
   type Pairings,
+  type SiteFunnel,
   type PriceCheck,
   type ReturnsDesk,
   type GiftCardDesk,
@@ -70,6 +71,8 @@ export interface AskSources extends BriefSources {
   seasonPlanReport?: (question: string) => Promise<SeasonPlan>;
   /** Pairings narrowed to the piece or category a question names, for "what sells with this pendant?". Absent: the answer says there are none. */
   pairingsReport?: (question: string) => Promise<Pairings>;
+  /** The website funnel as of now, for "where are we losing online shoppers?". Absent: the answer says there is none. */
+  siteFunnelReport?: () => Promise<SiteFunnel>;
   /** The price check as of now, for "are any pieces underpriced?". Absent: the answer says there is none. */
   priceCheckReport?: () => Promise<PriceCheck>;
   /** The returns desk as of now, for "how are returns?". Absent: the answer says there is none. */
@@ -171,6 +174,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "season_plan") {
     const seasonPlan = sources.seasonPlanReport ? await sources.seasonPlanReport(question) : undefined;
     return answerQuestion(question, route, { ...data, ...(seasonPlan ? { seasonPlan } : {}) });
+  }
+  if (intent === "site_funnel") {
+    const siteFunnel = sources.siteFunnelReport ? await sources.siteFunnelReport() : undefined;
+    return answerQuestion(question, route, { ...data, ...(siteFunnel ? { siteFunnel } : {}) });
   }
   if (intent === "pairings") {
     const pairings = sources.pairingsReport ? await sources.pairingsReport(question) : undefined;

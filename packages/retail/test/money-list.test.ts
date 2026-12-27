@@ -7,6 +7,7 @@ import {
   briefMoneyList,
   buildDailyBrief,
   buildMoneyList,
+  buildSiteFunnel,
   buildCatalogGaps,
   MONEY_CATALOG_TOP,
   buildSalesPace,
@@ -32,6 +33,7 @@ import {
   type MoneyListItem,
   type PaceRead,
 } from "../src/index.js";
+import { fixture as funnelFixture, reads as funnelReads } from "./site-funnel-fixture.js";
 import { counted as catalogCounted, days as catalogDays, listing as catalogListing, received as catalogReceived } from "./catalog-fixture.js";
 
 const ORG = "example-jewelers";
@@ -305,7 +307,7 @@ describe("the money list: a realistic store", () => {
     expect(by.abandoned_checkout).toMatchObject({ available: true, opportunities: 1, valueCents: 60_000 });
     expect(by.lead_follow_up).toMatchObject({ available: true, opportunities: 0, valueCents: 0 });
     // Every source but the custom deal funnel's, which this store doesn't hand in.
-    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote", "review_ask", "review_reply", "product_push", "product_restock", "catalog_unlisted", "catalog_sold_out_online", "consult_rebook", "consult_follow_up", "audience_campaign", "season_prep", "pairing", "price_fix", "return_save", "return_hotspot", "gift_card_nudge"]);
+    expect(list.sources.filter((s) => !s.available).map((s) => s.source)).toEqual(["quote_follow_up", "quote_expiring", "deposit_due", "custom_lead_no_quote", "review_ask", "review_reply", "product_push", "product_restock", "catalog_unlisted", "catalog_sold_out_online", "consult_rebook", "consult_follow_up", "audience_campaign", "season_prep", "pairing", "funnel_fix", "price_fix", "return_save", "return_hotspot", "gift_card_nudge"]);
     expect(list.text.split("\n")[0]).toBe("Money list for 2026-12-18: 11 actions worth about $10,011.00 in expected value.");
     expect(list.text).toContain("1. customer pos_customer:dev: about $3,600.00 (pickup reminder due 2027-01-14).");
   });
@@ -860,5 +862,18 @@ describe("the money list: the store's own measured conversion (money list result
     const learned = buildMoneyList(input({ leads: [lead("ana"), ...settled], measuredRates: measured })).items.flatMap((i) => i.opportunities);
     expect(learned.find((o) => o.source === "lead_reply" && o.customerRef === "form_customer:ana")).toMatchObject({ rate: 0.4, rateFrom: "store" });
     expect(learned.find((o) => o.source === "lead_reply" && o.customerRef === "form_customer:ana")!.formula).not.toContain("measured conversion");
+  });
+});
+
+describe("money list: website funnel fixes", () => {
+  it("lists each fix with a dollar value at its own estimate, taken in full, and leaves out one with none", () => {
+    const report = buildSiteFunnel({ organizationId: ORG, now: NOW, timeZone: TZ, ...funnelReads(funnelFixture()) });
+    const unvalued = { ...report.fixes[0]!, id: "ff_0123456789abcdef", measure: "checkout|all:all", valueCents: null };
+    const list = buildMoneyList(input({ siteFunnel: { fixes: [...report.fixes, unvalued] } }));
+    const opps = list.items.flatMap((i) => i.opportunities).filter((o) => o.source === "funnel_fix");
+    expect(opps.length).toBeGreaterThan(0);
+    expect(opps.map((o) => o.record.id).sort()).toEqual(report.fixes.map((f) => f.measure).sort());
+    for (const o of opps) expect(o).toMatchObject({ rate: 1, rateFrom: "store" });
+    expect(list.rates.funnelFix).toEqual({ rate: 1, label: "of a website funnel fix's own estimate, taken in full", from: "default" });
   });
 });

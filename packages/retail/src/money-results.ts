@@ -10,6 +10,8 @@ import { categoryOf } from "./product-performance.js";
 import { CATEGORIES } from "./departments/inventory.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
 import { isFirstOpenDayOfWeek } from "./lead-scorecard.js";
+import { addDays, dayBounds, localDay } from "./brief.js";
+import { FUNNEL_RESULT_MIN_ENTRIES, type FunnelMeasurer } from "./site-funnel.js";
 import type { StoreHours } from "./store-hours.js";
 
 /**
@@ -90,6 +92,7 @@ export const MONEY_OUTCOME_KINDS = [
   "resize_repair",
   "repair_received",
   "gift_card_redeemed",
+  "funnel_step_improved",
   "price_changed",
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
@@ -116,6 +119,9 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   repair_received: "collected",
   // The gift card desk's nudges: a visit paid with a gift card, the card and the spend above it.
   gift_card_redeemed: "collected",
+  // The website funnel's fixes: a step's conversion measured higher after the mark than before. No money is credited:
+  // the extra orders are the store's, not this entry's alone.
+  funnel_step_improved: "none",
   // The price check's fixes: a listing's price changed. The margin it keeps is measured from later sales (priceFixes).
   price_changed: "none",
 };
@@ -125,7 +131,7 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
  * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
  * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
  */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "price";
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -161,6 +167,9 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   // A pair: a cross-sell is followed by an order with both pieces (or both categories) in it; a customer ready for the
   // next piece by their own purchase of it. Credited with the second piece's lines.
   pairing: { outcomes: ["sale"], match: "pair" },
+  // A website funnel fix: the step's conversion for its segment over the window after the mark (or, for the baseline,
+  // after it was first shown), against the same number of days before, read once the window has passed.
+  funnel_fix: { outcomes: ["funnel_step_improved"], match: "funnel" },
   // A price fix: the piece's listing price changed to at least the price suggested, matched by its SKU. Later sales at
   // the new price measure the margin it kept (see priceFixResults).
   price_fix: { outcomes: ["price_changed"], match: "price" },
@@ -575,6 +584,10 @@ export interface SettleInput {
   windowDays: number;
   /** The customer a reference belongs to, from identity matching. Absent: each reference is its own customer. */
   customerOf?: (ref: string) => string;
+  /** The website funnel's step conversions, for funnel_fix entries. Absent: they close with no outcome once their window passes. */
+  funnel?: FunnelMeasurer;
+  /** The store's time zone, whose days a funnel_fix entry's windows are counted in. Absent: UTC. */
+  timeZone?: string;
 }
 
 const isSource = (s: string): s is MoneySource => (MONEY_SOURCES as readonly string[]).includes(s);
@@ -588,7 +601,7 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
   if (rule.match === "customer") return customer ? [customer] : null;
   if (rule.match === "record") return record ? [record] : customer ? [customer] : null;
   if (rule.match === "sku") return [`sku:${r.recordId}`];
-  if (rule.match === "none") return null;
+  if (rule.match === "none" || rule.match === "funnel") return null;
   if (rule.match === "price") {
     const sides = r.recordKind === "price_fix" ? priceFixRecordSides(r.recordId) : null;
     return sides ? [`sku:${sides.sku}`] : null;
@@ -689,7 +702,9 @@ export function settleMoneyResults(input: SettleInput): { records: MoneyResultRe
     return kept;
   });
   const claimed = new Set(records.flatMap((r) => (r.status === "converted" && r.outcome ? [r.outcome.ref] : [])));
+  const tz = input.timeZone ?? "UTC";
   const settle = (r: MoneyResultRecord, from: number): MoneyResultRecord => {
+    if (r.source === "funnel_fix") return settleFunnelFix(r, from, now, input.windowDays, tz, input.funnel);
     const end = from + windowMs;
     const hit = firstMatch(r, outcomes, from, Math.min(end, now), claimed, customerOf);
     if (hit) {
@@ -706,6 +721,35 @@ export function settleMoneyResults(input: SettleInput): { records: MoneyResultRe
     if (JSON.stringify(kept) !== JSON.stringify(records[i])) changed.set(kept.opportunityId, records[i]!);
   });
   return { records, changed: [...changed.values()] };
+}
+
+/**
+ * A website funnel fix, settled once its window has passed: its segment's step conversion over the MONEY_RESULT_DAYS
+ * whole store days after the day it was marked done (or first shown) against the same number of days before that day.
+ * Converted when both windows had FUNNEL_RESULT_MIN_ENTRIES or more entries into the step and the rate after is higher;
+ * otherwise no outcome, including when too few entered to judge. The mark's own day is in neither window. A funnel
+ * often recovers on its own after a bad stretch, which is why entries never marked done are followed the same way: the
+ * lift against them is the honest measure. Nothing is credited in dollars.
+ */
+/** Days a funnel_fix entry's window waits for its last day to sync before it is judged on what has. */
+export const FUNNEL_RESULT_GRACE_DAYS = 7;
+
+function settleFunnelFix(r: MoneyResultRecord, from: number, now: number, windowDays: number, timeZone: string, funnel: FunnelMeasurer | undefined): MoneyResultRecord {
+  const day = localDay(from, timeZone);
+  const last = addDays(day, windowDays);
+  const end = Date.parse(dayBounds(addDays(last, 1), timeZone).from);
+  if (now < end) return r;
+  const settledAt = new Date(now).toISOString();
+  const before = funnel?.(r.recordId, addDays(day, -windowDays), addDays(day, -1)) ?? null;
+  const after = funnel?.(r.recordId, addDays(day, 1), last) ?? null;
+  // A window whose last day hasn't synced yet waits, up to FUNNEL_RESULT_GRACE_DAYS past its end, rather than be judged
+  // on the days that have.
+  if (after && !after.complete && now < end + FUNNEL_RESULT_GRACE_DAYS * DAY_MS) return r;
+  const judged = before !== null && after !== null && before.entries >= FUNNEL_RESULT_MIN_ENTRIES && after.entries >= FUNNEL_RESULT_MIN_ENTRIES;
+  if (judged && after.reached / after.entries > before.reached / before.entries) {
+    return { ...r, status: "converted", outcome: { kind: "funnel_step_improved", ref: `funnel:${r.opportunityId}`, at: new Date(end).toISOString(), cents: 0, money: "none" }, settledAt };
+  }
+  return { ...r, status: "no_outcome", outcome: null, settledAt };
 }
 
 // ---------------------------------------------------------------------------

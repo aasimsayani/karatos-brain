@@ -412,6 +412,32 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("shopify", "customer.profile_updated", ago(31), { customerId: "shopify:customer:gr2", name: "Gift Recipient", marketingConsent: true });
   push("squarespace", "order.updated", ago(20), { orderId: "squarespace:order:gc4", createdAt: ago(20), customerId: "squarespace:customer:gb3", totalCents: 5_000, payment: "PAID", testMode: false, lines: [{ type: "GIFT_CARD", quantity: 1, unitPriceCents: 5_000 }] });
 
+  // The website funnel: GA4's funnel rows every other day for 80 days, desktop organic search to the home page and
+  // mobile paid social to the sale page, as the connector writes them (with the event count and the property's time zone,
+  // which durable history doesn't keep). A second property's sessions on the same dimensions on two days, a day GA4
+  // revised a day later, and a day it withheld rows on (thresholding).
+  const funnelRow = (d: number, payload: Record<string, unknown>, receivedLater = 0) => {
+    const day = localDay(NOW_MS - d * DAY);
+    push("ga4", "analytics.funnel_reported", `${day}T00:00:00.000Z`, { propertyId: "ga4:property:1", day, timeZone: TZ, ...payload }, new Date(Date.parse(`${day}T06:00:00.000Z`) + (1 + receivedLater) * DAY).toISOString());
+  };
+  const FUNNEL_SEGMENTS = [
+    { device: "desktop", channel: "Organic Search", source: "google", medium: "organic", landingPage: "/", counts: [60, 30, 6, 3, 2], engaged: 40 },
+    { device: "mobile", channel: "Paid Social", source: "instagram", medium: "paid", landingPage: "/sale", counts: [50, 15, 2, 1, 0], engaged: 15 },
+  ] as const;
+  const FUNNEL_STEPS = ["sessions", "product_view", "add_to_cart", "checkout", "purchase"] as const;
+  for (let d = 2; d <= 80; d += 2) {
+    for (const seg of FUNNEL_SEGMENTS) {
+      FUNNEL_STEPS.forEach((step, i) => {
+        // A month back, more mobile shoppers reached a cart; GA4 sends no row for an event no session had.
+        const sessions = seg.counts[i]! + (seg.device === "mobile" && step === "add_to_cart" && d > 28 ? 2 : 0) + (step === "sessions" ? d % 5 : 0);
+        if (!sessions) return;
+        const dims = { device: seg.device, channel: seg.channel, source: seg.source, medium: seg.medium, landingPage: seg.landingPage };
+        funnelRow(d, { step, ...dims, sessions, ...(step === "sessions" ? { engagedSessions: seg.engaged + (d % 3) } : { engagedSessions: sessions }), events: sessions + 1, ...(d === 12 ? { thresholded: true } : {}) });
+      });
+    }
+  }
+  for (const d of [10, 40]) funnelRow(d, { propertyId: "ga4:property:2", step: "sessions", device: "desktop", channel: "Organic Search", source: "google", medium: "organic", landingPage: "/", sessions: 9, engagedSessions: 4, events: 9 }, 1);
+  funnelRow(40, { step: "sessions", device: "desktop", channel: "Organic Search", source: "google", medium: "organic", landingPage: "/", sessions: 75, engagedSessions: 52, events: 76 }, 2);
   // ---------------------------------------------------------------------------
   // The price check: a year of gold closes ($2,000 an ounce until 60 days ago, $2,300 since), a 14k gold ring whose
   // price last changed when gold was $2,000 (its metal value has risen 15% since) and that sells about once a week, a

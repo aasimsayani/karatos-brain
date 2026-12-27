@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { GA4_REPORTS, type Ga4Report } from "./client.js";
+import { GA4_FUNNEL_EVENTS, GA4_REPORTS, type Ga4Report } from "./client.js";
 
 /**
  * Turns GA4 report rows into Brain A events, one per row:
@@ -9,6 +9,10 @@ import { GA4_REPORTS, type Ga4Report } from "./client.js";
  *   sessions, key events (GA4's conversions), purchases and revenue.
  * - Product rows (day, item) become `analytics.product_views_reported` with
  *   views, adds to cart, purchases and item revenue.
+ * - Funnel rows (day, device, channel group, source / medium, landing page,
+ *   event) become `analytics.funnel_reported` with the funnel step the event
+ *   stands for (sessions, product_view, add_to_cart, checkout, purchase), the
+ *   sessions that had it, how many of them were engaged, and the event count.
  *
  * GA4 keeps revising the last few days as late hits arrive, so each row is
  * keyed by its day, its dimensions and a digest of its numbers: a revised
@@ -36,7 +40,17 @@ export interface Ga4Context {
 export const GA4_EVENTS = {
   traffic: "analytics.traffic_reported",
   products: "analytics.product_views_reported",
+  funnel: "analytics.funnel_reported",
 } as const;
+
+/** The funnel step each funnel event stands for, in GA4_FUNNEL_EVENTS's order. */
+export const GA4_FUNNEL_STEPS: Readonly<Record<(typeof GA4_FUNNEL_EVENTS)[number], string>> = {
+  session_start: "sessions",
+  view_item: "product_view",
+  add_to_cart: "add_to_cart",
+  begin_checkout: "checkout",
+  purchase: "purchase",
+};
 
 /** One report row with its values by header name. */
 export interface Ga4Row {
@@ -206,7 +220,49 @@ export function ga4ProductEvent(row: Ga4Row, page: Pick<Ga4Page, "currency" | "t
   return event(`product:${ctx.propertyId}:${day ?? "unknown"}:${digest(itemId).slice(0, 12)}:${digest(payload)}`, GA4_EVENTS.products, day, ctx, payload);
 }
 
+/**
+ * A landing page path, cut short, or "(not set)". The query string is never asked for (landingPage, not
+ * landingPagePlusQueryString), and a path holding an @ is dropped, in case it carried an email address.
+ */
+export function ga4LandingPage(value: unknown): string {
+  return ga4Label(value, 200) ?? "(not set)";
+}
+
+/** GA4's device category, lowercased (desktop, mobile, tablet, smart tv), or "(not set)". */
+export function ga4Device(value: unknown): string {
+  return ga4Label(value, 40)?.toLowerCase() ?? "(not set)";
+}
+
+/** One funnel row as `analytics.funnel_reported`. */
+export function ga4FunnelEvent(row: Ga4Row, page: Pick<Ga4Page, "timeZone" | "thresholded">, ctx: Ga4Context): Ga4BrainEvent {
+  const day = ga4Day(row.dimensions.date);
+  const m = row.metrics;
+  const eventName = row.dimensions.eventName ?? "";
+  const step = Object.hasOwn(GA4_FUNNEL_STEPS, eventName) ? GA4_FUNNEL_STEPS[eventName as keyof typeof GA4_FUNNEL_STEPS] : undefined;
+  const device = ga4Device(row.dimensions.deviceCategory);
+  const channel = ga4Label(row.dimensions.sessionDefaultChannelGroup) ?? "(not set)";
+  const where = sourceMedium(row.dimensions.sessionSourceMedium ?? "");
+  const landingPage = ga4LandingPage(row.dimensions.landingPage);
+  const payload = defined({
+    propertyId: `ga4:property:${ctx.propertyId}`,
+    day,
+    step,
+    device,
+    channel,
+    ...where,
+    landingPage,
+    sessions: ga4Count(m.sessions),
+    engagedSessions: ga4Count(m.engagedSessions),
+    events: ga4Count(m.eventCount),
+    timeZone: page.timeZone,
+    thresholded: page.thresholded || undefined,
+  });
+  const group = digest([step ?? eventName, device, channel, where.source ?? "", where.medium ?? "", landingPage]).slice(0, 12);
+  // An event it wasn't filtered to has no step: left undated, so the pipeline dead-letters it rather than count it.
+  return event(`funnel:${ctx.propertyId}:${day ?? "unknown"}:${group}:${digest(payload)}`, GA4_EVENTS.funnel, step ? day : undefined, ctx, payload);
+}
+
 /** Every row of a page as events. */
 export function ga4PageEvents(report: Ga4Report, page: Ga4Page, ctx: Ga4Context): Ga4BrainEvent[] {
-  return page.rows.map((row) => (report === "traffic" ? ga4TrafficEvent(row, page, ctx) : ga4ProductEvent(row, page, ctx)));
+  return page.rows.map((row) => (report === "traffic" ? ga4TrafficEvent(row, page, ctx) : report === "products" ? ga4ProductEvent(row, page, ctx) : ga4FunnelEvent(row, page, ctx)));
 }

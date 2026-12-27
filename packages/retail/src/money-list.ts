@@ -14,6 +14,7 @@ import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from 
 import type { AudienceForMoneyList } from "./audiences.js";
 import type { SeasonForMoneyList } from "./season-plan.js";
 import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
+import type { SiteFunnelForMoneyList } from "./site-funnel.js";
 import { PRICE_FORECAST_DAYS, priceFixRecordId, type PriceCheckForMoneyList } from "./price-check.js";
 import { RETURN_RATES, type ReturnRateName, type ReturnsForMoneyList } from "./returns-desk.js";
 import { GIFT_CARD_RATES, type GiftCardRateName, type GiftCardsForMoneyList } from "./gift-cards.js";
@@ -145,6 +146,7 @@ export type MoneyRateName =
   | "seasonPrep"
   | "pairingAttach"
   | "pairingFollowOn"
+  | "funnelFix"
   | "priceFix"
   | ReturnRateName
   | GiftCardRateName
@@ -176,6 +178,9 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   // in the list's rates, for a store with no pair yet.
   pairingAttach: { rate: 0.1, label: "of visits with a piece that also have its partner, once it is shown on the piece's page", from: "default" },
   pairingFollowOn: { rate: 0.1, label: "of customers inside a follow-on pair's typical window who buy the next piece", from: "default" },
+  // The website funnel: each fix carries its own value (sessions × the store's better rate less its current one × the
+  // average order), taken in full; this stands only in the list's rates.
+  funnelFix: { rate: 1, label: "of a website funnel fix's own estimate, taken in full", from: "default" },
   // The price check: each entry's base is already the margin recovered on its forecast units, so it is kept whole.
   priceFix: { rate: 1, label: "of the margin recovered on the forecast units, once the price is corrected", from: "store" },
   ...RETURN_RATES,
@@ -221,6 +226,7 @@ export const MONEY_SOURCES = [
   "audience_campaign",
   "season_prep",
   "pairing",
+  "funnel_fix",
   "price_fix",
   "return_save",
   "return_hotspot",
@@ -413,6 +419,11 @@ export interface MoneyListInput {
    * Null (or absent) without pairings or with nothing to show.
    */
   pairings?: PairingsForMoneyList | null;
+  /**
+   * The website funnel's fixes with a dollar value (see site-funnel.ts): each valued as sessions × (the store's better
+   * rate − its current one) × the average order, over 28 days. Null (or absent) without the funnel or with no fix.
+   */
+  siteFunnel?: SiteFunnelForMoneyList | null;
   /**
    * The price check (see price-check.ts): the flagged pieces worth the most, each valued at the margin recovered on its
    * forecast units at the corrected price. Null (or absent) without the price check or with nothing flagged.
@@ -1305,6 +1316,31 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // The website funnel: each fix, keyed by its rule and segment and the month, so one marked done comes back only if the
+  // funnel still shows it the month after. Followed by the step's conversion over MONEY_RESULT_DAYS after the mark
+  // against the same days before (money results).
+  if (input.siteFunnel !== undefined) seen("funnel_fix");
+  if (input.siteFunnel) {
+    for (const f of input.siteFunnel.fixes) {
+      if (f.valueCents === null) continue;
+      drafts.push({
+        source: "funnel_fix",
+        key: `${f.id}:${today.slice(0, 7)}`,
+        record: { kind: "funnel_step", id: f.measure, system: null },
+        customerRef: null,
+        why: `${f.title}: ${f.evidence.join(" ")}`,
+        nextStep: `${f.nextStep} KaratOS changes nothing on the website.`,
+        baseCents: f.valueCents,
+        baseLabel: `over 28 days (${f.formula})`,
+        rateName: "funnelFix",
+        rate: { rate: 1, label: "the fix's own estimate, taken in full", from: "store" },
+        dueAt: null,
+        words: { overdue: "", due: "", open: "no due date: make the fix this week" },
+        eventIds: f.citation.eventIds,
+      });
+    }
+  }
+
   // The price check: each flagged piece, keyed by its SKU and the price it is at, so one marked done stays done until its
   // price changes; its record carries the price suggested, so money list results can follow the listing to it.
   if (input.priceCheck !== undefined) seen("price_fix");
@@ -1556,6 +1592,7 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   audience_campaign: "a sale from the audience, as audiences measure it",
   season_prep: "stock received or a live listing",
   pairing: "an order with both pieces, or the customer's follow-on purchase",
+  funnel_fix: "the step's conversion higher in the days after than in the same number of days before",
   price_fix: "the listing's price raised to at least the price suggested",
   return_save: "an exchange order, a resize or repair, or store credit spent",
   return_hotspot: "the listing updated",
@@ -1592,6 +1629,7 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   audience_campaign: "an audience to send a campaign to",
   season_prep: "a top seller to restock or list before the season",
   pairing: "a piece that sells with another, or the next piece due",
+  funnel_fix: "a website funnel step to fix",
   price_fix: "a piece priced under its metal, its cost at the target margin or a metal rise",
   return_save: "a return to save",
   return_hotspot: "a piece that keeps coming back",
@@ -1628,6 +1666,7 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   audience_campaign: "audiences: the biggest segment by value, one entry a week to send its campaign; valued at its members' bases times its rate",
   season_prep: "the season plan: last season's top movers that are out of stock, short of cover for the season or not live online, the 10 worth the most, while the next peak is within SEASON_LEAD_DAYS",
   pairing: "pairings: the 5 cross-sells worth the most (sale.completed over PAIRING_WINDOW_DAYS, pairs with PAIRING_MIN_ORDERS or more visits together and a lift of 1.5 or more), valued at the piece's online orders × the attach rate × the partner's average price; and the 10 customers ready for the next piece worth the most, from the ready_for_next_piece audience, valued at the follow-on rate × the next piece's average price",
+  funnel_fix: "the website funnel: its fixes with a dollar value over the last 28 days (the biggest drop against the 28 days before past FUNNEL_DROP_ALERT_PERCENT, a step below the planning benchmark, pieces with many views and few carts, mobile far below desktop at checkout, a channel with sessions and no carts, a landing page with a high exit rate), each valued at sessions × (the store's better rate − the current rate) × the average online order",
   price_fix: "the price check: the 10 flagged pieces worth the most (under metal value × 1.25, under PRICE_TARGET_MARGIN_PERCENT, or metal up 5% or more since the price last changed), valued at the units forecast over the next 90 days at the last 28 days' pace (no more than on hand) × the rise to the corrected price",
   return_save: "the returns desk: sale.returned from the last 30 days with no exchange, store credit spent or repair from the same customer yet, valued at the refund times the save rate for its reason",
   return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",

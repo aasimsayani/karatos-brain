@@ -5,13 +5,14 @@ import { GOOGLE_IDENTITY_SCOPES, GOOGLE_TOKEN_URL, googleMatches, type GoogleWor
  * ways over: the connection holds analytics.readonly and nothing else, which
  * the client checks on every new access token; the only request it sends to
  * the API is runReport for the one property in the settings, with a body it
- * builds itself from two fixed reports; and its only other request is the
+ * builds itself from three fixed reports; and its only other request is the
  * OAuth token refresh. runReport is a POST, but it reads: the Data API has
  * nothing that changes a property, and the Admin API is never called.
  *
  * GA4 reports are aggregates (sessions, users, item views by day and
- * channel), so nothing here names a visitor. Source, medium and item names
- * are cut short, and any that holds an @ is dropped, in case a campaign tag
+ * channel; sessions by device, landing page and event), so nothing here names
+ * a visitor. Source, medium, item names and landing pages are cut short, and
+ * any that holds an @ is dropped, in case a campaign tag or a page path
  * carried an email address.
  *
  * It shares the instance's Google OAuth client (GOOGLE_CLIENT_ID and
@@ -29,9 +30,18 @@ export const GA4_PAGE_SIZE = 10_000;
 export const GA4_MAX_RANGE_DAYS = 31;
 
 /**
- * The two reports the connector reads, and nothing else. `date` comes first
+ * The three reports the connector reads, and nothing else. `date` comes first
  * in each, and every dimension is sorted on, so paging by offset keeps a
  * stable order.
+ *
+ * The funnel report counts, for each day, device, channel group, source /
+ * medium and landing page, the sessions that had each of five events: GA4's
+ * automatically collected session_start, and the recommended online-sales
+ * events view_item, add_to_cart, begin_checkout and purchase. Its one filter,
+ * on eventName, is fixed here (GA4_FUNNEL_EVENTS). Every name is Google's
+ * documented one: the dimensions and metrics on the Data API's schema page and
+ * its predefined reports, the event names on Analytics Help's recommended and
+ * automatically collected events pages (see docs/integrations.md#google-analytics-4).
  */
 export const GA4_REPORTS = {
   traffic: {
@@ -42,8 +52,20 @@ export const GA4_REPORTS = {
     dimensions: ["date", "itemId", "itemName"],
     metrics: ["itemsViewed", "itemsAddedToCart", "itemsPurchased", "itemRevenue"],
   },
+  funnel: {
+    dimensions: ["date", "deviceCategory", "sessionDefaultChannelGroup", "sessionSourceMedium", "landingPage", "eventName"],
+    metrics: ["sessions", "engagedSessions", "eventCount"],
+  },
 } as const;
 export type Ga4Report = keyof typeof GA4_REPORTS;
+
+/** The events the funnel report is filtered to, in funnel order: a session, a product view, an add to cart, a checkout begun, a purchase. */
+export const GA4_FUNNEL_EVENTS = ["session_start", "view_item", "add_to_cart", "begin_checkout", "purchase"] as const;
+
+/** The only filter the connector ever sends: the funnel report's events, matched exactly. */
+export const GA4_REPORT_FILTERS: Readonly<Partial<Record<Ga4Report, Record<string, unknown>>>> = {
+  funnel: { filter: { fieldName: "eventName", inListFilter: { values: [...GA4_FUNNEL_EVENTS], caseSensitive: true } } },
+};
 
 export interface Ga4ReportQuery {
   report: Ga4Report;
@@ -113,24 +135,27 @@ export function ga4DayMs(value: unknown): number {
 
 /**
  * The runReport body for one page, or a GoogleAnalyticsConfigError before
- * anything is sent. This is the allowlist: one of the two fixed reports,
+ * anything is sent. This is the allowlist: one of the three fixed reports,
  * a checked date range of at most GA4_MAX_RANGE_DAYS and a whole-number
- * offset. No filters, no other dimensions or metrics.
+ * offset. No other dimensions, metrics or filters: the funnel report's
+ * eventName filter is fixed in GA4_REPORT_FILTERS.
  */
 export function ga4ReportBody(query: Ga4ReportQuery): Record<string, unknown> {
   const extra = Object.keys(query ?? {}).filter((k) => !["report", "startDate", "endDate", "offset"].includes(k));
   if (extra.length) throw new GoogleAnalyticsConfigError(`runReport doesn't take ${extra.slice(0, 3).join(", ")}`);
-  if (typeof query.report !== "string" || !Object.hasOwn(GA4_REPORTS, query.report)) throw new GoogleAnalyticsConfigError("the Google Analytics connector only reads its two listed reports");
+  if (typeof query.report !== "string" || !Object.hasOwn(GA4_REPORTS, query.report)) throw new GoogleAnalyticsConfigError("the Google Analytics connector only reads its three listed reports");
   const start = ga4DayMs(query.startDate);
   const end = ga4DayMs(query.endDate);
   if (Number.isNaN(start) || Number.isNaN(end)) throw new GoogleAnalyticsConfigError("startDate and endDate must be days as YYYY-MM-DD");
   if (end < start || (end - start) / DAY_MS + 1 > GA4_MAX_RANGE_DAYS) throw new GoogleAnalyticsConfigError(`a report covers 1 to ${GA4_MAX_RANGE_DAYS} days`);
   if (!Number.isInteger(query.offset) || query.offset < 0) throw new GoogleAnalyticsConfigError("offset must be a whole number from 0");
   const { dimensions, metrics } = GA4_REPORTS[query.report];
+  const filter = GA4_REPORT_FILTERS[query.report];
   return {
     dateRanges: [{ startDate: query.startDate, endDate: query.endDate }],
     dimensions: dimensions.map((name) => ({ name })),
     metrics: metrics.map((name) => ({ name })),
+    ...(filter ? { dimensionFilter: filter } : {}),
     orderBys: dimensions.map((dimensionName) => ({ dimension: { dimensionName } })),
     limit: String(GA4_PAGE_SIZE),
     offset: String(query.offset),
