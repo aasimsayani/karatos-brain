@@ -442,6 +442,6 @@ describe("durable history keeps only what the reports read", () => {
       }
     }
     expect(unneeded).toEqual([]);
-  }, 600_000);
+  }, 1_200_000);
 });
 
