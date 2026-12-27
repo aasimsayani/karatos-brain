@@ -44,6 +44,7 @@ export * from "./appointment-desk.js";
 export * from "./audiences.js";
 export * from "./season-plan.js";
 export * from "./pairings.js";
+export * from "./price-check.js";
 export * from "./returns-desk.js";
 export * from "./gift-cards.js";
 export * from "./durable-history.js";

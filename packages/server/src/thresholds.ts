@@ -54,6 +54,12 @@ import {
   PAIRING_MIN_ORDERS_RANGE,
   PAIRING_WINDOW_DAYS,
   PAIRING_WINDOW_DAYS_RANGE,
+  PRICE_CATALOG_TYPES,
+  PRICE_SALES_DAYS,
+  PRICE_SUPPLIER_TYPES,
+  PRICE_TARGET_MARGIN_PERCENT,
+  PRICE_TARGET_MARGIN_PERCENT_RANGE,
+  soldMargins,
   pairingCategories,
   pairingCoincidences,
   pairingReturnLags,
@@ -125,6 +131,7 @@ export const CALIBRATED_SETTINGS = [
   "SEASON_LEAD_DAYS",
   "PAIRING_MIN_ORDERS",
   "PAIRING_WINDOW_DAYS",
+  "PRICE_TARGET_MARGIN_PERCENT",
   "MONEY_RESULT_DAYS",
   "RETURN_RATE_ALERT_PERCENT",
   "GIFT_CARD_NUDGE_DAYS",
@@ -199,6 +206,8 @@ export interface ThresholdSettings {
   pairingMinOrders?: number;
   /** PAIRING_WINDOW_DAYS. Absent: 365. */
   pairingWindowDays?: number;
+  /** PRICE_TARGET_MARGIN_PERCENT. Absent: 50. */
+  priceTargetMarginPercent?: number;
   /** MONEY_RESULT_DAYS. Absent: 14. */
   moneyResultDays?: number;
   /** RETURN_RATE_ALERT_PERCENT. Absent: 100. */
@@ -783,6 +792,8 @@ export interface ThresholdInput {
   campaignEvents?: readonly StoredEvent[];
   /** Returns, refunds and sales in the period, for RETURN_RATE_ALERT_PERCENT. Absent: none. */
   returnEvents?: readonly StoredEvent[];
+  /** The catalog and supplier invoice lines (PRICE_CATALOG_TYPES, PRICE_SUPPLIER_TYPES) from a year before the period to now, for PRICE_TARGET_MARGIN_PERCENT with saleEvents. Absent: none. */
+  costEvents?: readonly StoredEvent[];
   /** Days from sale to first redemption of each gift card sold in the period and matched to its redemption, for GIFT_CARD_NUDGE_DAYS. Absent: none. */
   giftCardDays?: readonly number[];
   settings: ThresholdSettings;
@@ -1244,6 +1255,27 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // The store's own sold margins: a target under nine in ten of them flags only the pieces priced thinner than the store
+  // usually sells, so the suggestion is the 10th percentile.
+  const margins = soldMargins({ catalog: input.costEvents ?? [], suppliers: input.costEvents ?? [], sales: input.saleEvents ?? [], timeZone: period.timeZone, from: period.from, to: period.to });
+  suggestions.push(
+    suggestion({
+      setting: "PRICE_TARGET_MARGIN_PERCENT",
+      unit: "percent",
+      current: settings.priceTargetMarginPercent ?? PRICE_TARGET_MARGIN_PERCENT,
+      sample: margins,
+      judged: margins,
+      // The price check flags a piece whose margin is under the target.
+      raises: (margin, limit) => margin < limit,
+      suggest: (p10) => clamp(Math.floor(p10), PRICE_TARGET_MARGIN_PERCENT_RANGE),
+      tail: "low",
+      shown: round1,
+      what: "units sold in the period whose cost is known",
+      basis: `The margin of each unit sold in the period whose cost is known ((its price after discount − its cost) ÷ its price); a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, so the price check flags only pieces priced thinner than nine in ten of the store's own sales, from ${PRICE_TARGET_MARGIN_PERCENT_RANGE.min} to ${PRICE_TARGET_MARGIN_PERCENT_RANGE.max} percent. It describes what the store sells at, not what it should: a higher target can be the right call.`,
+      tooFew: "units sold with a known cost",
+    }),
+  );
+
   // How far above the store's own return rate its pieces run: a hotspot line below most of them flags pieces that are
   // only ordinary for this store, so the suggestion flags only the top tenth.
   const excess = returnRateExcessSample(input.returnEvents ?? [], [], from, new Date(Date.parse(to) + 1).toISOString(), now);
@@ -1314,7 +1346,7 @@ export async function readThresholdSuggestions(
   // Sales pace is judged from completed sales, which carry the channel, from the baseline before the period to now.
   const period = thresholdPeriod(now, days, settings.storeHours.timeZone);
   const timeZone = settings.storeHours.timeZone;
-  const [sales, first, ads, reviews, reviewOrders, stock, appointments, campaigns, returns, giftCardSales] = memory.eventsBetween
+  const [sales, first, ads, reviews, reviewOrders, stock, appointments, campaigns, returns, giftCardSales, costs] = memory.eventsBetween
     ? await Promise.all([
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, dayBounds(addDays(period.startDay, -7 * PACE_BASELINE_WEEKS), timeZone).from, period.to, THRESHOLD_SIGNAL_LIMIT),
         memory.eventsBetween(organizationId, PACE_SALE_TYPES, new Date(0).toISOString(), period.to, 1),
@@ -1332,8 +1364,10 @@ export async function readThresholdSuggestions(
         memory.eventsBetween(organizationId, [...RETURN_EVENT_TYPES, ...RETURN_SALE_TYPES], period.from, new Date(Date.parse(period.to) + 1).toISOString(), THRESHOLD_SIGNAL_LIMIT),
         // Gift cards sold and spent from a year before the period, so a card sold earlier isn't taken for one in it.
         memory.eventsBetween(organizationId, [...GIFT_CARD_SALE_TYPES, ...GIFT_CARD_ORDER_TYPES], new Date(Date.parse(period.from) - 365 * DAY_MS).toISOString(), new Date(Date.parse(now) + 1).toISOString(), THRESHOLD_SIGNAL_LIMIT),
+        // The catalog and supplier invoice lines from a year before the period, for each sold piece's cost.
+        memory.eventsBetween(organizationId, [...PRICE_CATALOG_TYPES, ...PRICE_SUPPLIER_TYPES], new Date(Date.parse(period.from) - PRICE_SALES_DAYS * DAY_MS).toISOString(), new Date(Date.parse(now) + 1).toISOString(), THRESHOLD_SIGNAL_LIMIT),
       ])
-    : [[], [], [], [], [], [], [], [], [], []];
+    : [[], [], [], [], [], [], [], [], [], [], []];
   // Only the organization's own signals, whatever the store hands back.
   const own = (list: Signal[]) => list.filter((s) => s.organizationId === organizationId);
   return suggestThresholds({
@@ -1351,6 +1385,7 @@ export async function readThresholdSuggestions(
     appointmentEvents: appointments.filter((e) => e.organizationId === organizationId),
     campaignEvents: campaigns.filter((e) => e.organizationId === organizationId),
     returnEvents: returns.filter((e) => e.organizationId === organizationId),
+    costEvents: costs.filter((e) => e.organizationId === organizationId),
     giftCardDays: daysToFirstRedemption(giftCardSales.filter((e) => e.organizationId === organizationId), own(giftCardSignals), period.from, new Date(Date.parse(period.to) + 1).toISOString(), now, timeZone),
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),
@@ -1358,6 +1393,6 @@ export async function readThresholdSuggestions(
     settings,
     now,
     days,
-    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, giftCardSignals, sales, ads, reviews, reviewOrders, stock, appointments, campaigns, returns, giftCardSales].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
+    truncated: [replySignals, benchSignals, stockSignals, customerSignals, financeSignals, leadSignals, quoteSignals, giftCardSignals, sales, ads, reviews, reviewOrders, stock, appointments, campaigns, returns, giftCardSales, costs].some((list) => list.length >= THRESHOLD_SIGNAL_LIMIT),
   });
 }

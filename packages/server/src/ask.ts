@@ -26,6 +26,7 @@ import {
   type Audiences,
   type SeasonPlan,
   type Pairings,
+  type PriceCheck,
   type ReturnsDesk,
   type GiftCardDesk,
   type MoneyResults,
@@ -69,6 +70,8 @@ export interface AskSources extends BriefSources {
   seasonPlanReport?: (question: string) => Promise<SeasonPlan>;
   /** Pairings narrowed to the piece or category a question names, for "what sells with this pendant?". Absent: the answer says there are none. */
   pairingsReport?: (question: string) => Promise<Pairings>;
+  /** The price check as of now, for "are any pieces underpriced?". Absent: the answer says there is none. */
+  priceCheckReport?: () => Promise<PriceCheck>;
   /** The returns desk as of now, for "how are returns?". Absent: the answer says there is none. */
   returnsReport?: () => Promise<ReturnsDesk>;
   /** The gift card desk as of now, for "how are gift cards doing?". Absent: the answer says there is none. */
@@ -172,6 +175,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "pairings") {
     const pairings = sources.pairingsReport ? await sources.pairingsReport(question) : undefined;
     return answerQuestion(question, route, { ...data, ...(pairings ? { pairings } : {}) });
+  }
+  if (intent === "price_check") {
+    const priceCheck = sources.priceCheckReport ? await sources.priceCheckReport() : undefined;
+    return answerQuestion(question, route, { ...data, ...(priceCheck ? { priceCheck } : {}) });
   }
   if (intent === "review_desk") {
     const reviewDesk = sources.reviewDeskReport ? await sources.reviewDeskReport() : undefined;

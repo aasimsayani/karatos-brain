@@ -10,6 +10,7 @@ import type { BriefGiftCards } from "./gift-cards.js";
 import type { BriefAudiences } from "./audiences.js";
 import type { BriefSeasonPlan } from "./season-plan.js";
 import type { BriefPairings } from "./pairings.js";
+import type { BriefPriceCheck } from "./price-check.js";
 import type { BriefMoneyResults } from "./money-results.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
@@ -236,6 +237,8 @@ export interface DailyBriefInput {
   season?: BriefSeasonPlan;
   /** On Mondays, the top pair, the top cross-sell and the customers ready for the next piece (see pairings.ts); absent otherwise. */
   pairings?: BriefPairings;
+  /** The price check's section, when a metal moved on its latest reading in the day or a piece is newly flagged (see price-check.ts); absent otherwise. */
+  priceCheck?: BriefPriceCheck;
   /** Money list results' weekly "What the money list brought in" (see money-results.ts); absent when it isn't the week's first open day or nothing came of the week. */
   moneyResults?: BriefMoneyResults;
   /** The returns desk's Returns section (see returns-desk.ts); absent when there is no open return and no hotspot. */
@@ -398,6 +401,8 @@ export interface DailyBrief {
   season?: BriefSeasonPlan | null;
   /** On Mondays, what sells together: the top pair, the top cross-sell and the follow-on segment. Null when sales aren't connected. */
   pairings?: BriefPairings | null;
+  /** A metal move or a newly flagged piece: the pieces to reprice and what it is worth. Null when no product data is connected. */
+  priceCheck?: BriefPriceCheck | null;
   /**
    * What is in the case but not on the website, and what the website lists wrongly. Shown only when both a website store
    * and a point of sale or inventory system are connected and synced: it is a comparison of the two, so with one
@@ -750,6 +755,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   withheld("Season plan", "sales", brief.season);
   if (brief.pairings) lines.push("", "Pairings this week", brief.pairings.text);
   withheld("Pairings this week", "sales", brief.pairings);
+  if (brief.priceCheck) lines.push("", "Price check", brief.priceCheck.text);
+  withheld("Price check", "prices", brief.priceCheck);
   lines.push("", "Unusual");
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
@@ -841,6 +848,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("season", gate("sales", input.season)),
     // Only on the days it has a section (Mondays): not a "not connected" line every morning.
     ...withSection("pairings", input.pairings === undefined ? undefined : gate("sales", input.pairings)),
+    // Only on a day with a move or a newly flagged piece: not a "not connected" line every morning.
+    ...withSection("priceCheck", input.priceCheck === undefined ? undefined : gate("prices", input.priceCheck)),
     ...(cov ? { coverage: cov } : {}),
   };
   return { ...brief, text: render(brief) };

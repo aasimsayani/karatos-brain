@@ -18,6 +18,7 @@ import {
   MONEY_RESULT_SIGNAL_KINDS,
   PACE_MAX_EVENTS,
   type BriefMoneyResults,
+  type MoneyOutcome,
   type MeasuredMoneyRate,
   type MoneyList,
   type MoneyResults,
@@ -58,9 +59,9 @@ export function createMoneyResults(options: MoneyResultsOptions) {
   const since = (at: Date) => new Date(at.getTime() - MONEY_RESULT_LOOKBACK_DAYS * DAY_MS).toISOString();
 
   /** Every record in the lookback, settled as of `at`, with what changed saved. */
-  async function settled(at: Date): Promise<{ records: MoneyResultRecord[]; truncated: boolean }> {
+  async function settled(at: Date): Promise<{ records: MoneyResultRecord[]; outcomes: MoneyOutcome[]; truncated: boolean }> {
     const records = await options.store.listResults(org, since(at));
-    if (!records.length) return { records, truncated: false };
+    if (!records.length) return { records, outcomes: [], truncated: false };
     // Outcomes from the earliest time any record can still be credited: its mark, or when it was first shown.
     const earliest = Math.min(...records.map((r) => Date.parse(r.doneAt ?? r.firstShownAt)), at.getTime() - MONEY_RESULT_CALIBRATION_DAYS * DAY_MS);
     const [actions, sales, signals, events, identities] = await Promise.all([
@@ -74,12 +75,13 @@ export function createMoneyResults(options: MoneyResultsOptions) {
     const outcomes = readMoneyOutcomes({ sales, signals, events: events.slice(0, PACE_MAX_EVENTS) });
     const result = settleMoneyResults({ records, actions, outcomes, now: at.toISOString(), windowDays, customerOf: (ref) => links.find(ref) });
     if (result.changed.length) await options.store.saveResults(org, result.changed);
-    return { records: result.records, truncated: events.length > PACE_MAX_EVENTS || sales.length >= MONEY_RESULT_SIGNAL_LIMIT || signals.length >= MONEY_RESULT_SIGNAL_LIMIT };
+    return { records: result.records, outcomes, truncated: events.length > PACE_MAX_EVENTS || sales.length >= MONEY_RESULT_SIGNAL_LIMIT || signals.length >= MONEY_RESULT_SIGNAL_LIMIT };
   }
 
   async function report(at: Date): Promise<{ report: MoneyResults; records: MoneyResultRecord[] }> {
-    const { records, truncated } = await settled(at);
-    const r = buildMoneyResults({ organizationId: org, timeZone: options.timeZone, now: at.toISOString(), records, windowDays });
+    const { records, outcomes, truncated } = await settled(at);
+    // The outcomes too, for the margin the price check's fixes kept after the listing changed.
+    const r = buildMoneyResults({ organizationId: org, timeZone: options.timeZone, now: at.toISOString(), records, windowDays, outcomes });
     if (truncated) r.notes.push("More sales, payments or events were found than were read, so some outcomes may be missing.");
     return { report: r, records };
   }

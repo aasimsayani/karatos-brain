@@ -411,5 +411,34 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("shopify", "sale.completed", ago(31), { saleId: "shopify:order:gc3", customerId: "shopify:customer:gb2", channel: "online", lines: [{ sku: "EGIFT-100", quantity: 1, unitPriceCents: 10_000, discountCents: 0, giftCard: true, recipientId: "shopify:customer:gr2" }], totalCents: 10_000, payments: [{ method: "card", amountCents: 10_000 }] });
   push("shopify", "customer.profile_updated", ago(31), { customerId: "shopify:customer:gr2", name: "Gift Recipient", marketingConsent: true });
   push("squarespace", "order.updated", ago(20), { orderId: "squarespace:order:gc4", createdAt: ago(20), customerId: "squarespace:customer:gb3", totalCents: 5_000, payment: "PAID", testMode: false, lines: [{ type: "GIFT_CARD", quantity: 1, unitPriceCents: 5_000 }] });
+
+  // ---------------------------------------------------------------------------
+  // The price check: a year of gold closes ($2,000 an ounce until 60 days ago, $2,300 since), a 14k gold ring whose
+  // price last changed when gold was $2,000 (its metal value has risen 15% since) and that sells about once a week, a
+  // pendant whose only cost is a Stuller invoice line (below the target margin), and two pieces costed from a
+  // supplier's invoice lines: one by its unit cost, one by its amount over its units.
+  for (let d = 210; d >= 0; d -= d > 7 ? 5 : 1) push("metals_api", "metal.price_updated", ago(d), { metal: "gold", spotPerTroyOunceCents: d >= 60 ? 200_000 : 230_000, quote: "close", priceDate: localDay(NOW_MS - d * DAY) });
+  push("inventory_pos", "inventory.received", ago(205), { sku: "PC-RING", title: "Gold Signet Ring", category: "ring", metal: "gold", karat: 14, weightGrams: 6, costCents: 30_000, retailPriceCents: 75_000, quantity: 8 });
+  product(200, "pcring", "Gold Signet Ring", { productType: "Rings", tags: [] }, [{ sku: "PC-RING", variantId: "shopify:variant:6601", priceCents: 75_000, inventoryQuantity: 8 }]);
+  product(150, "pcring", "Gold Signet Ring", { productType: "Rings", tags: [] }, [{ sku: "PC-RING", variantId: "shopify:variant:6601", priceCents: 80_000, inventoryQuantity: 8 }]);
+  for (const d of [26, 19, 12, 5]) push("shopify", "sale.completed", ago(d), { saleId: `shopify:order:pc${d}`, channel: "online", lines: [{ sku: "PC-RING", quantity: 1, unitPriceCents: 80_000, discountCents: 0 }], totalCents: 80_000, payments: [{ method: "card", amountCents: 80_000 }] });
+  product(120, "pcpend", "Gold Bar Pendant", { productType: "Pendants", tags: [] }, [{ sku: "PC-PEND", variantId: "shopify:variant:6602", priceCents: 70_000, inventoryQuantity: 2 }]);
+  push("stuller", "vendor_invoice.received", ago(100), {
+    vendor: "Stuller",
+    invoiceNumber: "90001234",
+    status: "Invoiced",
+    invoiceDate: ago(100),
+    currency: "USD",
+    trackingNumber: "TRACK-EXAMPLE",
+    lines: [{ lineNumber: 1, itemNumber: "PC-PEND", description: "Bar pendant", shipQuantity: 2, unitPriceCents: 50_000, lineTotalCents: 100_000, notes: "For the front case" }],
+  });
+  product(110, "pcband", "Plain Band", { productType: "Rings", tags: [] }, [{ sku: "PC-BAND", variantId: "shopify:variant:6603", priceCents: 40_000, inventoryQuantity: 1 }, { sku: "PC-HOOP", variantId: "shopify:variant:6604", priceCents: 30_000, inventoryQuantity: 2 }, { sku: "PC-MEMO", variantId: "shopify:variant:6605", priceCents: 60_000, inventoryQuantity: 1 }]);
+  const supplierLine = (n: number, line: Record<string, unknown>) =>
+    push("supplier_invoices", "supplier_invoice.line_imported", ago(90), { lineId: `supplier:example-supply:invoice:INV-77:${n}`, supplier: "example-supply", documentType: "invoice", documentNumber: "INV-77", documentDate: localDay(NOW_MS - 90 * DAY), description: "Gold piece", diamond: "none", warrantyStatement: "none", kimberleyProcess: false, currency: "USD", ...line });
+  // The band's line amount carries a $15 finishing charge: its unit cost is what it cost.
+  supplierLine(0, { sku: "PC-BAND", quantity: 1, unitCostCents: 25_000, amountCents: 26_500 });
+  supplierLine(1, { sku: "PC-HOOP", quantity: 2, amountCents: 36_000 });
+  // A piece on memo is the supplier's until sold: its line is no cost of the store's.
+  push("supplier_invoices", "supplier_invoice.line_imported", ago(90), { lineId: "supplier:example-supply:memo:M-5:0", supplier: "example-supply", documentType: "memo", documentNumber: "M-5", documentDate: localDay(NOW_MS - 90 * DAY), sku: "PC-MEMO", quantity: 1, amountCents: 40_000, diamond: "none", warrantyStatement: "none", kimberleyProcess: false, currency: "USD" });
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }
