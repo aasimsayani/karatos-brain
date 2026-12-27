@@ -38,7 +38,7 @@ export interface SourceGroup {
   integrations: readonly string[];
 }
 
-export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards";
+export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards" | "metal_prices";
 
 /**
  * Every kind of system a figure can be fed by. The first connector of each is the one named when the label is a
@@ -76,9 +76,11 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
     label: "a store or point of sale that reports gift cards (Shopify, Square, Lightspeed X-Series, point-of-sale exports, Squarespace, WooCommerce, BigCommerce or Clover)",
     integrations: ["shopify", "square", "lightspeed", "inventory_pos", "sftp_exports", "squarespace", "woocommerce", "bigcommerce", "clover"],
   },
+  // The price check's metal values: spot prices from a metal price feed.
+  metal_prices: { id: "metal_prices", label: "a metal price feed (Metals-API or nFusion)", integrations: ["metals_api", "nfusion"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "prices" | "metal_prices";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -132,6 +134,10 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   returns: { id: "returns", label: "Returns", groups: ["store", "pos"], eventTypes: SALE_TYPES },
   // The gift card desk: gift cards sold and spent, from the systems that report them.
   gift_cards: { id: "gift_cards", label: "Gift cards", groups: ["gift_cards"], eventTypes: ["sale.completed"] },
+  // The price check: the pieces for sale and their prices, from the website store or the store's own stock system.
+  prices: { id: "prices", label: "Price check", groups: ["store", "stock"], eventTypes: ["product.updated", "inventory.received"] },
+  // The price check's metal values: spot prices.
+  metal_prices: { id: "metal_prices", label: "Metal prices", groups: ["metal_prices"], eventTypes: ["metal.price_updated"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -441,6 +447,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   season_prep: ["store", "pos"],
   // Pairings: what sells together and next, from the store's own sales.
   pairing: ["store", "pos"],
+  // The price check: pieces for sale and their prices, from the website store or the stock system.
+  price_fix: ["store", "pos"],
   return_save: ["store", "pos"],
   return_hotspot: ["store", "pos"],
   gift_card_nudge: ["gift_cards"],

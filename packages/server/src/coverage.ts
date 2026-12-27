@@ -125,6 +125,7 @@ export const COVERAGE_ZERO_TEXT = {
   appointments: "Appointment desk: 0 bookings in the last 90 days and 0 appointments in the next 7.",
   audiences: "Audiences: 0 customers to group: no sales, repairs or checkouts with a customer have come in.",
   pairings: "Pairings: 0 completed sales in the window, so nothing sells together yet.",
+  prices: "Price check: 0 pieces for sale with a price, so nothing to check yet.",
 } as const;
 
 /**

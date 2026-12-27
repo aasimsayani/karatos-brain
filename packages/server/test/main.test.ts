@@ -310,6 +310,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       SEASON_SHIP_DAYS: tuned(5, 5),
       PAIRING_MIN_ORDERS: tuned(5, 5),
       PAIRING_WINDOW_DAYS: tuned(365, 365),
+      PRICE_TARGET_MARGIN_PERCENT: tuned(50, 50),
       MONEY_RESULT_DAYS: tuned(14, 14),
       RETURN_RATE_ALERT_PERCENT: tuned(100, 100),
       GIFT_CARD_NUDGE_DAYS: tuned(30, 30),

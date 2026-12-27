@@ -14,6 +14,7 @@ import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from 
 import type { AudienceForMoneyList } from "./audiences.js";
 import type { SeasonForMoneyList } from "./season-plan.js";
 import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
+import { PRICE_FORECAST_DAYS, priceFixRecordId, type PriceCheckForMoneyList } from "./price-check.js";
 import { RETURN_RATES, type ReturnRateName, type ReturnsForMoneyList } from "./returns-desk.js";
 import { GIFT_CARD_RATES, type GiftCardRateName, type GiftCardsForMoneyList } from "./gift-cards.js";
 import { collectsOwnPayment, weekStartOf, type PaceRead, type SalesPaceReport } from "./sales-pace.js";
@@ -144,6 +145,7 @@ export type MoneyRateName =
   | "seasonPrep"
   | "pairingAttach"
   | "pairingFollowOn"
+  | "priceFix"
   | ReturnRateName
   | GiftCardRateName
   | CustomRateName
@@ -174,6 +176,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   // in the list's rates, for a store with no pair yet.
   pairingAttach: { rate: 0.1, label: "of visits with a piece that also have its partner, once it is shown on the piece's page", from: "default" },
   pairingFollowOn: { rate: 0.1, label: "of customers inside a follow-on pair's typical window who buy the next piece", from: "default" },
+  // The price check: each entry's base is already the margin recovered on its forecast units, so it is kept whole.
+  priceFix: { rate: 1, label: "of the margin recovered on the forecast units, once the price is corrected", from: "store" },
   ...RETURN_RATES,
   ...GIFT_CARD_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
@@ -217,6 +221,7 @@ export const MONEY_SOURCES = [
   "audience_campaign",
   "season_prep",
   "pairing",
+  "price_fix",
   "return_save",
   "return_hotspot",
   "gift_card_nudge",
@@ -408,6 +413,11 @@ export interface MoneyListInput {
    * Null (or absent) without pairings or with nothing to show.
    */
   pairings?: PairingsForMoneyList | null;
+  /**
+   * The price check (see price-check.ts): the flagged pieces worth the most, each valued at the margin recovered on its
+   * forecast units at the corrected price. Null (or absent) without the price check or with nothing flagged.
+   */
+  priceCheck?: PriceCheckForMoneyList | null;
   /**
    * The returns desk's open returns to save and its worst hotspot, with the rates they were valued with (see
    * returns-desk.ts), or null (or absent) when no sale or return has come in.
@@ -1295,6 +1305,28 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // The price check: each flagged piece, keyed by its SKU and the price it is at, so one marked done stays done until its
+  // price changes; its record carries the price suggested, so money list results can follow the listing to it.
+  if (input.priceCheck !== undefined) seen("price_fix");
+  if (input.priceCheck) {
+    for (const f of input.priceCheck.fixes) {
+      drafts.push({
+        source: "price_fix",
+        key: `fix:${f.sku}:${f.priceCents}`,
+        record: { kind: "price_fix", id: priceFixRecordId(f.sku, f.priceCents, f.correctedPriceCents), system: f.priceSystem },
+        customerRef: null,
+        why: `${f.title ?? f.sku} (${f.sku}) is priced at ${dollars(f.priceCents)}. ${f.why}`,
+        nextStep: `Raise ${f.sku}'s price on ${f.priceSystem} from ${dollars(f.priceCents)} to at least ${dollars(f.correctedPriceCents)}. KaratOS changes no price.`,
+        baseCents: f.valueCents,
+        baseLabel: `(the margin recovered over the next ${PRICE_FORECAST_DAYS} days: ${f.formula})`,
+        rateName: "priceFix",
+        dueAt: null,
+        words: { overdue: "", due: "", open: "no due date: reprice this week" },
+        eventIds: f.eventIds,
+      });
+    }
+  }
+
   // The returns desk: each open return, keyed by the return, so one marked done stays done; and the worst hotspot, keyed
   // by its SKU and the week, so a listing marked fixed comes back only if the piece is still coming back the week after.
   if (input.returns !== undefined) {
@@ -1524,6 +1556,7 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   audience_campaign: "a sale from the audience, as audiences measure it",
   season_prep: "stock received or a live listing",
   pairing: "an order with both pieces, or the customer's follow-on purchase",
+  price_fix: "the listing's price raised to at least the price suggested",
   return_save: "an exchange order, a resize or repair, or store credit spent",
   return_hotspot: "the listing updated",
   gift_card_nudge: "the card redeemed, by the card or its holder",
@@ -1559,6 +1592,7 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   audience_campaign: "an audience to send a campaign to",
   season_prep: "a top seller to restock or list before the season",
   pairing: "a piece that sells with another, or the next piece due",
+  price_fix: "a piece priced under its metal, its cost at the target margin or a metal rise",
   return_save: "a return to save",
   return_hotspot: "a piece that keeps coming back",
   gift_card_nudge: "a gift card not yet spent",
@@ -1594,6 +1628,7 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   audience_campaign: "audiences: the biggest segment by value, one entry a week to send its campaign; valued at its members' bases times its rate",
   season_prep: "the season plan: last season's top movers that are out of stock, short of cover for the season or not live online, the 10 worth the most, while the next peak is within SEASON_LEAD_DAYS",
   pairing: "pairings: the 5 cross-sells worth the most (sale.completed over PAIRING_WINDOW_DAYS, pairs with PAIRING_MIN_ORDERS or more visits together and a lift of 1.5 or more), valued at the piece's online orders × the attach rate × the partner's average price; and the 10 customers ready for the next piece worth the most, from the ready_for_next_piece audience, valued at the follow-on rate × the next piece's average price",
+  price_fix: "the price check: the 10 flagged pieces worth the most (under metal value × 1.25, under PRICE_TARGET_MARGIN_PERCENT, or metal up 5% or more since the price last changed), valued at the units forecast over the next 90 days at the last 28 days' pace (no more than on hand) × the rise to the corrected price",
   return_save: "the returns desk: sale.returned from the last 30 days with no exchange, store credit spent or repair from the same customer yet, valued at the refund times the save rate for its reason",
   return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",
   gift_card_nudge: "the gift card desk: gift cards sold (sale.completed gift card lines, Squarespace GIFT_CARD lines) never redeemed (sale.credit_redeemed) and GIFT_CARD_NUDGE_DAYS or more old, the 10 biggest balances, valued at the balance with the spend over the card times the nudge rate",

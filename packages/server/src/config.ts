@@ -65,6 +65,8 @@ import {
   PAIRING_MIN_ORDERS_RANGE,
   PAIRING_WINDOW_DAYS,
   PAIRING_WINDOW_DAYS_RANGE,
+  PRICE_TARGET_MARGIN_PERCENT,
+  PRICE_TARGET_MARGIN_PERCENT_RANGE,
   parseSeasonEvents,
   RETURN_RATE_ALERT_PERCENT,
   RETURN_RATE_ALERT_PERCENT_RANGE,
@@ -310,6 +312,8 @@ export const InstanceConfigSchema = z
   PAIRING_MIN_ORDERS: z.coerce.number().int().min(PAIRING_MIN_ORDERS_RANGE.min).max(PAIRING_MIN_ORDERS_RANGE.max).default(PAIRING_MIN_ORDERS),
   /** Days, 30 to 1096, of sales pairings are measured over. See docs/pairings.md. */
   PAIRING_WINDOW_DAYS: z.coerce.number().int().min(PAIRING_WINDOW_DAYS_RANGE.min).max(PAIRING_WINDOW_DAYS_RANGE.max).default(PAIRING_WINDOW_DAYS),
+  /** Percent, 10 to 80, of margin over its known cost a piece's price should leave: the price check flags a piece under it. See docs/price-check.md. */
+  PRICE_TARGET_MARGIN_PERCENT: z.coerce.number().int().min(PRICE_TARGET_MARGIN_PERCENT_RANGE.min).max(PRICE_TARGET_MARGIN_PERCENT_RANGE.max).default(PRICE_TARGET_MARGIN_PERCENT),
   /** Percent, 25 to 400, above the store's own return rate at which a SKU (5 or more sold in 90 days) is a returns hotspot. See docs/returns-desk.md. */
   RETURN_RATE_ALERT_PERCENT: z.coerce.number().int().min(RETURN_RATE_ALERT_PERCENT_RANGE.min).max(RETURN_RATE_ALERT_PERCENT_RANGE.max).default(RETURN_RATE_ALERT_PERCENT),
   /** Days, 7 to 180, after a gift card is sold unredeemed before the gift card desk lists it to nudge. See docs/gift-cards.md. */
@@ -612,6 +616,7 @@ export type TunableSetting =
   | "SEASON_SHIP_DAYS"
   | "PAIRING_MIN_ORDERS"
   | "PAIRING_WINDOW_DAYS"
+  | "PRICE_TARGET_MARGIN_PERCENT"
   | "MONEY_RESULT_DAYS"
   | "RETURN_RATE_ALERT_PERCENT"
   | "GIFT_CARD_NUDGE_DAYS"
@@ -658,6 +663,7 @@ export function instanceLimits(
     SEASON_SHIP_DAYS: plain(config.SEASON_SHIP_DAYS, SEASON_SHIP_DAYS),
     PAIRING_MIN_ORDERS: plain(config.PAIRING_MIN_ORDERS, PAIRING_MIN_ORDERS),
     PAIRING_WINDOW_DAYS: plain(config.PAIRING_WINDOW_DAYS, PAIRING_WINDOW_DAYS),
+    PRICE_TARGET_MARGIN_PERCENT: plain(config.PRICE_TARGET_MARGIN_PERCENT, PRICE_TARGET_MARGIN_PERCENT),
     MONEY_RESULT_DAYS: plain(config.MONEY_RESULT_DAYS, MONEY_RESULT_DAYS),
     RETURN_RATE_ALERT_PERCENT: plain(config.RETURN_RATE_ALERT_PERCENT, RETURN_RATE_ALERT_PERCENT),
     GIFT_CARD_NUDGE_DAYS: plain(config.GIFT_CARD_NUDGE_DAYS, GIFT_CARD_NUDGE_DAYS),

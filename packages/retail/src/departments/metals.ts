@@ -48,7 +48,18 @@ const RefinerSettlementLine = z.object({
 
 type Purchase = z.infer<typeof GoldPurchaseCompleted>;
 type Settlement = z.infer<typeof RefinerSettlementLine>;
-const PRICE_MOVE = 0.05;
+/**
+ * A spot move worth acting on: 5% or more between the two latest readings of a metal. The metals price-move rule and the
+ * price check (see price-check.ts) both use it, so a move the rule raises is the move the price check's brief names.
+ */
+export const METAL_PRICE_MOVE = 0.05;
+
+/** The change from one spot reading to the next, as a share, when it is a move (METAL_PRICE_MOVE or more either way); else null. */
+export function metalPriceMove(fromCents: number, toCents: number): number | null {
+  if (!(fromCents > 0) || !(toCents > 0)) return null;
+  const change = (toCents - fromCents) / fromCents;
+  return Math.abs(change) < METAL_PRICE_MOVE ? null : change;
+}
 const THIN_MARGIN = 0.85;
 /** Refiners commonly pay 95 to 99 percent of spot on fine metal; under 90 is worth a second quote. */
 const LOW_PAYABLE = 0.9;
@@ -101,8 +112,8 @@ export const metals: DepartmentModule = {
           const [before, after] = prices.slice(-2) as [Signal, Signal];
           const from = value<{ spotPerTroyOunceCents: number }>(before).spotPerTroyOunceCents;
           const to = value<{ spotPerTroyOunceCents: number }>(after).spotPerTroyOunceCents;
-          const change = (to - from) / from;
-          if (Math.abs(change) < PRICE_MOVE) return [];
+          const change = metalPriceMove(from, to);
+          if (change === null) return [];
           const pieces = signals.filter((s) => s.kind === "inventory.received" && value<{ metal?: string }>(s).metal === metal);
           const direction = change > 0 ? "up" : "down";
           // On a rise, the added metal value of the pieces in stock is margin to keep by repricing.
@@ -117,7 +128,7 @@ export const metals: DepartmentModule = {
               department: "metals",
               key: `move_${metal}`,
               organizationId,
-              summary: `${metal[0]!.toUpperCase()}${metal.slice(1)} is ${direction} ${Math.abs(Math.round(change * 1000) / 10)}% (${dollars(from)} to ${dollars(to)} per ounce). Review prices on ${pieces.length} ${metal} pieces and your buy-from-public rates.`,
+              summary: `${metal[0]!.toUpperCase()}${metal.slice(1)} is ${direction} ${Math.abs(Math.round(change * 1000) / 10)}% (${dollars(from)} to ${dollars(to)} per ounce). Review prices on ${pieces.length} ${metal} pieces (GET /v1/prices checks each against its metal value and target margin) and your buy-from-public rates.`,
               confidence: 0.8,
               expectedImpact: change > 0 ? "Protects margin on metal-heavy pieces" : "Keeps prices competitive",
               impact:

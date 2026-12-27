@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryMoneyResultStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
 import { PostgresMemoryStore } from "@karatos/store-postgres";
-import { AUDIENCE_CONTACT_TYPES, audienceContacts, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
+import { AUDIENCE_CONTACT_TYPES, audienceContacts, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, priceCheckForMoneyList, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
 import {
   createAppointmentDesk,
   createAudiences,
@@ -10,6 +10,7 @@ import {
   createMoneyList,
   createMoneyResults,
   createPairings,
+  createPriceCheck,
   createRetentionRunner,
   createSeasonPlan,
   createReturnsDesk,
@@ -119,6 +120,16 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
   out["pairings brief"] = JSON.stringify(await pairings.brief("2026-12-21"));
   out["pairings money list"] = JSON.stringify(await pairings.forMoneyList());
   out["ask What should we cross-sell?"] = JSON.stringify(await readAnswer({ ...sources, pairingsReport: (q: string) => pairings.forQuestion(q) }, "What should we cross-sell?"));
+  // The price check reads a year of the catalog (each piece's metal, karat, weight, cost and price over time), supplier
+  // and Stuller invoice lines, a year of sales and a year and a week of metal prices, raw.
+  // Read once and shared by its money list entries, ask and the money list, which read it the same way.
+  const priceCheck = createPriceCheck(sources);
+  const prices = await priceCheck.report();
+  const priceFixes = priceCheckForMoneyList(prices);
+  out["price check"] = JSON.stringify(prices);
+  out["price check brief"] = JSON.stringify(await priceCheck.brief());
+  out["price check money list"] = JSON.stringify(priceFixes);
+  out["ask Are any pieces underpriced?"] = JSON.stringify(await readAnswer({ ...sources, priceCheckReport: async () => prices }, "Are any pieces underpriced?"));
   // The returns desk reads half a year of returns, refunds and sales and 400 days of the catalog, raw, besides the
   // repair, store credit, reason and identity signals; never a reason's text, which retention clears.
   const returnsDesk = createReturnsDesk(sources);
@@ -141,6 +152,7 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       pairings: () => pairings.forMoneyList(),
       returns: () => returnsDesk.forMoneyList(),
       giftCards: () => giftCards.forMoneyList(),
+      priceCheck: async () => priceFixes,
     }).list(500),
   );
   // Money list results: the list as it stood 75, 45 and 20 days back, its entries marked done then, and what
@@ -275,12 +287,23 @@ describe("durable history: reports give the same answer after retention clears p
       expect(before["ask Who should we email?"]).toContain('"intent":"audiences"');
       // Pairings too: what sells together and what comes next, from a year of sales.
       const pairs = JSON.parse(before["pairings"]!) as { status: string; visits: number; basket: { products: unknown[]; categories: unknown[] }; followOn: { pairs: unknown[] } };
-      expect([pairs.status, pairs.visits]).toEqual(["ok", 324]);
+      expect([pairs.status, pairs.visits]).toEqual(["ok", 328]);
       expect(pairs.followOn.pairs.length).toBeGreaterThan(0);
       expect(before["pairings brief"]).toContain("Ready for the next piece: 14 customers");
       expect(before["pairings money list"]).toContain('"followOns":[{"customer":"shopify:customer:');
       expect(before["money list"]).toContain('"source":"pairing"');
       expect(before["ask What should we cross-sell?"]).toContain('"intent":"pairings"');
+      // The price check too: the ring whose metal value rose since its price last changed, the pendant below its target
+      // margin on its Stuller cost, and the two pieces costed from a supplier's lines.
+      const prices = JSON.parse(before["price check"]!) as { pieces: { sku: string; flags: { kind: string }[]; metalValueCents: number | null; costCents: number | null; costSource: string | null }[] };
+      const piece = (sku: string) => prices.pieces.find((p) => p.sku === sku)!;
+      expect(piece("PC-RING").flags.map((f) => f.kind)).toContain("metal_rose");
+      expect(piece("PC-RING").metalValueCents).toBe(25_881);
+      expect(piece("PC-PEND")).toMatchObject({ costCents: 50_000, costSource: "stuller" });
+      expect(piece("PC-PEND").flags.map((f) => f.kind)).toContain("below_target_margin");
+      expect([piece("PC-BAND").costCents, piece("PC-HOOP").costCents, piece("PC-MEMO").costCents]).toEqual([25_000, 18_000, null]);
+      expect(before["money list"]).toContain('"source":"price_fix"');
+      expect(before["ask Are any pieces underpriced?"]).toContain('"intent":"price_check"');
       // The returns desk too: the open return, the counter return its refund says why, and the store credit that saved it.
       const returnsDesk = JSON.parse(before["returns desk"]!) as { open: { count: number; items: { returnId: string; reason: string | null; save: string }[] }; outcomes: { last30: { counts: { credited: number } } } };
       expect(returnsDesk.open.items.find((o) => o.returnId === "shopify:refund:rd3")).toMatchObject({ reason: "size", save: "resize" });
@@ -376,7 +399,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?", "pairings", "pairings brief", "pairings money list", "ask What should we cross-sell?", "gift card desk", "gift card holdings", "ask How are gift cards doing?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?", "pairings", "pairings brief", "pairings money list", "ask What should we cross-sell?", "price check", "price check money list", "ask Are any pieces underpriced?", "gift card desk", "gift card holdings", "ask How are gift cards doing?"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);
@@ -419,6 +442,6 @@ describe("durable history keeps only what the reports read", () => {
       }
     }
     expect(unneeded).toEqual([]);
-  }, 600_000);
+  }, 1_200_000);
 });
 

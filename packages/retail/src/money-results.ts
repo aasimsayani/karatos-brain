@@ -5,6 +5,7 @@ import { CATALOG_NOT_LIVE, CATALOG_WEBSITES } from "./catalog-gaps.js";
 import { hasWord, MONEY_RESULT_WORDS, MONEY_SOURCES, type MeasuredMoneyRate, type MoneyList, type MoneySource } from "./money-list.js";
 import { unpaidState } from "./sales-pace.js";
 import { pairRecordSides } from "./pairings.js";
+import { priceFixRecordSides } from "./price-check.js";
 import { categoryOf } from "./product-performance.js";
 import { CATEGORIES } from "./departments/inventory.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
@@ -89,6 +90,7 @@ export const MONEY_OUTCOME_KINDS = [
   "resize_repair",
   "repair_received",
   "gift_card_redeemed",
+  "price_changed",
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
 
@@ -114,6 +116,8 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   repair_received: "collected",
   // The gift card desk's nudges: a visit paid with a gift card, the card and the spend above it.
   gift_card_redeemed: "collected",
+  // The price check's fixes: a listing's price changed. The margin it keeps is measured from later sales (priceFixes).
+  price_changed: "none",
 };
 
 /**
@@ -121,7 +125,7 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
  * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
  * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
  */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair";
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "price";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -157,6 +161,9 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   // A pair: a cross-sell is followed by an order with both pieces (or both categories) in it; a customer ready for the
   // next piece by their own purchase of it. Credited with the second piece's lines.
   pairing: { outcomes: ["sale"], match: "pair" },
+  // A price fix: the piece's listing price changed to at least the price suggested, matched by its SKU. Later sales at
+  // the new price measure the margin it kept (see priceFixResults).
+  price_fix: { outcomes: ["price_changed"], match: "price" },
   // A return saved: the same customer's exchange order, store credit spent, or a resize or repair brought in. A refund
   // is never an outcome, so a return that stays refunded doesn't count.
   return_save: { outcomes: ["sale", "credit_redeemed", "resize_repair", "repair_received"], match: "customer" },
@@ -192,6 +199,10 @@ export interface MoneyOutcome {
   cents: number;
   /** For a sale: each SKU's line revenue, so an entry about one piece is credited with that piece's line only. */
   skuCents?: Readonly<Record<string, number>>;
+  /** For a sale: each SKU's units, so a price fix can read the price each later unit sold at. */
+  skuUnits?: Readonly<Record<string, number>>;
+  /** For a price change: the new price. */
+  priceCents?: number;
   /** For a sale: each category's line revenue, by the catalog's category for each SKU, for an entry about a category pair. */
   categoryCents?: Readonly<Record<string, number>>;
   /** What it is about: order:…, quote:…, custom_order:…, invoice:…, repair_ticket:…, deal:…, review:…, sku:…, appointment:…. */
@@ -245,18 +256,19 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
   const out: MoneyOutcome[] = [];
 
   // Sales: each sale once, by its purchase (customer, total) and lines (SKUs and line revenue), joined by their event.
-  const lines = new Map<string, { at: number; cents: number; skus: Map<string, number> }>();
+  const lines = new Map<string, { at: number; cents: number; skus: Map<string, number>; units: Map<string, number> }>();
   for (const s of input.sales) {
     if (s.kind !== "sale.line") continue;
     const event = s.derivedFromEventIds[0];
     const at = Date.parse(s.observedAt);
     if (!event || Number.isNaN(at)) continue;
-    const v = value<{ sku?: unknown; revenueCents?: unknown }>(s);
-    const row = lines.get(event) ?? { at, cents: 0, skus: new Map<string, number>() };
+    const v = value<{ sku?: unknown; revenueCents?: unknown; quantity?: unknown }>(s);
+    const row = lines.get(event) ?? { at, cents: 0, skus: new Map<string, number>(), units: new Map<string, number>() };
     const cents = nonNegInt(v.revenueCents) ?? 0;
     row.cents += cents;
     const sku = str(v.sku);
     if (sku) row.skus.set(sku, (row.skus.get(sku) ?? 0) + cents);
+    if (sku) row.units.set(sku, (row.units.get(sku) ?? 0) + (nonNegInt(v.quantity) ?? 0));
     lines.set(event, row);
   }
   const sales = new Map<string, MoneyOutcome>();
@@ -280,14 +292,14 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
       ref,
       at: first ? Math.min(first.at, at) : at,
       cents,
-      ...(l ? { skuCents: Object.fromEntries(l.skus) } : {}),
+      ...(l ? { skuCents: Object.fromEntries(l.skus), skuUnits: Object.fromEntries(l.units) } : {}),
       keys: [...(saleId ? [`order:${saleId}`] : []), ...skus.map((k) => `sku:${k}`)],
       customers: [s.subject.id],
     });
   }
   for (const [event, l] of lines) {
     if (purchased.has(event)) continue;
-    sales.set(`sale:${event}`, { kind: "sale", ref: `sale:${event}`, at: l.at, cents: l.cents, skuCents: Object.fromEntries(l.skus), keys: [...l.skus.keys()].map((k) => `sku:${k}`), customers: [] });
+    sales.set(`sale:${event}`, { kind: "sale", ref: `sale:${event}`, at: l.at, cents: l.cents, skuCents: Object.fromEntries(l.skus), skuUnits: Object.fromEntries(l.units), keys: [...l.skus.keys()].map((k) => `sku:${k}`), customers: [] });
   }
   // Each sale's categories, as the catalog places its pieces: the POS's category for a piece received, else its listing's
   // words. A sale with a category pair's pieces is matched by these.
@@ -430,6 +442,7 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
     out.push({ kind: "stock_received", ref: `stock:${s.id}`, at, cents: 0, keys: [`sku:${s.subject.id}`], customers: [] });
   }
   const onHand = new Map<string, number>();
+  const prices = new Map<string, number>();
   for (const { e, at } of sortedEvents(input.events, "product.updated")) {
     const p = e.payload;
     const status = str(p.status)?.toLowerCase() ?? null;
@@ -444,6 +457,13 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
       if (q !== null) {
         onHand.set(key, q);
         if (before !== undefined && q > before) out.push({ kind: "stock_received", ref: `stock:${e.id}:${sku}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
+      }
+      // A price changed on a listing: the price check's fixes are followed by it.
+      const price = nonNegInt(v.priceCents);
+      if (price !== null && price > 0) {
+        const was = prices.get(key);
+        prices.set(key, price);
+        if (was !== undefined && was !== price) out.push({ kind: "price_changed", ref: `price:${e.id}:${sku}`, at, cents: 0, priceCents: price, keys: [`sku:${sku}`], customers: [] });
       }
       if (live) out.push({ kind: "listing_live", ref: `listing:${e.id}:${sku}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
       if (live && q !== null && q > 0) out.push({ kind: "listing_in_stock", ref: `listing_stock:${e.id}:${sku}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
@@ -569,6 +589,10 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
   if (rule.match === "record") return record ? [record] : customer ? [customer] : null;
   if (rule.match === "sku") return [`sku:${r.recordId}`];
   if (rule.match === "none") return null;
+  if (rule.match === "price") {
+    const sides = r.recordKind === "price_fix" ? priceFixRecordSides(r.recordId) : null;
+    return sides ? [`sku:${sides.sku}`] : null;
+  }
   if (rule.match === "pair") {
     const sides = r.recordKind === "pair" ? pairRecordSides(r.recordId) : null;
     if (!sides) return null;
@@ -624,10 +648,12 @@ function firstMatch(r: MoneyResultRecord, outcomes: readonly Resolved[], from: n
   const kinds = MONEY_RESULT_RULES[r.source].outcomes;
   // A rebooked consult is a new booking, never the one that was missed.
   const not = r.source === "consult_rebook" ? `appointment:${r.recordId}` : null;
+  // A price fix counts only once the price reaches the price suggested.
+  const least = r.source === "price_fix" ? (priceFixRecordSides(r.recordId)?.toCents ?? null) : null;
   for (const o of outcomes) {
     if (o.at <= from) continue;
     if (o.at > until) break;
-    if (claimed.has(o.ref) || !kinds.includes(o.kind) || !any.some((needs) => needs.every((k) => o.all.has(k))) || (not !== null && o.all.has(not))) continue;
+    if (claimed.has(o.ref) || !kinds.includes(o.kind) || !any.some((needs) => needs.every((k) => o.all.has(k))) || (not !== null && o.all.has(not)) || (least !== null && (o.priceCents ?? 0) < least)) continue;
     return o;
   }
   return null;
@@ -796,6 +822,8 @@ export interface MoneyResults {
   measuredRates: Partial<Record<MoneySource, MeasuredMoneyRate>>;
   /** The latest results credited, at most MONEY_RESULT_LISTED. */
   credited: MoneyResultCredit[];
+  /** Price fixes marked done and followed through, and the margin later sales at the new price kept; absent without any. */
+  priceFixes?: PriceFixResults;
   notes: string[];
   text: string;
 }
@@ -847,6 +875,59 @@ function period(records: readonly MoneyResultRecord[], from: number, to: number)
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), ...tally(records, from, to), bySource };
 }
 
+/** What the price check's fixes kept: the listings raised to the price suggested, and the later sales at the new price. */
+export interface PriceFixResults {
+  /** Price fixes marked done. */
+  done: number;
+  /** Of those, the listing's price changed to at least the price suggested. */
+  raised: number;
+  /** Units sold after the change at the new price or more. */
+  unitsSold: number;
+  /** Σ (each unit's price − the price before the fix), over those units. */
+  marginKeptCents: number;
+  formula: string;
+}
+
+/**
+ * The margin the price check's fixes kept: for each fix marked done whose listing price went to at least the price
+ * suggested, the units of its SKU sold after the change at that price or more, each worth its price less the price before
+ * the fix. Null without any fix marked done.
+ */
+export function priceFixResults(records: readonly MoneyResultRecord[], outcomes: readonly MoneyOutcome[]): PriceFixResults | null {
+  const done = records.filter((r) => r.source === "price_fix" && r.doneAt !== null);
+  if (!done.length) return null;
+  let raised = 0;
+  let units = 0;
+  let kept = 0;
+  const parts: string[] = [];
+  for (const r of done) {
+    const sides = priceFixRecordSides(r.recordId);
+    if (!sides || r.status !== "converted" || !r.outcome) continue;
+    raised++;
+    const from = Date.parse(r.outcome.at);
+    let mine = 0;
+    let mineUnits = 0;
+    for (const o of outcomes) {
+      if (o.kind !== "sale" || o.at < from) continue;
+      const cents = o.skuCents?.[sides.sku];
+      const n = o.skuUnits?.[sides.sku] ?? 0;
+      if (cents === undefined || n <= 0 || cents / n < sides.toCents) continue;
+      mine += cents - n * sides.fromCents;
+      mineUnits += n;
+    }
+    units += mineUnits;
+    kept += mine;
+    if (mineUnits) parts.push(`${sides.sku}: ${plural(mineUnits, "unit")} at ${dollars(sides.toCents)} or more, less ${dollars(sides.fromCents)} each = ${dollars(mine)}`);
+  }
+  return {
+    done: done.length,
+    raised,
+    unitsSold: units,
+    marginKeptCents: kept,
+    formula: parts.length ? `${parts.join("; ")}; ${dollars(kept)} in all` : `${plural(raised, "price", "prices")} raised, no unit sold at the new price yet`,
+  };
+}
+
 export interface MoneyResultsInput {
   organizationId: string;
   timeZone: string;
@@ -855,6 +936,8 @@ export interface MoneyResultsInput {
   records: readonly MoneyResultRecord[];
   /** MONEY_RESULT_DAYS. */
   windowDays: number;
+  /** The outcomes read, for the margin the price check's fixes kept. Absent: not worked out. */
+  outcomes?: readonly MoneyOutcome[];
 }
 
 /** The report: the last 30 and 90 days against the period before, by source, with the baseline and the measured rates. Pure. */
@@ -896,6 +979,8 @@ export function buildMoneyResults(input: MoneyResultsInput): MoneyResults {
     credited,
     notes,
   };
+  const fixes = input.outcomes ? priceFixResults(input.records, input.outcomes) : null;
+  if (fixes) Object.assign(report, { priceFixes: fixes });
   return { ...report, text: moneyResultsText(report) };
 }
 
@@ -922,6 +1007,7 @@ function moneyResultsText(r: Omit<MoneyResults, "text">): string {
   const c90 = r.last90.current;
   const lines = [moneyResultsLine("Money list results, last 30 days", c30), moneyResultsLine("Last 90 days", c90), moneyResultsLine("The 90 days before", r.last90.previous)];
   for (const s of c90.bySource.filter((x) => x.done)) lines.push(`- ${s.source} (${s.outcome}): ${plural(s.done, "marked done", "marked done")}, ${dollars(s.collectedCents)} collected${s.bookedCents ? `, ${dollars(s.bookedCents)} booked` : ""}; ${liftText(s)}${s.medianDaysToOutcome === null ? "" : `, median ${s.medianDaysToOutcome} days`}.`);
+  if (r.priceFixes) lines.push(`Price fixes: ${r.priceFixes.raised} of ${plural(r.priceFixes.done, "marked done", "marked done")} raised to the price suggested; ${plural(r.priceFixes.unitsSold, "unit")} sold since at the new price kept ${dollars(r.priceFixes.marginKeptCents)} of margin (${r.priceFixes.formula}).`);
   const measured = Object.entries(r.measuredRates).map(([source, m]) => `${source} ${pct(m!.rate)} (${m!.converted} of ${m!.settled})`);
   if (measured.length) lines.push(`The money list now values ${measured.join(", ")} with the store's own measured conversion.`);
   return lines.join("\n");
