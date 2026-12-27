@@ -172,6 +172,9 @@ describe("GET /v1/prices", () => {
     expect(p.value.valueCents).toBe(0);
     const empty = await start({ coverage: ["shopify", "inventory_pos", "metals_api"] });
     expect((await empty.call("GET", "/v1/prices")).body.prices.text).toMatch(/^Price check: 0 pieces for sale with a price, so nothing to check yet\./);
+    // Asked, it is a real 0, said so.
+    const asked = (await empty.call("POST", "/v1/ask", { question: "Are any pieces underpriced?" })).body.answer;
+    expect([asked.intent, asked.text.split("\n")[0]]).toEqual(["price_check", "0 pieces for sale with a price have come in, so nothing can be checked yet."]);
   });
 
   it("takes PRICE_TARGET_MARGIN_PERCENT", async () => {
@@ -180,6 +183,21 @@ describe("GET /v1/prices", () => {
     const p = (await t.call("GET", "/v1/prices")).body.prices;
     // At 25% PEND-18 (30%) and CHAIN-PT (27.3%) clear; RING-14 and COIN-24 stay flagged on their metal.
     expect([p.settings.targetMarginPercent, p.counts.belowTargetMargin, p.counts.flagged]).toEqual([25, 0, 2]);
+  });
+});
+
+describe("the price check's reads", () => {
+  it("asks for one event over its cap, and says the report is partial when it gets it", async () => {
+    const { readPriceCheck } = await import("../src/price-check.js");
+    const { PRICE_MAX_EVENTS } = await import("@karatos/retail");
+    const one = store().catalog[1]!;
+    const asked: number[] = [];
+    const memory = (size: number) => ({ eventsBetween: async (_o: string, types: readonly string[], _f: string, _t: string, limit: number) => (asked.push(limit), types.includes("product.updated") ? Array.from({ length: Math.min(size, limit) }, () => one) : []) }) as unknown as MemoryStore;
+    const at = await readPriceCheck({ memory: memory(PRICE_MAX_EVENTS), organizationId: ORG, timeZone: TZ, now: () => new Date(NOW) });
+    expect([at.status, asked.every((l) => l === PRICE_MAX_EVENTS + 1)]).toEqual(["ok", true]);
+    const over = await readPriceCheck({ memory: memory(PRICE_MAX_EVENTS + 1), organizationId: ORG, timeZone: TZ, now: () => new Date(NOW) });
+    expect(over.status).toBe("partial");
+    expect(over.notes.at(-1)).toMatch(/^More events were found than were read/);
   });
 });
 
@@ -243,22 +261,22 @@ describe("the price check in ask, the brief, the money list and the agents' cont
     const chain = opps[0];
     expect((await t.call("POST", `/v1/money-list/${ring.id}/done`, { actor: "Sam" })).status).toBe(200);
     expect((await t.call("POST", `/v1/money-list/${chain.id}/done`, { actor: "Sam" })).status).toBe(200);
-    // A day on: the ring's listing goes to $950 (at least the $943 suggested) and sells there twice; the chain goes to
+    // A day on: the ring's listing goes to exactly the $943 suggested and sells there twice; the chain goes to
     // $1,200 only, short of the $1,600 suggested, so it isn't credited.
     t.clock.now = new Date(Date.parse(NOW) + DAY);
-    await t.send([{ ...listed("RING-14", 95_000, "2027-02-02"), occurredAt: "2027-02-02T14:00:00.000Z" }, { ...listed("CHAIN-PT", 120_000, "2027-02-02"), occurredAt: "2027-02-02T14:00:00.000Z" }]);
-    await t.send([sale("2027-02-02", "RING-14", 95_000), sale("2027-02-02", "RING-14", 95_000)]);
+    await t.send([{ ...listed("RING-14", 94_300, "2027-02-02"), occurredAt: "2027-02-02T14:00:00.000Z" }, { ...listed("CHAIN-PT", 120_000, "2027-02-02"), occurredAt: "2027-02-02T14:00:00.000Z" }]);
+    await t.send([sale("2027-02-02", "RING-14", 94_300), sale("2027-02-02", "RING-14", 94_300)]);
     const r = (await t.call("GET", "/v1/money-list/results")).body.results;
     const credited = r.credited.filter((c: any) => c.source === "price_fix").map((c: any) => [c.record.id, c.outcome.kind]);
     expect(credited).toEqual([["RING-14|90000|94300", "price_changed"]]);
-    expect(r.priceFixes).toMatchObject({ done: 2, raised: 1, unitsSold: 2, marginKeptCents: 10_000 });
-    expect(r.text).toContain("Price fixes: 1 of 2 marked done raised to the price suggested; 2 units sold since at the new price kept $100.00 of margin");
+    expect(r.priceFixes).toMatchObject({ done: 2, raised: 1, unitsSold: 2, marginKeptCents: 8_600 });
+    expect(r.text).toContain("Price fixes: 1 of 2 marked done raised to the price suggested; 2 units sold since at the new price kept $86.00 of margin");
     // A restart reads the same results, and the report moves with the new prices: RING-14 clears.
     const restarted = await start({ memory: t.memory, stores: { actions: t.actions, results: t.resultStore }, clock: t.clock });
     const r2 = (await restarted.call("GET", "/v1/money-list/results")).body.results;
     expect([r2.credited, r2.priceFixes]).toEqual([r.credited, r.priceFixes]);
     const p = (await restarted.call("GET", "/v1/prices")).body.prices;
-    expect(piece(p, "RING-14")).toMatchObject({ priceCents: 95_000, flags: [] });
+    expect(piece(p, "RING-14")).toMatchObject({ priceCents: 94_300, flags: [] });
     expect(piece(p, "CHAIN-PT")).toMatchObject({ priceCents: 120_000, correctedPriceCents: 160_000 });
   });
 
@@ -286,5 +304,17 @@ describe("the price check in threshold calibration", () => {
     // RING-14 3 units (50%, 55.6%, 55.6%), PEND-18 30%, CHAIN-PT 27.3%, WATCH-1 4 at 60%; COIN-24's cost isn't known.
     expect([s.sample, s.suggested, s.current]).toEqual([9, null, 50]);
     expect(s.reason).toMatch(/^only 9 units sold with a known cost/);
+    // PEND-18 and CHAIN-PT sold under 50%; RING-14's 50% sale is at the target, not under it.
+    expect(s.wouldRaise).toMatchObject({ current: 2, of: 9 });
+  });
+
+  it("finds the cost on a receipt from long before the period, up to a year before it", async () => {
+    const t = await start();
+    // Received 300 days before the 180-day period starts, sold in it.
+    const old = (sku: string) => ({ ...store().catalog[0]!, id: `old-${sku}`, idempotencyKey: `old-${sku}`, occurredAt: new Date(Date.parse(NOW) - 480 * DAY).toISOString(), receivedAt: new Date(Date.parse(NOW) - 480 * DAY).toISOString(), payload: { sku, title: sku, category: "ring", quantity: 1, costCents: 10_000, retailPriceCents: 40_000 } });
+    await t.send([old("AGED-1"), { ...sale("2027-01-10", "AGED-1", 40_000), id: "aged-sale", idempotencyKey: "aged-sale" }]);
+    const settings = { storeHours: storeHours(TZ), priceTargetMarginPercent: 50 };
+    const s = (await readThresholdSuggestions(t.memory, ORG, settings, NOW, 180)).suggestions.find((x) => x.setting === "PRICE_TARGET_MARGIN_PERCENT")!;
+    expect([s.sample, s.distribution?.median]).toEqual([1, 75]);
   });
 });

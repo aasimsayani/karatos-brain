@@ -83,4 +83,26 @@ describe("price check: every price write stays turned down", () => {
     }
     expect(sent).toBe(5);
   });
+
+  it("reads strings, block strings, escapes, comments, variables and braces as GraphQL does", () => {
+    const cases: [string, boolean][] = [
+      // A mutation after a string that ends in an escaped quote, or an escaped backslash.
+      ['{ a(b: "x\\" mutation") }', true],
+      ['{ a(b: "x\\\\") } mutation { c }', false],
+      ['{ a(b: "") } mutation { c }', false],
+      ['{ a(b: """""") } mutation { c }', false],
+      ['{ a(b: """ say "mutation" here """) }', true],
+      ['"""x"""mutation { b }', false],
+      ['{ a }\n"x"mutation { b }', false],
+      // A field called mutation, inside a selection, is a field; a comment to the end of the document is a comment.
+      ["{ a { b } mutation }", true],
+      ["query{ mutation }", true],
+      ["query Q $a{ mutation }", true],
+      ["{ shop { name } } # mutation", true],
+      ["# mutation", true],
+      // An extra closing brace doesn't hide what follows.
+      ["{ a } } mutation { c }", false],
+    ];
+    for (const [doc, ok] of cases) expect(sendsOnlyQueries(doc), doc).toBe(ok);
+  });
 });

@@ -33,10 +33,10 @@ describe("price fix record ids", () => {
 
 describe("price changes as outcomes", () => {
   it("reads a listing's price change on the same system, and none for its first reading or a reading at the same price", () => {
-    const events = [listing("shopify", "RING-14", 90_000, T0 - DAY), listing("shopify", "RING-14", 90_000, T0), listing("square", "RING-14", 80_000, T0 + DAY), listing("shopify", "RING-14", 95_000, T0 + 2 * DAY), listing("shopify", "RING-14", 0, T0 + 3 * DAY)];
+    const events = [listing("shopify", "RING-14", 90_000, T0 - DAY), listing("shopify", "RING-14", 90_000, T0), listing("square", "RING-14", 80_000, T0 + DAY), listing("shopify", "RING-14", 95_000, T0 + 2 * DAY), listing("shopify", "RING-14", 0, T0 + 3 * DAY), listing("shopify", "RING-14", 1, T0 + 4 * DAY)];
     const changed = readMoneyOutcomes({ sales: [], signals: [], events }).filter((o) => o.kind === "price_changed");
     // Square's first reading is its own, so no change; the price of 0 is no price.
-    expect(changed.map((o) => [o.at, o.priceCents, o.cents, o.keys])).toEqual([[T0 + 2 * DAY, 95_000, 0, ["sku:RING-14"]]]);
+    expect(changed.map((o) => [o.at, o.priceCents, o.cents, o.keys])).toEqual([[T0 + 2 * DAY, 95_000, 0, ["sku:RING-14"]], [T0 + 4 * DAY, 1, 0, ["sku:RING-14"]]]);
   });
 });
 
@@ -56,6 +56,11 @@ describe("the margin price fixes kept", () => {
     ];
     const r = priceFixResults(records, outcomes)!;
     expect(r).toEqual({ done: 2, raised: 1, unitsSold: 3, marginKeptCents: 2 * 5_000 + 4_300, formula: "RING-14: 3 units at $943.00 or more, less $900.00 each = $143.00; $143.00 in all" });
+  });
+
+  it("leaves out a sale whose units for the SKU aren't known", () => {
+    const { skuUnits: _units, ...noUnits } = sold(T0 + DAY, "RING-14", 1, 95_000);
+    expect(priceFixResults([raised("RING-14|90000|94300", T0)], [noUnits, { ...sold(T0 + DAY, "RING-14", 0, 95_000), ref: "zero" }])).toMatchObject({ unitsSold: 0, marginKeptCents: 0 });
   });
 
   it("counts a sale at the moment of the change, and says so when nothing has sold since", () => {
