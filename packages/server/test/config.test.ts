@@ -367,6 +367,7 @@ describe("tunable limits for support", () => {
       "PAIRING_MIN_ORDERS",
       "PAIRING_WINDOW_DAYS",
       "FUNNEL_DROP_ALERT_PERCENT",
+      "PRICE_TARGET_MARGIN_PERCENT",
       "MONEY_RESULT_DAYS",
       "RETURN_RATE_ALERT_PERCENT",
       "GIFT_CARD_NUDGE_DAYS",

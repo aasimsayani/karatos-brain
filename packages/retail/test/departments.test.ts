@@ -426,7 +426,7 @@ describe("metals", () => {
     await s.send("metal.price_updated", { metal: "silver", spotPerTroyOunceCents: 3_050 }, "2026-10-01T00:00:00Z");
     const recs = about(await s.ask(NOW), "per ounce");
     expect(recs.map((r) => r.summary)).toEqual([
-      "Gold is up 6% ($2,500.00 to $2,650.00 per ounce). Review prices on 1 gold pieces and your buy-from-public rates.",
+      "Gold is up 6% ($2,500.00 to $2,650.00 per ounce). Review prices on 1 gold pieces (GET /v1/prices checks each against its metal value and target margin) and your buy-from-public rates.",
     ]);
   });
 

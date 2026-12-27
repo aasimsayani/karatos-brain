@@ -36,6 +36,7 @@ import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
 import { coverSiteFunnel, type SiteFunnelService } from "./site-funnel.js";
+import { coverPriceCheck, type PriceCheckService } from "./price-check.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
 export interface BrainAppOptions {
@@ -199,6 +200,14 @@ export interface BrainAppOptions {
    * changed or sent. Without it the route answers 503. See docs/website-funnel.md.
    */
   siteFunnel?: SiteFunnelService;
+  /**
+   * The price check at GET /v1/prices: each piece for sale against its metal value at spot, its known cost and the price
+   * at PRICE_TARGET_MARGIN_PERCENT, the pieces to reprice with what it is worth, those that sell well with margin room and
+   * those priced well above similar pieces that haven't sold; the brief's section, the money list's price_fix entries and
+   * "are any pieces underpriced?" in /v1/ask. Instance key only; no price is changed. Without it the route answers 503.
+   * See docs/price-check.md.
+   */
+  priceCheck?: PriceCheckService;
   /**
    * The returns desk at GET /v1/returns, a Returns section in the daily brief (when there are open returns or a
    * hotspot), the money list's return_save and return_hotspot entries and "how are returns?" in /v1/ask. Read-only:
@@ -748,6 +757,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/pairings$/, async () => [200, await ops.pairings()]],
     // Instance key only: it is worked out from the store's own analytics, checkouts and orders.
     ["GET", /^\/v1\/funnel$/, async () => [200, await ops.siteFunnel()]],
+    // Instance key only: it is worked out from the store's own catalog, costs, sales and metal prices.
+    ["GET", /^\/v1\/prices$/, async () => [200, await ops.prices()]],
     ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
     ...workRoutes(options, ops, limit),
     ...dashboardRoutes(options, limit, () => options.brief?.timeZone ?? DEFAULT_BRIEF_TIME_ZONE),
@@ -894,6 +905,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.season ? { seasonPlanReport: (question: string) => options.season!.forQuestion(question) } : {}),
     ...(options.pairings ? { pairingsReport: (question: string) => options.pairings!.forQuestion(question) } : {}),
     ...(options.siteFunnel ? { siteFunnelReport: () => options.siteFunnel!.report() } : {}),
+    ...(options.priceCheck ? { priceCheckReport: () => options.priceCheck!.report() } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
     ...(options.giftCards ? { giftCardsReport: () => options.giftCards!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
@@ -963,6 +975,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.siteFunnel ? { siteFunnel: (day: string) => options.siteFunnel!.brief(day) } : {}),
+          ...(options.priceCheck ? { priceCheck: () => options.priceCheck!.brief() } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
           ...(options.giftCards ? { giftCards: () => options.giftCards!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
@@ -1124,6 +1137,16 @@ export function brainOperations(options: BrainAppOptions) {
       if (!options.pairings) throw new HttpError(503, "pairings aren't set up on this instance");
       const [report, coverage, catalog] = await Promise.all([options.pairings.report(), feed("sales"), feed("catalog")]);
       return { pairings: coverReport(coverPairings(report, catalog), coverage, COVERAGE_ZERO_TEXT.pairings), ...(coverage ? { coverage } : {}) };
+    },
+    /**
+     * The price check: each piece for sale against its metal value, cost and target margin, the pieces to reprice and
+     * their value, those selling well with room and those to review. Withheld, never 0, when no website store or stock
+     * system is connected; the metal values when no metal price feed is. Read-only.
+     */
+    async prices() {
+      if (!options.priceCheck) throw new HttpError(503, "the price check isn't set up on this instance");
+      const [report, coverage, metals] = await Promise.all([options.priceCheck.report(), feed("prices"), feed("metal_prices")]);
+      return { prices: coverReport(coverPriceCheck(report, metals), coverage, COVERAGE_ZERO_TEXT.prices), ...(coverage ? { coverage } : {}) };
     },
     async season(eventId: string | null) {
       if (!options.season) throw new HttpError(503, "the season plan isn't set up on this instance");

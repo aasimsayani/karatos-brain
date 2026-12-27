@@ -126,6 +126,7 @@ export const COVERAGE_ZERO_TEXT = {
   audiences: "Audiences: 0 customers to group: no sales, repairs or checkouts with a customer have come in.",
   pairings: "Pairings: 0 completed sales in the window, so nothing sells together yet.",
   siteFunnel: "Website funnel: 0 sessions, checkouts and online orders in the last 180 days.",
+  prices: "Price check: 0 pieces for sale with a price, so nothing to check yet.",
 } as const;
 
 /**

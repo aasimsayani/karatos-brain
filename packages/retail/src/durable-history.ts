@@ -12,6 +12,7 @@ import { AUDIENCE_CHECKOUT_TYPES, AUDIENCE_CONSENT_TYPES, AUDIENCE_ORDER_TYPES, 
 import { MONEY_RESULT_EVENT_TYPES } from "./money-results.js";
 import { PAIRING_CATALOG_TYPES, PAIRING_SALE_TYPES } from "./pairings.js";
 import { FUNNEL_ANALYTICS_TYPES, FUNNEL_CATALOG_TYPES, FUNNEL_CHECKOUT_TYPES, FUNNEL_PRODUCT_TYPES, FUNNEL_SALE_TYPES } from "./site-funnel.js";
+import { PRICE_CATALOG_TYPES, PRICE_METAL_TYPES, PRICE_SALE_TYPES, PRICE_SUPPLIER_TYPES } from "./price-check.js";
 import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_TYPES } from "./season-plan.js";
 import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./returns-desk.js";
 import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
@@ -34,6 +35,8 @@ import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
  * the website funnel 182 days of GA4 funnel rows (sessions by day, device, channel, source / medium, landing page and
  * step, never a visitor) and item rows, the website store's abandoned checkouts and online orders, and the catalog's
  * listing flags,
+ * the price check a year of the catalog (with each piece's metal, karat, weight, cost and price over time), supplier
+ * invoice lines (SKU or item number, units and cost only), sales and a year and a week of metal prices,
  * the season plan last year's window around the next peak and its 56-day baseline (sales with their lines and
  * channel, the catalog and stock to place and check each top mover, ad rows and email campaigns), and money list results the orders, deals, reviews, bookings and listings an
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
@@ -103,7 +106,14 @@ export const DURABLE_FIELDS: KeepPolicy = {
     { field: "variants", fields: ["sku", "variantId", "priceCents", "inventoryQuantity", "stock"] },
   ],
   "inventory.counted": ["sku", "title", "onHand", "locationId", "location"],
-  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal"],
+  // The price check: a piece's karat and weight, for its metal value.
+  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal", "karat", "weightGrams"],
+  // The price check: spot prices, for metal value today and on the day a price last changed.
+  "metal.price_updated": ["metal", "spotPerTroyOunceCents"],
+  // The price check: a supplier's cost of a piece, by SKU (or Stuller's item number), units and amounts only: never a
+  // description, note, address or tracking number. Each is dated by its event.
+  "supplier_invoice.line_imported": ["sku", "documentType", "quantity", "unitCostCents", "amountCents"],
+  "vendor_invoice.received": ["vendor", { field: "lines", fields: ["itemNumber", "shipQuantity", "lineTotalCents"] }],
   "inventory.adjusted": ["sku", "delta", "reason"],
   // Sales pace's recoverable sales, for an instance whose window is shorter than the two weeks they look back.
   "order.updated": [
@@ -215,6 +225,10 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...FUNNEL_CHECKOUT_TYPES,
     ...FUNNEL_SALE_TYPES,
     ...FUNNEL_CATALOG_TYPES,
+    ...PRICE_CATALOG_TYPES,
+    ...PRICE_SUPPLIER_TYPES,
+    ...PRICE_SALE_TYPES,
+    ...PRICE_METAL_TYPES,
     ...SEASON_SALE_TYPES,
     ...SEASON_CATALOG_TYPES,
     ...SEASON_AD_TYPES,

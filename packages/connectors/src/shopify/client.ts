@@ -74,6 +74,63 @@ export interface ShopifyClient {
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * True when every operation in a GraphQL document is a query: never a mutation (productVariantsBulkUpdate, a price
+ * change, or anything else) or a subscription, wherever it sits, after comments or another operation. A plain scan
+ * of the document's words outside strings and comments.
+ */
+export function sendsOnlyQueries(document: string): boolean {
+  let depth = 0;
+  let i = 0;
+  const n = document.length;
+  while (i < n) {
+    const c = document[i]!;
+    if (c === "#") {
+      while (i < n && document[i] !== "\n") i++;
+      continue;
+    }
+    if (c === '"') {
+      // A string or block string: skipped whole, escapes included.
+      const block = document.startsWith('"""', i);
+      i += block ? 3 : 1;
+      while (i < n) {
+        if (block && document.startsWith('"""', i)) {
+          i += 3;
+          break;
+        }
+        if (!block && document[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (!block && document[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === "$") {
+      // A variable's name ($mutation is allowed): skipped.
+      i++;
+      while (i < n && /[A-Za-z0-9_]/.test(document[i]!)) i++;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && /[A-Za-z_]/.test(c)) {
+      let j = i;
+      while (j < n && /[A-Za-z0-9_]/.test(document[j]!)) j++;
+      const word = document.slice(i, j).toLowerCase();
+      if (word === "mutation" || word === "subscription") return false;
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return true;
+}
+
 export function shopifyClient(options: ShopifyClientOptions): ShopifyClient {
   const shopDomain = options.shopDomain.trim().toLowerCase();
   if (!SHOP_DOMAIN.test(shopDomain)) throw new ShopifyConfigError("SHOPIFY_SHOP_DOMAIN must be the store's myshopify.com domain");
@@ -134,7 +191,7 @@ export function shopifyClient(options: ShopifyClientOptions): ShopifyClient {
     endpoint,
     async query<T>(query: string, variables: Record<string, unknown>): Promise<T> {
       // Connectors are read-only: refuse anything that isn't a query.
-      if (/^\s*mutation\b/i.test(query)) throw new ShopifyConfigError("the Shopify connector only sends queries");
+      if (!sendsOnlyQueries(query)) throw new ShopifyConfigError("the Shopify connector only sends queries");
       for (let attempt = 0; ; attempt++) {
         const { body } = await once<T>(query, variables);
         const errors = body.errors ?? [];

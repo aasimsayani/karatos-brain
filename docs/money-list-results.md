@@ -34,6 +34,7 @@ Each source has one kind of outcome, matched by customer identity, or by the rec
 | `season_prep` | Stock received for the piece (or its storefront count going up), or the piece live on the website: whichever closes the gap | The SKU | None |
 | `pairing` | A sale. For a cross-sell, one order (or visit's sale) with both pieces, or a piece of both categories; for a customer ready for the next piece, their own purchase of it | Both pieces' SKUs (or categories) for a cross-sell; the customer and the next piece's category for a follow-on | The partner's line: Y's line revenue in that sale |
 | `funnel_fix` | Not a sale: the step the fix is about converting better. Its segment's conversion into the step over the `MONEY_RESULT_DAYS` whole store days after the day it was marked done, against the same number of days before that day, each with 20 or more entries ([following a fix](website-funnel.md#following-a-fix)). Settled once the window after has passed and has synced through its last day (waited for up to 7 days), converted (`funnel_step_improved`) when the rate after is higher, otherwise no outcome | The fix's measure: its step and segment, such as `purchase\|device:mobile` | None: the orders a better step brings aren't this entry's alone |
+| `price_fix` | The listing's price changing to at least the price suggested (`price_changed`, a new version of the listing with a new price) | The SKU, from the entry's record (`SKU|price|suggested price`) | None at the change. The later sales of the piece at the new price or more measure the margin kept: `priceFixes` (below) |
 
 A sale and an order paid for the same order are one outcome, so neither is counted twice. An outcome with no money still counts as converted, but adds no dollars.
 
@@ -113,3 +114,7 @@ Each opportunity shown is one row in `money_list_results` (row-level security by
 - [`supabase/migrations/20261224000006_money_list_results.sql`](../supabase/migrations/20261224000006_money_list_results.sql): the table and its policy.
 - [`packages/retail/src/money-results.ts`](../packages/retail/src/money-results.ts): outcomes, matching, settling, the measured rates and the report.
 - [`packages/server/src/money-results.ts`](../packages/server/src/money-results.ts): the service, the value line and the Slack context.
+
+## Price fixes
+
+For [the price check](price-check.md)'s `price_fix` entries, the report also has `priceFixes` once one is marked done: how many were marked done (`done`), how many of their listings went to at least the price suggested (`raised`), the units of those pieces sold after the change at the new price or more (`unitsSold`), and the margin they kept (`marginKeptCents`): each unit's price less the price before the fix, with its `formula`. The text says it in a line. A unit sold under the price suggested isn't counted.
