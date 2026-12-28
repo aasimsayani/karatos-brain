@@ -71,8 +71,9 @@ const PAGES: Record<string, Recording> = {
   "Orders:": recordings[0]!,
   "Orders:eyJsYXN0X2lkIjoxMDAyfQ": recordings[1]!,
   "Products:": recordings[2]!,
-  "Customers:": recordings[3]!,
-  "Checkouts:": recordings[4]!,
+  "ProductDetails:": recordings[3]!,
+  "Customers:": recordings[4]!,
+  "Checkouts:": recordings[5]!,
 };
 function graphqlReplay(): typeof globalThis.fetch {
   return async (_input, init) => {
@@ -262,6 +263,7 @@ describe("Shopify connector against recorded responses", () => {
       ["Orders", null, "updated_at:>='2021-01-10T00:00:00.000Z'"],
       ["Orders", "eyJsYXN0X2lkIjoxMDAyfQ", "updated_at:>='2021-01-10T00:00:00.000Z'"],
       ["Products", null, "updated_at:>='2021-01-10T00:00:00.000Z'"],
+      ["ProductDetails", undefined, undefined],
       ["Customers", null, "updated_at:>='2021-01-10T00:00:00.000Z'"],
       ["Checkouts", null, "updated_at:>='2021-01-10T00:00:00.000Z'"],
     ]);
@@ -289,7 +291,7 @@ describe("Shopify connector against recorded responses", () => {
   });
 
   it("reads abandoned checkouts without their recovery link or contact details, and records a completed one again", async () => {
-    const node = (recordings[4]!.response.body as { data: { checkouts: { nodes: ShopifyCheckout[] } } }).data.checkouts.nodes;
+    const node = (recordings[5]!.response.body as { data: { checkouts: { nodes: ShopifyCheckout[] } } }).data.checkouts.nodes;
     const [left] = checkoutEvents(node[0]!, RECEIVED);
     expect(left).toMatchObject({ type: "checkout.abandoned", occurredAt: "2026-01-05T18:20:00Z", idempotencyKey: "shopify:checkout:9001:2026-01-05T18:20:00Z" });
     expect(left!.payload).toEqual({
@@ -338,11 +340,11 @@ describe("Shopify connector against recorded responses", () => {
   it("gives a pass saved mid-way before checkouts were read their own lower bound for checkouts", async () => {
     // Written by a version without the checkouts stream: no lower bound for it.
     const midPass = { stream: "checkouts", after: null, since: { orders: "2026-01-01T00:00:00Z", products: "2026-01-01T00:00:00Z", customers: "2026-01-01T00:00:00Z" }, latest: {} };
-    const incremental = recordingFetch([recordings[4]!]);
+    const incremental = recordingFetch([recordings[5]!]);
     await collect(connector(incremental).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(midPass) }));
     // An incremental pass looks back its 48 hours from now; an import reads the whole five years.
     expect(incremental.sent.map((s) => s.variables.query)).toEqual([updatedSince("2026-01-08T00:00:00.000Z")]);
-    const historical = recordingFetch([recordings[4]!]);
+    const historical = recordingFetch([recordings[5]!]);
     await collect(connector(historical).historicalImport({ organizationId: TEST_ORG, cursor: JSON.stringify(midPass) }));
     expect(historical.sent.map((s) => s.variables.query)).toEqual([updatedSince("2021-01-10T00:00:00.000Z")]);
   });
@@ -365,10 +367,12 @@ describe("Shopify connector against recorded responses", () => {
     const batches = await collect(connector(fetch).incrementalSync({ organizationId: TEST_ORG, cursor: JSON.stringify(done) }));
     expect(batches).toHaveLength(5);
     // A checkpoint written before checkouts were read looks back the incremental window for them.
+    // A checkpoint written before product details were read reads every product again, from the history start, for them.
     expect(fetch.sent.map((s) => s.variables.query)).toEqual([
       updatedSince("2026-01-03T16:03:00Z"),
       updatedSince("2026-01-03T16:03:00Z"),
-      updatedSince("2026-01-01T00:00:00Z"),
+      updatedSince("2021-01-10T00:00:00.000Z"),
+      undefined,
       updatedSince("2026-01-01T00:00:00Z"),
       updatedSince("2026-01-08T00:00:00.000Z"),
     ]);
@@ -400,6 +404,8 @@ describe("Shopify connector against recorded responses", () => {
       ["issue_gift_card", TURNED_DOWN],
       ["adjust_gift_card", TURNED_DOWN],
       ["deactivate_gift_card", TURNED_DOWN],
+      ["set_product_metafields", TURNED_DOWN],
+      ["delete_product_metafields", TURNED_DOWN],
     ]);
   });
 

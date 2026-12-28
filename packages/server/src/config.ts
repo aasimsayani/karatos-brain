@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseShopifyDetailMetafields, SHOPIFY_DETAIL_DEFAULTS, SHOPIFY_DETAIL_FIELDS } from "@karatos/connectors";
 import { isSlackTeamId, parseSlackChannels, parseSlackMembers } from "./slack-commands.js";
 import { isSlackAppId, isSlackUserId, parseSlackUserIds, type SlackAgentSetting } from "./slack-events.js";
 import { AGENT_MODEL_PROVIDERS, agentModel, type AgentModelProvider } from "./agent-models.js";
@@ -85,7 +86,7 @@ import { INSTANCE_DEPARTMENTS } from "./brain.js";
 import { DEFAULT_WEBHOOK_RATE_LIMIT, parsePublicBaseUrl } from "./webhooks.js";
 import { DEFAULT_PING_DEBOUNCE_SECONDS, DEFAULT_PING_MAX_SYNCS_PER_HOUR } from "./pings.js";
 import { READINESS_BACKUP_MAX_AGE_HOURS } from "./readiness.js";
-import type { SupportLimit } from "./support.js";
+import type { SupportLimit, SupportProductDetails } from "./support.js";
 
 const DEPARTMENT_IDS = INSTANCE_DEPARTMENTS.map((d) => d.id);
 const INTEGRATION_IDS = INTEGRATIONS.map((i) => i.id);
@@ -318,6 +319,20 @@ export const InstanceConfigSchema = z
   FUNNEL_DROP_ALERT_PERCENT: z.coerce.number().int().min(FUNNEL_DROP_ALERT_PERCENT_RANGE.min).max(FUNNEL_DROP_ALERT_PERCENT_RANGE.max).default(FUNNEL_DROP_ALERT_PERCENT),
   /** Percent, 10 to 80, of margin over its known cost a piece's price should leave: the price check flags a piece under it. See docs/price-check.md. */
   PRICE_TARGET_MARGIN_PERCENT: z.coerce.number().int().min(PRICE_TARGET_MARGIN_PERCENT_RANGE.min).max(PRICE_TARGET_MARGIN_PERCENT_RANGE.max).default(PRICE_TARGET_MARGIN_PERCENT),
+  /**
+   * "on" lets the price check weigh a piece by its Shopify shipping weight when no receipt or detail metafield gives its
+   * metal weight. Off by default: a shipping weight is the packed parcel's, often not the metal's. See docs/price-check.md.
+   */
+  PRICE_USE_SHIPPING_WEIGHT: z
+    .enum(["on", "off"])
+    .default("off")
+    .transform((v) => v === "on"),
+  /**
+   * Which Shopify metafields hold each piece's details: namespace.key=field pairs (metal, karat, weightGrams, stone,
+   * stoneCarat, size, finish), comma-separated. Empty: common jewelry theme conventions (custom.metal, custom.karat,
+   * custom.weight, ...), not Shopify standards. See docs/integrations/shopify.md#product-details.
+   */
+  SHOPIFY_DETAIL_METAFIELDS: z.string().default("").transform(readWith(parseShopifyDetailMetafields)),
   /** Percent, 25 to 400, above the store's own return rate at which a SKU (5 or more sold in 90 days) is a returns hotspot. See docs/returns-desk.md. */
   RETURN_RATE_ALERT_PERCENT: z.coerce.number().int().min(RETURN_RATE_ALERT_PERCENT_RANGE.min).max(RETURN_RATE_ALERT_PERCENT_RANGE.max).default(RETURN_RATE_ALERT_PERCENT),
   /** Days, 7 to 180, after a gift card is sold unredeemed before the gift card desk lists it to nudge. See docs/gift-cards.md. */
@@ -674,6 +689,16 @@ export function instanceLimits(
     RETURN_RATE_ALERT_PERCENT: plain(config.RETURN_RATE_ALERT_PERCENT, RETURN_RATE_ALERT_PERCENT),
     GIFT_CARD_NUDGE_DAYS: plain(config.GIFT_CARD_NUDGE_DAYS, GIFT_CARD_NUDGE_DAYS),
     ...retail,
+  };
+}
+
+/** SHOPIFY_DETAIL_METAFIELDS and PRICE_USE_SHIPPING_WEIGHT, for the support status: key names and a boolean, never a value read. */
+export function instanceProductDetails(config: Pick<InstanceConfig, "SHOPIFY_DETAIL_METAFIELDS" | "PRICE_USE_SHIPPING_WEIGHT">): SupportProductDetails {
+  const mapping = config.SHOPIFY_DETAIL_METAFIELDS;
+  return {
+    shopifyDetailMetafields: Object.fromEntries(SHOPIFY_DETAIL_FIELDS.map((f) => [f, [...mapping[f]]])),
+    isDefault: SHOPIFY_DETAIL_FIELDS.every((f) => mapping[f].join(" ") === SHOPIFY_DETAIL_DEFAULTS[f].join(" ")),
+    priceUseShippingWeight: config.PRICE_USE_SHIPPING_WEIGHT,
   };
 }
 

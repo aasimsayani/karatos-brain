@@ -15,6 +15,7 @@
 import { returnReasonCode } from "@karatos/core";
 import { formCustomerRefs } from "../custom_forms/customer.js";
 import { orderAttribution } from "./attribution.js";
+import { productReferences, readDetails, shopifyWeightGrams, type ShopifyDetailMapping, type ShopifyMetafield } from "./details.js";
 
 export interface Money {
   shopMoney: { amount: string; currencyCode?: string };
@@ -117,6 +118,30 @@ export interface ShopifyProduct {
   onlineStoreUrl?: string | null;
   mediaCount?: { count: number } | null;
   description?: string | null;
+  /**
+   * What the piece is made of (see details.ts): its category in Shopify's Standard Product Taxonomy, its detail
+   * metafields (SHOPIFY_DETAIL_METAFIELDS, asked for by `keys`), and the standard complementary and related products
+   * metafields, for whether its page already shows a partner. Absent on records read before they were asked for and
+   * on webhooks, which carry none of them.
+   */
+  category?: { name?: string | null } | null;
+  metafields?: { nodes: ShopifyMetafield[] } | null;
+  complementary?: { value: string | null } | null;
+  related?: { value: string | null } | null;
+}
+
+/** A variant's own details, read by the variant details query: its shipping weight and its detail metafields. */
+export interface ShopifyVariantDetails {
+  id: string;
+  inventoryItem?: { measurement?: { weight?: { unit: string; value: number } | null } | null } | null;
+  metafields?: { nodes: ShopifyMetafield[] } | null;
+}
+
+/** What the sync read of a page's details: the mapping, its digest and the pass that read it (in each event's key), and each variant's own. */
+export interface ShopifyDetailRead {
+  mapping: ShopifyDetailMapping;
+  digest: string;
+  variants: ReadonlyMap<string, ShopifyVariantDetails>;
 }
 
 export interface ShopifyCustomer {
@@ -309,10 +334,19 @@ export function orderEvents(order: ShopifyOrder, receivedAt: string): ShopifyEve
   return events;
 }
 
-export function productEvents(product: ShopifyProduct, receivedAt: string): ShopifyEvent[] {
+/**
+ * A product's latest state. Read by the sync with its details, it also carries what each variant is made of
+ * (`metal`, `karat`, `weightGrams`, `stone`, `stoneCarat`, `size`, `finish`: the variant's own metafield, else the
+ * product's), the variant's `shippingWeightGrams`, the taxonomy category's name, the products its page pairs it with
+ * (`relatedProductIds`) and `detailsRead`, so a webhook's copy (which has none of them) is never read as "none set".
+ * Its key then carries the mapping's digest, so the sync's copy isn't a duplicate of a webhook's.
+ */
+export function productEvents(product: ShopifyProduct, receivedAt: string, details?: ShopifyDetailRead): ShopifyEvent[] {
   const id = legacyId(product.id ?? "");
+  const own = details ? readDetails(product.metafields?.nodes, details.mapping) : {};
+  const category = product.category?.name;
   return [
-    event(`product:${id}:${product.updatedAt}`, "product.updated", product.updatedAt, receivedAt, {
+    event(`product:${id}:${product.updatedAt}${details ? `:d${details.digest}` : ""}`, "product.updated", product.updatedAt, receivedAt, {
       productId: `shopify:product:${id}`,
       title: product.title,
       status: product.status,
@@ -320,12 +354,25 @@ export function productEvents(product: ShopifyProduct, receivedAt: string): Shop
       productType: product.productType,
       tags: product.tags ?? [],
       ...listingFacts(product),
-      variants: (product.variants?.nodes ?? []).map((v) => ({
-        variantId: `shopify:variant:${legacyId(v.id)}`,
-        sku: lineSku({ id: v.id, sku: v.sku, variant: { id: v.id } }),
-        priceCents: toCents(v.price),
-        inventoryQuantity: v.inventoryQuantity,
-      })),
+      ...(details
+        ? {
+            detailsRead: true,
+            ...(typeof category === "string" && category.trim() ? { taxonomyCategory: category.trim().slice(0, 80) } : {}),
+            relatedProductIds: [...new Set([...productReferences(product.complementary?.value), ...productReferences(product.related?.value)])],
+          }
+        : {}),
+      variants: (product.variants?.nodes ?? []).map((v) => {
+        const read = details?.variants.get(v.id);
+        const weight = read?.inventoryItem?.measurement?.weight;
+        const shipping = weight ? shopifyWeightGrams(weight.value, weight.unit) : null;
+        return {
+          variantId: `shopify:variant:${legacyId(v.id)}`,
+          sku: lineSku({ id: v.id, sku: v.sku, variant: { id: v.id } }),
+          priceCents: toCents(v.price),
+          inventoryQuantity: v.inventoryQuantity,
+          ...(details ? { ...own, ...readDetails(read?.metafields?.nodes, details.mapping), ...(shipping !== null ? { shippingWeightGrams: shipping } : {}) } : {}),
+        };
+      }),
     }),
   ];
 }

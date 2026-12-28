@@ -249,6 +249,7 @@ const NOT_LIVE = new Set(["draft", "archived", "inactive", "deleted", "unlisted"
 /** Listing statuses that keep a piece off the website, for money list results' listing outcomes. */
 export const CATALOG_NOT_LIVE: ReadonlySet<string> = NOT_LIVE;
 /** The SKU a connector makes up for a record that has none; no other system can know it. */
+const isMetalWord = (v: unknown): v is string => v === "gold" || v === "silver" || v === "platinum" || v === "palladium";
 const MADE_UP_SKU = /^(shopify|bigcommerce|clover|ebay|etsy|katana|lightspeed|lightspeed_r|square|whatnot|wix|woocommerce)-(variant|variation|item|line|listing|product)-/i;
 
 /** A stock system by the name the owner knows it by: the POS export, or the integration's own name. */
@@ -399,7 +400,8 @@ function readCatalog(events: readonly StoredEvent[], now: number) {
         websites.add(e.source);
         const tags = Array.isArray(p.tags) ? (p.tags as unknown[]).flatMap((t) => str(t) ?? []) : [];
         const title = str(p.title) ?? str(p.name);
-        const words = [title ?? "", str(p.productType) ?? "", ...tags].join(" ");
+        // Shopify's taxonomy category ("Rings") names the piece's category as its type does.
+        const words = [title ?? "", str(p.productType) ?? "", str(p.taxonomyCategory) ?? "", ...tags].join(" ");
         const status = str(p.status)?.toLowerCase() ?? null;
         const live = !(status !== null && NOT_LIVE.has(status)) && p.visible !== false;
         for (const v of Array.isArray(p.variants) ? (p.variants as unknown[]) : []) {
@@ -417,7 +419,8 @@ function readCatalog(events: readonly StoredEvent[], now: number) {
             variantId,
             sku,
             title,
-            words,
+            // A metal read from the variant's detail metafields is on its page, as a metal in its title is.
+            words: isMetalWord(v.metal) ? `${words} ${v.metal}` : words,
             status,
             live,
             published: typeof p.published === "boolean" ? p.published : null,

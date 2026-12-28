@@ -466,5 +466,15 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   supplierLine(1, { sku: "PC-HOOP", quantity: 2, amountCents: 36_000 });
   // A piece on memo is the supplier's until sold: its line is no cost of the store's.
   push("supplier_invoices", "supplier_invoice.line_imported", ago(90), { lineId: "supplier:example-supply:memo:M-5:0", supplier: "example-supply", documentType: "memo", documentNumber: "M-5", documentDate: localDay(NOW_MS - 90 * DAY), sku: "PC-MEMO", quantity: 1, amountCents: 40_000, diamond: "none", warrantyStatement: "none", kimberleyProcess: false, currency: "USD" });
+  // ---------------------------------------------------------------------------
+  // The website's details (Shopify's detail metafields, read by the sync): two pieces only on the website, what each
+  // is made of, its taxonomy category, its shipping weight, and which products its page pairs it with. The price check
+  // weighs them, catalog gaps places the first by its taxonomy category, and pairings reads that the first's page
+  // already shows the second (bought together twice online) while the second's doesn't show the first.
+  const detailed = (d: number, id: string, title: string, related: string[], variant: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    push("shopify", "product.updated", ago(d), { productId: `shopify:product:${id}`, title, vendor: "Example Supply", status: "ACTIVE", productType: "", tags: [], detailsRead: true, relatedProductIds: related.map((r) => `shopify:product:${r}`), ...extra, variants: [{ inventoryQuantity: 3, ...variant }] });
+  detailed(45, "pda", "Twist Piece", ["pdb"], { sku: "PD-A", variantId: "shopify:variant:7701", priceCents: 50_000, metal: "gold", karat: 14, weightGrams: 3, shippingWeightGrams: 20, stone: "Diamond", stoneCarat: 0.1, size: "7", finish: "Polished" }, { taxonomyCategory: "Rings" });
+  detailed(45, "pdb", "Knot Piece", [], { sku: "PD-B", variantId: "shopify:variant:7702", priceCents: 20_000, metal: "gold", karat: 18, weightGrams: 2 });
+  for (const d of [40, 33]) push("shopify", "sale.completed", ago(d), { saleId: `shopify:order:pd${d}`, channel: "online", lines: [{ sku: "PD-A", quantity: 1, unitPriceCents: 50_000, discountCents: 0 }, { sku: "PD-B", quantity: 1, unitPriceCents: 20_000, discountCents: 0 }], totalCents: 70_000, payments: [{ method: "card", amountCents: 70_000 }] });
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }

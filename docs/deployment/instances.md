@@ -211,6 +211,8 @@ Once the store has some history, [threshold calibration](../thresholds.md) sugge
 }
 ```
 
+`settings.productDetails` says which Shopify metafields the [product details](../integrations/shopify.md#product-details) are read from and whether the price check may use a shipping weight: `{ "shopifyDetailMetafields": { "metal": ["custom.metal", "custom.metal_type"], "…": "…" }, "isDefault": true, "priceUseShippingWeight": false }`. They come from `SHOPIFY_DETAIL_METAFIELDS` (on the Shopify connector's settings) and `PRICE_USE_SHIPPING_WEIGHT` (`on` or `off`, `off` by default). Neither is a threshold, so calibration never suggests them. They are metafield keys and a switch, never a store's values.
+
 ## Bench labor and hours
 
 [Production planning](../departments/production.md) prices each piece's bench minutes and plans open work against the bench's hours on the store's working days (from [store hours](#store-hours)). Both are plain settings checked when the instance starts; one it can't read stops it, naming the part that's wrong.

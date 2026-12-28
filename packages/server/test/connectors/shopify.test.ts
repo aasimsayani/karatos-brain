@@ -25,4 +25,11 @@ describe("the Shopify factory", () => {
     await expect(buildsFromSettings("shopify", { ...env, SHOPIFY_LINK_CUSTOMERS: "on", CUSTOMER_REF_KEY: "short" })).rejects.toThrow("CUSTOMER_REF_KEY must be at least 32 characters");
     await expect(buildsFromSettings("shopify", { ...env, SHOPIFY_LINK_CUSTOMERS: "yes" })).rejects.toThrow("SHOPIFY_LINK_CUSTOMERS must be on or off");
   });
+
+  it("reads SHOPIFY_DETAIL_METAFIELDS, the defaults when empty, and turns down a bad one naming the setting", async () => {
+    const env = { SHOPIFY_SHOP_DOMAIN: "demo.myshopify.com", SHOPIFY_ADMIN_ACCESS_TOKEN: "t" };
+    await buildsFromSettings("shopify", env);
+    await buildsFromSettings("shopify", { ...env, SHOPIFY_DETAIL_METAFIELDS: "specs.metal=metal,specs.gold_weight=weightGrams" });
+    await expect(buildsFromSettings("shopify", { ...env, SHOPIFY_DETAIL_METAFIELDS: "specs.metal=colour" })).rejects.toThrow(/SHOPIFY_DETAIL_METAFIELDS fields are metal, karat, weightGrams/);
+  });
 });

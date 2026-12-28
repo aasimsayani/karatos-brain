@@ -38,7 +38,7 @@ export interface SourceGroup {
   integrations: readonly string[];
 }
 
-export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards" | "metal_prices";
+export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards" | "metal_prices" | "product_details";
 
 /**
  * Every kind of system a figure can be fed by. The first connector of each is the one named when the label is a
@@ -78,9 +78,11 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   },
   // The price check's metal values: spot prices from a metal price feed.
   metal_prices: { id: "metal_prices", label: "a metal price feed (Metals-API or nFusion)", integrations: ["metals_api", "nfusion"] },
+  // What each website piece is made of and what its page pairs it with: only Shopify's connector reads its metafields.
+  product_details: { id: "product_details", label: "Shopify (its product detail and pairing metafields)", integrations: ["shopify"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -141,6 +143,9 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   prices: { id: "prices", label: "Price check", groups: ["store", "stock"], eventTypes: ["product.updated", "inventory.received"] },
   // The price check's metal values: spot prices.
   metal_prices: { id: "metal_prices", label: "Metal prices", groups: ["metal_prices"], eventTypes: ["metal.price_updated"] },
+  // The price check's pieces made known by the website's details, and pairings' pages that already show a partner:
+  // Shopify's metafields, read only by its connector. No event type: a product record sent another way carries none.
+  product_details: { id: "product_details", label: "Website product details", groups: ["product_details"], eventTypes: [] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];

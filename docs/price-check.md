@@ -16,7 +16,7 @@ Gold and platinum move every day. A jeweler's listed prices don't, so a piece pr
 | What | Where it comes from | Used for |
 | --- | --- | --- |
 | Pieces for sale and their prices | The website store's listings (`product.updated`: Shopify, WooCommerce, BigCommerce, Wix, Squarespace) and the point of sale's receipts (`inventory.received`, its `retailPriceCents`), over the last year and a day | The current price and its history |
-| Metal, karat and weight | The point of sale's receipt of the piece (`inventory.received`: `metal`, `karat`, `weightGrams`), the latest receipt with each | Metal value |
+| Metal, karat and weight | The point of sale's receipt of the piece (`inventory.received`: `metal`, `karat`, `weightGrams`), the latest receipt with each; else the latest Shopify listing read with its [product details](integrations/shopify.md#product-details) (`product.updated` with `detailsRead`: the variant's metafields); else, only with `PRICE_USE_SHIPPING_WEIGHT=on`, the variant's shipping weight. Each is taken from the first of these that has it, so a receipt's karat and a metafield's weight can make one metal value | Metal value |
 | Cost | The product's own cost field (`costCents` on the receipt or the product record), else the latest supplier invoice line for the SKU: a [supplier invoice](integrations/supplier_invoices.md) line's unit cost (else its amount ÷ its units; a memo line is no cost), or a [Stuller](integrations/stuller.md) invoice line whose item number is the SKU (its line total ÷ the units shipped). A cost of 0 is not a cost | Margin and the target price |
 | Spot prices | The metal price feed (`metal.price_updated`): [Metals-API](integrations/metals_api.md) or [nFusion](integrations/nfusion.md), a year and a week | Metal value today and on the day a price last changed |
 | Sales | Completed sales (`sale.completed`) over the last 365 days, each order once | The pace, the last sale and what similar pieces sell for |
@@ -24,7 +24,7 @@ Gold and platinum move every day. A jeweler's listed prices don't, so a piece pr
 
 A piece is **for sale** when it is live on a website, or on hand in the store's own stock. Each piece's **price** is its live website listing's latest price, else its latest price on any listing or at the point of sale, and the report says which system (`priceSystem`).
 
-Everything read survives raw-data retention: each piece's metal, karat, weight, cost and prices, the supplier lines' SKU, units and amounts, and the spot prices are kept fields ([durable history](architecture/data-retention.md#durable-history)), and a test holds that the report reads the same after retention.
+Everything read survives raw-data retention: each piece's metal, karat, weight, cost and prices, its website details (metal, karat, weight, shipping weight, stone, carat, size, finish and taxonomy category), the supplier lines' SKU, units and amounts, and the spot prices are kept fields ([durable history](architecture/data-retention.md#durable-history)), and a test holds that the report reads the same after retention.
 
 ## For each piece
 
@@ -35,6 +35,9 @@ Everything read survives raw-data retention: each piece's metal, karat, weight, 
 | `priceCents`, `marginPercent` | (price − cost) ÷ price |
 | `targetPriceCents` | cost ÷ (1 − the target margin), rounded up to the dollar |
 | `priceHistory` | The day the current price was first seen after a different one on the same system, the price before, the metal value on that day and its rise since. `known: false` when no change in the price is on record |
+| `detailSources` | Where its `metal`, `karat` and `weight` came from: `pos_receipt`, `shopify_metafield` or `shipping_weight`, null where not known. The formula says when the weight is a Shopify metafield's or the shipping weight |
+| `shippingWeightGrams`, `shippingWeightUsed` | The variant's Shopify shipping weight, and whether the metal value used it. When it's there and not used, the text says so and why |
+| `stone`, `stoneCarat`, `size`, `finish` | From the Shopify metafields, as read; shown, not valued |
 | `notKnown` | What isn't known: `metal`, `weight`, `karat` (gold only), `spot`, `cost`, `price_history`. Each is written "not known" in the text, and `counts.notKnown` counts them. **A weight is never guessed**: not from a title, a category or a similar piece |
 
 For example, a 10 g 14k gold ring at $900 with a $400 cost, with gold at $2,226.00:
@@ -77,10 +80,10 @@ The suggestion is to **review** the price toward the similar median, **never und
 {
   "prices": {
     "status": "ok",
-    "settings": { "targetMarginPercent": 50, "metalFactor": 1.25, "metalRisePercent": 5, "paceDays": 28, "forecastDays": 90, "staleDays": 90, "highFactor": 1.5, "similarMin": 3, "strongUnits": 3, "roomPoints": 10 },
+    "settings": { "targetMarginPercent": 50, "useShippingWeight": false, "metalFactor": 1.25, "metalRisePercent": 5, "paceDays": 28, "forecastDays": 90, "staleDays": 90, "highFactor": 1.5, "similarMin": 3, "strongUnits": 3, "roomPoints": 10 },
     "spot": [{ "metal": "gold", "spotPerTroyOunceCents": 222600, "day": "2027-02-01", "current": true, "previousPerTroyOunceCents": 205000, "movePercent": 8.6 }],
     "metalsKnown": true,
-    "counts": { "pieces": 7, "checked": 7, "flagged": 4, "belowMetal": 1, "belowTargetMargin": 2, "metalRose": 1, "notKnown": { "metal": 1, "weight": 2, "karat": 1, "spot": 0, "cost": 1, "price_history": 6 } },
+    "counts": { "pieces": 7, "checked": 7, "flagged": 4, "belowMetal": 1, "belowTargetMargin": 2, "metalRose": 1, "notKnown": { "metal": 1, "weight": 2, "karat": 1, "spot": 0, "cost": 1, "price_history": 6 }, "madeKnown": { "metal": 1, "karat": 1, "weight": 2, "metalValue": 1 } },
     "value": { "valueCents": 297100, "formula": "For each flagged piece, … = $2,971.00" },
     "pieces": [ … ], "sellingWell": [ … ], "review": [ … ],
     "missing": [], "notes": [ … ], "text": "Price check: 4 pieces of 7 to reprice …"
@@ -89,6 +92,8 @@ The suggestion is to **review** the price toward the similar median, **never und
 }
 ```
 
+`counts.madeKnown` counts the pieces whose metal, karat, weight and metal value are known only because of the website's details: not known from the receipts alone, known with them. The text says how many metal values they made known.
+
 Each piece has a stable `id` (`prc_…`, from its SKU), the fields above, its flags with `why`, `correctedPriceCents`, `forecastUnits`, `valueCents`, `formula` and a `citation` of the events behind it. Flagged pieces come first, worth the most first; at most 100 are listed, and the counts cover them all.
 
 ### Coverage
@@ -96,6 +101,7 @@ Each piece has a stable `id` (`prc_…`, from its SKU), the fields above, its fl
 The report reads two [coverage](coverage.md) feeds:
 
 - **Price check** (`prices`): the website store or the store's stock system. With neither connected, every figure is null with the not-connected line, never 0, and `status` is `not_connected`. Connected and synced with no piece for sale, it says 0 pieces, a real 0.
+- **Website product details** (`product_details`): Shopify, whose sync reads the [product details](integrations/shopify.md#product-details). Not connected, `counts.madeKnown` is null, never 0, and `detailsCoverage` says metal, karat and weight come from the point of sale's receipts only.
 - **Metal prices** (`metal_prices`): Metals-API or nFusion. With neither connected and no spot price in, every metal value is null, the report's `metalCoverage` and `missing` say "not connected: a metal price feed (Metals-API or nFusion)", and no piece is checked against its metal. The cost and margin flags still stand.
 
 ## The metals department's price-move rule
@@ -120,17 +126,18 @@ The 10 flagged pieces worth the most are `price_fix` entries on the [money list]
 - **Ask**: "Are any pieces underpriced?", "Do we need to reprice for gold?", "Which pieces are priced below cost?", "Run a price check". A question about buying gold, scrap or a refiner's settlement stays with the metals department's own rules. See [ask](ask.md).
 - **Slack agents** get the report's text when a request asks whether pieces are priced right: pieces, prices and values, never a customer.
 
-## The setting
+## The settings
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
 | `PRICE_TARGET_MARGIN_PERCENT` | 50 | 10 to 80 | The margin over its known cost a piece's price should leave. A value outside the range stops the instance at startup, naming the setting |
+| `PRICE_USE_SHIPPING_WEIGHT` | `off` | `on` or `off` | Whether a piece with no other weight uses its Shopify shipping weight. Off by default, since a shipping weight usually includes the box. Not a threshold: calibration doesn't suggest it |
 
-[Threshold calibration](thresholds.md) suggests it from the store's own sold margins: the margin of each unit sold in the period whose cost is known; the suggestion is the 10th percentile, so only pieces priced thinner than nine in ten of the store's own sales are flagged. The [support status](deployment/instances.md) lists its value and default. The other figures (1.25, 5%, 28 and 90 days, 1.5 times, 3 sales, 3 units, 10 points) are named constants in `packages/retail/src/price-check.ts`.
+[Threshold calibration](thresholds.md) suggests it from the store's own sold margins: the margin of each unit sold in the period whose cost is known; the suggestion is the 10th percentile, so only pieces priced thinner than nine in ten of the store's own sales are flagged. The [support status](deployment/instances.md) lists its value and default, and `PRICE_USE_SHIPPING_WEIGHT` under product details. The other figures (1.25, 5%, 28 and 90 days, 1.5 times, 3 sales, 3 units, 10 points) are named constants in `packages/retail/src/price-check.ts`.
 
 ## Limits
 
-- Weight, karat and metal are read only from the point of sale's receipt of a piece. No connector reads Shopify's metafields or a website's product weight (a shipping weight, not the metal's), so a piece only on the website has its metal value "not known".
+- Weight, karat and metal are read from the point of sale's receipt of a piece and from Shopify's metafields. No other website's details are read, so a piece only on WooCommerce, BigCommerce, Wix or Squarespace has its metal value "not known". A metafield is read only under the keys `SHOPIFY_DETAIL_METAFIELDS` names (or the default conventions).
 - A Stuller cost is matched only when the SKU is Stuller's item number.
 - Stones are in the cost, not valued on their own.
 - A price change is known only from two readings of the price on the same system: a piece read once has no price history, so it can't be flagged `metal_rose`.

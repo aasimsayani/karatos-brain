@@ -233,6 +233,15 @@ describe("catalog gaps: the edges", () => {
     // The POS says it is a gold ring; the title names the gold but not the ring.
     const named = [received(days(30), "AUR-1", { retail: 10_000, category: "ring", metal: "gold" }), counted(ago(1), "AUR-1", 1), live("a", "The Aurora 14k Gold", "AUR-1", 10_000, 1)];
     expect(kinds(report({ events: named }))).toEqual({ "listing_incomplete AUR-1": [["no_category"], 250] });
+    // Shopify's taxonomy category and the variant's metal metafield name them as the title would.
+    const bareTitle = (payload: Record<string, unknown>, variant: Record<string, unknown> = {}) => [
+      received(days(30), "AUR-2", { retail: 10_000, category: "ring", metal: "gold" }),
+      counted(ago(1), "AUR-2", 1),
+      ev("shopify", "product.updated", days(30), { productId: "shopify:product:a2", title: "The Aurora", status: "ACTIVE", published: true, imageCount: 1, described: true, ...payload, variants: [{ variantId: "shopify:variant:a2", sku: "AUR-2", priceCents: 10_000, inventoryQuantity: 1, ...variant }] }, ago(1)),
+    ];
+    expect(kinds(report({ events: bareTitle({}) }))).toEqual({ "listing_incomplete AUR-2": [["no_metal", "no_category"], 250] });
+    expect(allCatalogGaps(report({ events: bareTitle({ detailsRead: true, taxonomyCategory: "Rings" }, { metal: "gold" }) }))).toEqual([]);
+    expect(kinds(report({ events: bareTitle({ detailsRead: true, taxonomyCategory: "Rings" }, { metal: "brass" }) }))).toEqual({ "listing_incomplete AUR-2": [["no_metal"], 250] });
   });
 
   it("raises a piece at exactly 7 days and exactly CATALOG_GAP_MIN_CENTS", () => {

@@ -10,7 +10,7 @@ It is worked out from what the connectors already read. There is **no new vendor
 | --- | --- | --- | --- |
 | **In stock but not online** (`gaps.unlisted`) | The store's own systems have it on hand and no website shows it live | `no_listing` (no listing at all), `draft`, `archived`, `hidden` (a website's own off status, or Squarespace's `visible: false`), `unpublished` (active on Shopify but not published to the Online Store) | List it with a photo, a title that names its metal and stones, its price and a description; publish it; or review the draft or archived listing and set it active |
 | **Sold out online but in the case** (`gaps.soldOutOnline`) | Live online, showing no more than the tolerance (below), while the store has it | `online_zero` | Set its quantity on the website to what is in the case, and check the stock sync for it |
-| **Listed with gaps** (`gaps.listingIncomplete`) | Live online with stock in the store, but missing what sells it | `no_image`, `no_price` (no price or $0), `no_description`, `no_metal` and `no_category` (the store's own system names one, and the listing's title, type and tags don't) | Add what it lacks |
+| **Listed with gaps** (`gaps.listingIncomplete`) | Live online with stock in the store, but missing what sells it | `no_image`, `no_price` (no price or $0), `no_description`, `no_metal` and `no_category` (the store's own system names one, and the listing's title, type, tags, Shopify taxonomy category and metal metafield don't) | Add what it lacks |
 | **Online but not in stock anywhere** (`gaps.oversell`) | Live online with stock the website shows, while the store's newest count is 0 | `not_in_stock` | Count it; if it is gone, set its quantity to 0 or mark it made to order |
 
 Marketplaces (Etsy, Amazon, eBay, Whatnot, WatchTraderHub) are neither the website nor the store's own count, and are left out: an Etsy listing doesn't make a piece "online". A SKU a connector makes up for a record that has none (such as `shopify-variant-<id>`) can't be matched to another system and is left out.
@@ -59,7 +59,7 @@ Each gap's dollar value is a base times a named rate (`rates`), with the formula
 
 A piece with no retail price in any system isn't valued or listed, and `missing` counts it.
 
-`totals` counts every piece with a gap once, whatever its kinds: `pieces`, its stock at retail (`retailValueCents`) and at cost (`costValueCents`, over the `costKnown` pieces with a cost), and `valueCents`. `rollups.category` and `rollups.metal` total the same by the piece's category and metal (from the store's system, else whole words in the title, product type and tags).
+`totals` counts every piece with a gap once, whatever its kinds: `pieces`, its stock at retail (`retailValueCents`) and at cost (`costValueCents`, over the `costKnown` pieces with a cost), and `valueCents`. `rollups.category` and `rollups.metal` total the same by the piece's category and metal (from the store's system, else whole words in the title, product type, tags, and for a Shopify listing read with its [product details](integrations/shopify.md#product-details), its taxonomy category and its metal metafield).
 
 ## The catalog gap rule
 
@@ -101,7 +101,7 @@ Catalog gaps compares two kinds of system, so it needs both ([Not connected, nev
 - A piece is matched by SKU only. A website product whose variants carry no SKU, or a different one from the POS, shows as a gap on both sides until the SKUs agree.
 - An oversell needs a store count of 0. A SKU the store's systems never counted isn't called an oversell; it is simply not compared.
 - The store's own rate counts every online unit against the stock live online now, so a store that just listed many pieces reads low until they have had time to sell.
-- The report reads a year of catalog and stock readings, longer than the default raw-data window (`RAW_RETENTION_DAYS`, 30). When retention clears one, it keeps the fields the report reads (a listing's product id, title, status, visibility, published flag, photo count, described flag, product type, tags, variant ids, SKUs, prices and quantities; a count's SKU, quantity and location; a receipt's cost), and nothing personal; see [durable history](architecture/data-retention.md#durable-history).
+- The report reads a year of catalog and stock readings, longer than the default raw-data window (`RAW_RETENTION_DAYS`, 30). When retention clears one, it keeps the fields the report reads (a listing's product id, title, status, visibility, published flag, photo count, described flag, product type, taxonomy category, tags, variant ids, SKUs, prices, quantities and metals; a count's SKU, quantity and location; a receipt's cost), and nothing personal; see [durable history](architecture/data-retention.md#durable-history).
 
 ## Code
 

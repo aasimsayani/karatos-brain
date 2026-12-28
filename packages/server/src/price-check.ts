@@ -85,16 +85,27 @@ export function createPriceCheck(options: PriceCheckSources) {
 export type PriceCheckService = ReturnType<typeof createPriceCheck>;
 
 /** The report as served: with no metal price feed connected, its metal values say "not connected", never a guess. */
-export type ServedPriceCheck = PriceCheck & { metalCoverage?: string };
+export type ServedPriceCheck = PriceCheck & { metalCoverage?: string; detailsCoverage?: string };
 
 /**
  * The report with the coverage of its metal prices (coverReport withholds the whole report when no product data is
  * connected): with no metal price feed connected, every metal value is null and the report says so, never 0.
  */
-export function coverPriceCheck(report: PriceCheck, metals: FeedCoverage | undefined): ServedPriceCheck {
-  if (!metals || metals.shown || report.metalsKnown) return report;
+export function coverPriceCheck(report: PriceCheck, metals: FeedCoverage | undefined, details?: FeedCoverage): ServedPriceCheck {
+  const out = coverDetails(report, details);
+  if (!metals || metals.shown || out.metalsKnown) return out;
   const words = `Metal values: ${metals.notConnected.length ? notConnectedText(metals.notConnected) : metals.text}. No metal value is shown, not $0, so no piece is checked against its metal.`;
-  return { ...report, metalCoverage: words, missing: [...report.missing, words], text: `${report.text}\n${words}` };
+  return { ...out, metalCoverage: words, missing: [...out.missing, words], text: `${out.text}\n${words}` };
+}
+
+/**
+ * With no Shopify store connected and synced, the pieces its details made known are null, not 0: nothing reads them.
+ * The receipts' metal, karat and weight stand as before.
+ */
+function coverDetails(report: PriceCheck, details: FeedCoverage | undefined): ServedPriceCheck {
+  if (!details || details.shown) return report;
+  const words = `Website product details: ${details.notConnected.length ? notConnectedText(details.notConnected) : details.text}. Metal, karat and weight come from the point of sale's receipts only, and how many pieces the website's details made known is unknown, not 0.`;
+  return { ...report, counts: { ...report.counts, madeKnown: null }, detailsCoverage: words, missing: [...report.missing, words], text: `${report.text}\n${words}` };
 }
 
 /**
@@ -106,6 +117,6 @@ export function priceCheckContext(service: Pick<PriceCheckService, "report">, co
     if (!asksPriceCheck(request)) return null;
     const report = await service.report();
     const feeds = coverage ? (await coverage().catch(() => null))?.feeds : undefined;
-    return priceCheckSummary(coverPriceCheck(report, feeds?.metal_prices));
+    return priceCheckSummary(coverPriceCheck(report, feeds?.metal_prices, feeds?.product_details));
   };
 }

@@ -301,8 +301,11 @@ describe("durable history: reports give the same answer after retention clears p
       expect(before["money list"]).toContain('"source":"audience_campaign"');
       expect(before["ask Who should we email?"]).toContain('"intent":"audiences"');
       // Pairings too: what sells together and what comes next, from a year of sales.
-      const pairs = JSON.parse(before["pairings"]!) as { status: string; visits: number; basket: { products: unknown[]; categories: unknown[] }; followOn: { pairs: unknown[] } };
-      expect([pairs.status, pairs.visits]).toEqual(["ok", 328]);
+      const pairs = JSON.parse(before["pairings"]!) as { status: string; visits: number; crossSellsAlreadyShown: number | null; crossSells: { from: { key: string }; to: { key: string }; pageShowsPartner: unknown }[]; basket: { products: unknown[]; categories: unknown[] }; followOn: { pairs: unknown[] } };
+      expect([pairs.status, pairs.visits]).toEqual(["ok", 330]);
+      // The twist piece's Shopify page already shows the knot piece, so only the other way is left, and its page doesn't.
+      expect(pairs.crossSellsAlreadyShown).toBe(1);
+      expect(pairs.crossSells.filter((c) => c.from.key.startsWith("PD")).map((c) => [c.from.key, c.to.key, c.pageShowsPartner])).toEqual([["PDB", "PDA", false]]);
       expect(pairs.followOn.pairs.length).toBeGreaterThan(0);
       expect(before["pairings brief"]).toContain("Ready for the next piece: 14 customers");
       expect(before["pairings money list"]).toContain('"followOns":[{"customer":"shopify:customer:');
@@ -317,6 +320,10 @@ describe("durable history: reports give the same answer after retention clears p
       expect(piece("PC-PEND")).toMatchObject({ costCents: 50_000, costSource: "stuller" });
       expect(piece("PC-PEND").flags.map((f) => f.kind)).toContain("below_target_margin");
       expect([piece("PC-BAND").costCents, piece("PC-HOOP").costCents, piece("PC-MEMO").costCents]).toEqual([25_000, 18_000, null]);
+      // And the website's details: metal, karat and weight from Shopify's metafields; the shipping weight read, not used.
+      expect(piece("PD-A")).toMatchObject({ metalValueCents: 12_941, detailSources: { metal: "shopify_metafield", karat: "shopify_metafield", weight: "shopify_metafield" }, shippingWeightGrams: 20, shippingWeightUsed: false, stone: "Diamond", stoneCarat: 0.1, size: "7", finish: "Polished", category: "ring" });
+      expect(piece("PD-B").metalValueCents).toBe(11_092);
+      expect((JSON.parse(before["price check"]!) as { counts: { madeKnown: unknown } }).counts.madeKnown).toEqual({ metal: 2, karat: 2, weight: 2, metalValue: 2 });
       expect(before["money list"]).toContain('"source":"price_fix"');
       expect(before["ask Are any pieces underpriced?"]).toContain('"intent":"price_check"');
       // The returns desk too: the open return, the counter return its refund says why, and the store credit that saved it.

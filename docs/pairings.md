@@ -58,7 +58,8 @@ A follow-on pair is shown when at least `PAIRING_MIN_ORDERS` customers made it a
 For both directions of every shown basket pair, product and category:
 
 - **Value** = X's online orders in the window × the attach rate (confidence X → Y) × Y's average price.
-- **`listing`** says whether X's page already shows Y. No connector reads Shopify's product recommendations, related products or metafields, or another website's cross-sells. So `listing` is `"not_read"`, with that sentence in `listingWhy`, and is never presented as "not linked".
+- **`pageShowsPartner`** and **`listing`** say whether X's page already shows Y, from Shopify's standard complementary and related products metafields, which the Shopify sync reads with its [product details](integrations/shopify.md#product-details). Where X is a Shopify piece read with them and they don't name Y, `pageShowsPartner` is `false`, `listing` is `"not_shown"` and the text says "Its page doesn't show it yet." Where they weren't read (a category, a piece on another website or not on Shopify, or a product not synced since the connector began reading them), both are `"not_read"`, with the reason in `listingWhy`, and it is never presented as "not linked". Another website's cross-sells aren't read.
+- A cross-sell whose page already shows its partner is left out, and `crossSellsAlreadyShown` counts them; the text says how many.
 - A product-level cross-sell is skipped when the website catalog is known and X isn't live on it.
 
 The top 10 (`PAIRING_CROSS_SELLS_SHOWN`) are shown, worth the most first. Each has a stable `id` (`pc_…`), the next step ("Show EAR-1 on PEND-1's page") and the formula.
@@ -83,13 +84,14 @@ The response is `{ "pairings": { ... }, "coverage": { ... } }` with:
 - `status`: `ok`, `partial` (a read reached its cap of 50,000 events) or `no_data` (no sale has synced).
 - `settings` (`minOrders`, `windowDays`, `minLift`, `fromDay`, `toDay`), `orders`, `visits` and `formula` (every formula above, in one sentence).
 - `basket` (`products`, `categories`, `hidden`), `followOn` (`pairs`, `customers`, `hidden`), `crossSells`, `stock` and `segment`.
-- `stockKnown`, `listingKnown`, `focus` (below), `missing`, `notes` and `text`.
+- `crossSellsAlreadyShown`, `stockKnown`, `listingKnown`, `focus` (below), `missing`, `notes` and `text`.
 
 ### No data, not connected
 
 - With no sale, the status is `no_data` and the text says so plainly: "Pairings: no sales have synced, so nothing is known to sell together yet."
 - With sales but no pair over the minimum, the text says that no pair has `PAIRING_MIN_ORDERS` or more of the visits with a lift of 1.5 or more.
 - Pairings read the `sales` [coverage](coverage.md) feed. When no sales system is connected, every figure is null and the text is the not-connected line, never 0. When sales are connected and synced but none came in, the text says so as a real 0.
+- Pairings also read the `product_details` feed (Shopify). When it isn't connected, `crossSellsAlreadyShown` is null, never 0, and `pagesCoverage` says "Pages that already show a partner: not connected: …".
 - When no point of sale or inventory system is connected, `stock` is null and `stockCoverage` says "Partner stock: not connected: …. No stock flag is shown, not "none out"." When stock counts or the website catalog haven't synced, or audiences aren't set up, `missing` says which.
 
 ## Where it shows up

@@ -1,0 +1,654 @@
+[
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://example-store.myshopify.com/admin/api/2026-07/graphql.json"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "orders": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": [
+              {
+                "id": "gid://shopify/Order/1001",
+                "name": "#1001",
+                "createdAt": "2026-01-02T15:00:00Z",
+                "processedAt": "2026-01-02T15:00:05Z",
+                "cancelledAt": null,
+                "sourceName": "pos",
+                "displayFinancialStatus": "PARTIALLY_REFUNDED",
+                "displayFulfillmentStatus": "FULFILLED",
+                "paymentGatewayNames": [
+                  "shopify_payments"
+                ],
+                "currencyCode": "USD",
+                "totalPriceSet": {
+                  "shopMoney": {
+                    "amount": "1450.00",
+                    "currencyCode": "USD"
+                  }
+                },
+                "customer": {
+                  "id": "gid://shopify/Customer/7001"
+                },
+                "lineItems": {
+                  "pageInfo": {
+                    "hasNextPage": false
+                  },
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/LineItem/1",
+                      "sku": "SKU-TEST-0001",
+                      "quantity": 1,
+                      "variant": {
+                        "id": "gid://shopify/ProductVariant/501"
+                      },
+                      "originalUnitPriceSet": {
+                        "shopMoney": {
+                          "amount": "1200.00",
+                          "currencyCode": "USD"
+                        }
+                      },
+                      "totalDiscountSet": {
+                        "shopMoney": {
+                          "amount": "50.00",
+                          "currencyCode": "USD"
+                        }
+                      }
+                    },
+                    {
+                      "id": "gid://shopify/LineItem/2",
+                      "sku": "SKU-TEST-0002",
+                      "quantity": 2,
+                      "variant": {
+                        "id": "gid://shopify/ProductVariant/502"
+                      },
+                      "originalUnitPriceSet": {
+                        "shopMoney": {
+                          "amount": "150.00",
+                          "currencyCode": "USD"
+                        }
+                      },
+                      "totalDiscountSet": {
+                        "shopMoney": {
+                          "amount": "0.00",
+                          "currencyCode": "USD"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "refunds": [
+                  {
+                    "id": "gid://shopify/Refund/3001",
+                    "createdAt": "2026-01-05T10:00:00Z",
+                    "refundLineItems": {
+                      "nodes": [
+                        {
+                          "quantity": 1,
+                          "lineItem": {
+                            "id": "gid://shopify/LineItem/2",
+                            "sku": "SKU-TEST-0002",
+                            "variant": {
+                              "id": "gid://shopify/ProductVariant/502"
+                            }
+                          },
+                          "subtotalSet": {
+                            "shopMoney": {
+                              "amount": "150.00",
+                              "currencyCode": "USD"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "fulfillments": [
+                  {
+                    "id": "gid://shopify/Fulfillment/4001",
+                    "status": "SUCCESS",
+                    "createdAt": "2026-01-03T09:00:00Z",
+                    "updatedAt": "2026-01-03T09:00:00Z"
+                  }
+                ],
+                "updatedAt": "2026-01-02T16:01:00Z"
+              }
+            ]
+          }
+        },
+        "extensions": {
+          "cost": {
+            "requestedQueryCost": 12,
+            "actualQueryCost": 3,
+            "throttleStatus": {
+              "maximumAvailable": 2000,
+              "currentlyAvailable": 1997,
+              "restoreRate": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://example-store.myshopify.com/admin/api/2026-07/graphql.json"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "products": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": [
+              {
+                "id": "gid://shopify/Product/9101",
+                "title": "Test Gold Band",
+                "status": "ACTIVE",
+                "vendor": "Example Supply",
+                "productType": "Jewelry",
+                "tags": [],
+                "updatedAt": "2026-01-02T10:00:00Z",
+                "onlineStoreUrl": "https://example-store.myshopify.com/products/test-9101",
+                "mediaCount": {
+                  "count": 1
+                },
+                "description": "A test piece",
+                "category": {
+                  "name": "Rings"
+                },
+                "metafields": {
+                  "nodes": [
+                    {
+                      "key": "custom.metal",
+                      "value": "14K Yellow Gold",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.weight",
+                      "value": "{\"value\":4.5,\"unit\":\"grams\"}",
+                      "type": "weight"
+                    },
+                    {
+                      "key": "custom.stone",
+                      "value": "Diamond",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.carat_weight",
+                      "value": "0.25 ctw",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.finish",
+                      "value": "Brushed",
+                      "type": "single_line_text_field"
+                    }
+                  ]
+                },
+                "complementary": {
+                  "value": "[\"gid://shopify/Product/9102\"]"
+                },
+                "related": null,
+                "variants": {
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/ProductVariant/9201",
+                      "sku": "BAND-6",
+                      "price": "650.00",
+                      "inventoryQuantity": 1
+                    },
+                    {
+                      "id": "gid://shopify/ProductVariant/9202",
+                      "sku": "BAND-7",
+                      "price": "650.00",
+                      "inventoryQuantity": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "gid://shopify/Product/9102",
+                "title": "Test Platinum Pendant",
+                "status": "ACTIVE",
+                "vendor": "Example Supply",
+                "productType": "Jewelry",
+                "tags": [],
+                "updatedAt": "2026-01-02T11:00:00Z",
+                "onlineStoreUrl": "https://example-store.myshopify.com/products/test-9102",
+                "mediaCount": {
+                  "count": 1
+                },
+                "description": "A test piece",
+                "category": {
+                  "name": "Pendants"
+                },
+                "metafields": {
+                  "nodes": [
+                    {
+                      "key": "custom.metal",
+                      "value": "Platinum",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.karat",
+                      "value": "950",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.weight",
+                      "value": "0.25 oz t",
+                      "type": "single_line_text_field"
+                    }
+                  ]
+                },
+                "complementary": null,
+                "related": {
+                  "value": "[\"gid://shopify/Product/9101\"]"
+                },
+                "variants": {
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/ProductVariant/9203",
+                      "sku": "PEND-PT",
+                      "price": "1400.00",
+                      "inventoryQuantity": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "gid://shopify/Product/9103",
+                "title": "Test Sterling Hoops",
+                "status": "ACTIVE",
+                "vendor": "Example Supply",
+                "productType": "Jewelry",
+                "tags": [],
+                "updatedAt": "2026-01-02T12:00:00Z",
+                "onlineStoreUrl": "https://example-store.myshopify.com/products/test-9103",
+                "mediaCount": {
+                  "count": 1
+                },
+                "description": "A test piece",
+                "category": {
+                  "name": "Earrings"
+                },
+                "metafields": {
+                  "nodes": [
+                    {
+                      "key": "custom.metal",
+                      "value": "Sterling Silver 925",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.karat",
+                      "value": "fourteen",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.weight",
+                      "value": "12 oz",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.metal_weight",
+                      "value": "abc",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.stone",
+                      "value": "[\"Topaz\",\"Garnet\"]",
+                      "type": "list.single_line_text_field"
+                    }
+                  ]
+                },
+                "complementary": null,
+                "related": null,
+                "variants": {
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/ProductVariant/9204",
+                      "sku": "HOOP-1",
+                      "price": "120.00",
+                      "inventoryQuantity": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "gid://shopify/Product/9104",
+                "title": "Test Vermeil Charm",
+                "status": "ACTIVE",
+                "vendor": "Example Supply",
+                "productType": "Jewelry",
+                "tags": [],
+                "updatedAt": "2026-01-02T13:00:00Z",
+                "onlineStoreUrl": "https://example-store.myshopify.com/products/test-9104",
+                "mediaCount": {
+                  "count": 1
+                },
+                "description": "A test piece",
+                "category": null,
+                "metafields": {
+                  "nodes": [
+                    {
+                      "key": "custom.metal",
+                      "value": "Gold vermeil over sterling silver",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.karat",
+                      "value": "18KT",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.weight",
+                      "value": "2.1g",
+                      "type": "single_line_text_field"
+                    }
+                  ]
+                },
+                "complementary": null,
+                "related": null,
+                "variants": {
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/ProductVariant/9205",
+                      "sku": "CHARM-1",
+                      "price": "90.00",
+                      "inventoryQuantity": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "gid://shopify/Product/9105",
+                "title": "Test Mystery Necklace",
+                "status": "ACTIVE",
+                "vendor": "Example Supply",
+                "productType": "Jewelry",
+                "tags": [],
+                "updatedAt": "2026-01-02T14:00:00Z",
+                "onlineStoreUrl": "https://example-store.myshopify.com/products/test-9105",
+                "mediaCount": {
+                  "count": 1
+                },
+                "description": "A test piece",
+                "category": {
+                  "name": "Necklaces"
+                },
+                "metafields": {
+                  "nodes": [
+                    {
+                      "key": "custom.metal",
+                      "value": "Two-tone gold and platinum",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.karat",
+                      "value": "585",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.weight",
+                      "value": "{\"value\":\"x\",\"unit\":\"grams\"}",
+                      "type": "weight"
+                    }
+                  ]
+                },
+                "complementary": {
+                  "value": "not json"
+                },
+                "related": null,
+                "variants": {
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/ProductVariant/9206",
+                      "sku": "MYST-1",
+                      "price": "300.00",
+                      "inventoryQuantity": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "gid://shopify/Product/9106",
+                "title": "Test Undated Ring",
+                "status": "ACTIVE",
+                "vendor": "Example Supply",
+                "productType": "Jewelry",
+                "tags": [],
+                "onlineStoreUrl": "https://example-store.myshopify.com/products/test-9106",
+                "mediaCount": {
+                  "count": 1
+                },
+                "description": "A test piece",
+                "category": {
+                  "name": "Rings"
+                },
+                "metafields": {
+                  "nodes": []
+                },
+                "complementary": null,
+                "related": null,
+                "variants": {
+                  "nodes": [
+                    {
+                      "id": "gid://shopify/ProductVariant/9207",
+                      "sku": "UNDATED-1",
+                      "price": "100.00",
+                      "inventoryQuantity": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "extensions": {
+          "cost": {
+            "requestedQueryCost": 902,
+            "actualQueryCost": 225,
+            "throttleStatus": {
+              "maximumAvailable": 2000,
+              "currentlyAvailable": 1775,
+              "restoreRate": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://example-store.myshopify.com/admin/api/2026-07/graphql.json"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "nodes": [
+            {
+              "id": "gid://shopify/ProductVariant/9201",
+              "inventoryItem": {
+                "measurement": {
+                  "weight": {
+                    "unit": "GRAMS",
+                    "value": 20.0
+                  }
+                }
+              },
+              "metafields": {
+                "nodes": [
+                  {
+                    "key": "custom.ring_size",
+                    "value": "6",
+                    "type": "single_line_text_field"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "gid://shopify/ProductVariant/9202",
+              "inventoryItem": {
+                "measurement": {
+                  "weight": {
+                    "unit": "OUNCES",
+                    "value": 1.0
+                  }
+                }
+              },
+              "metafields": {
+                "nodes": [
+                  {
+                    "key": "custom.metal_weight",
+                    "value": "3.2 dwt",
+                    "type": "single_line_text_field"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "gid://shopify/ProductVariant/9203",
+              "inventoryItem": {
+                "measurement": {
+                  "weight": {
+                    "unit": "KILOGRAMS",
+                    "value": 0.05
+                  }
+                }
+              },
+              "metafields": {
+                "nodes": []
+              }
+            },
+            {
+              "id": "gid://shopify/ProductVariant/9204",
+              "inventoryItem": {
+                "measurement": {
+                  "weight": {
+                    "unit": "GRAMS",
+                    "value": 0.0
+                  }
+                }
+              },
+              "metafields": {
+                "nodes": []
+              }
+            },
+            {
+              "id": "gid://shopify/ProductVariant/9205",
+              "inventoryItem": {
+                "measurement": {
+                  "weight": null
+                }
+              },
+              "metafields": {
+                "nodes": []
+              }
+            },
+            null,
+            {
+              "id": "gid://shopify/ProductVariant/9207",
+              "inventoryItem": {
+                "measurement": {
+                  "weight": {
+                    "unit": "POUNDS",
+                    "value": 0.5
+                  }
+                }
+              },
+              "metafields": {
+                "nodes": []
+              }
+            }
+          ]
+        },
+        "extensions": {
+          "cost": {
+            "requestedQueryCost": 154,
+            "actualQueryCost": 38,
+            "throttleStatus": {
+              "maximumAvailable": 2000,
+              "currentlyAvailable": 1962,
+              "restoreRate": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://example-store.myshopify.com/admin/api/2026-07/graphql.json"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "customers": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": []
+          }
+        },
+        "extensions": {
+          "cost": {
+            "requestedQueryCost": 102,
+            "actualQueryCost": 25,
+            "throttleStatus": {
+              "maximumAvailable": 2000,
+              "currentlyAvailable": 1975,
+              "restoreRate": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://example-store.myshopify.com/admin/api/2026-07/graphql.json"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "checkouts": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": null
+            },
+            "nodes": []
+          }
+        },
+        "extensions": {
+          "cost": {
+            "requestedQueryCost": 27,
+            "actualQueryCost": 6,
+            "throttleStatus": {
+              "maximumAvailable": 2000,
+              "currentlyAvailable": 1994,
+              "restoreRate": 100
+            }
+          }
+        }
+      }
+    }
+  }
+]
