@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryMoneyResultStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention } from "@karatos/core";
+import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryMoneyResultStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention, type StoredEvent, durableEvent } from "@karatos/core";
 import { PostgresMemoryStore } from "@karatos/store-postgres";
 import { AUDIENCE_CONTACT_TYPES, audienceContacts, briefSiteFunnel, siteFunnelForMoneyList, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, priceCheckForMoneyList, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
 import {
@@ -38,7 +38,20 @@ import { NOW, ORG, storeHistory, TZ } from "../../retail/test/durable-history-fi
  * every report that looks back further than the retention window is worked
  * out, the real retention runner clears raw payloads (with the instance's
  * DURABLE_FIELDS), and every report is worked out again. They must be the
- * same. Without the policy they aren't, which is the bug this guards.
+ * same. Without the policy they aren't, which is the bug this guards. And
+ * every field DURABLE_FIELDS keeps must change some report when it is left
+ * out, so nothing is kept that no report reads.
+ *
+ * Adding to it:
+ * - A field or event type in DURABLE_FIELDS needs nothing here: the field check
+ *   goes through every one, and learns which reports read it by watching them.
+ * - A report (or a new output of one) goes in REPORT_GROUPS: a group, or a key
+ *   in a group's result, built over the `memory` it is given and nothing else
+ *   (every desk it uses comes from `desks(memory)`). Each key must be unique.
+ *   The field check watches it the same way. What it shows before retention can
+ *   be checked in the in-memory test below.
+ * - The fixture is packages/retail/test/durable-history-fixture.ts; a field
+ *   only counts as needed once the history has events that make a report use it.
  */
 
 const SETTINGS: ThresholdSettings = { storeHours: storeHours(TZ, "mon-sat 10:00-18:00; sun closed") };
@@ -76,106 +89,142 @@ const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
 const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
 const QUESTIONS = ["How are gift cards doing?", "How much gift card balance is outstanding?", "How are returns?", "Why is this ring coming back?", "Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
 
-/** Every fixed report, as JSON, on the clock the history was built for. */
-async function reports(memory: MemoryStore): Promise<Record<string, string>> {
+/**
+ * Every desk a report group may need, built over one store on the history's clock. Building is cheap; nothing is
+ * worked out until a group asks, and what is worked out is shared within the group (never between groups, so each
+ * group reads the store only through its own calls).
+ */
+function desks(memory: MemoryStore) {
   const now = () => new Date(NOW);
   const sources = { memory, organizationId: ORG, timeZone: TZ, now };
-  const out: Record<string, string> = {};
-  for (const day of PACE_DAYS) out[`pace ${day}`] = JSON.stringify(await readSalesPace(sources, day));
+  const once = <T,>(work: () => Promise<T>) => {
+    let p: Promise<T> | undefined;
+    return () => (p ??= work());
+  };
   // The custom deal funnel reads only signals, which retention keeps; it and its money list sources must not change.
   const funnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now, log: () => undefined });
-  out["custom funnel"] = JSON.stringify(await funnel.report());
   // The review desk reads a year of reviews and half a year of orders, refunds and tickets, raw.
   const desk = createReviewDesk({ memory, store: new InMemoryReviewAskStore(), organizationId: ORG, timeZone: TZ, now });
-  out["review desk"] = JSON.stringify(await desk.report());
   // The appointment desk reads 400 days of bookings, raw, and the funnel's follow-ups.
   const appointments = createAppointmentDesk({ ...sources, customFunnel: () => funnel.forMoneyList() });
-  out["appointment desk"] = JSON.stringify(await appointments.report());
-  // Audiences read three years of consent changes and audience members and 104 days of campaign sends, raw, besides
-  // the purchase, wish list, occasion and repair signals; never the contact details, which retention clears.
   // The gift card desk reads three years of sales and Squarespace orders, raw: their gift card lines (that a line is a
   // card, its keyed reference, its recipient, and Squarespace's line type, quantity and price), besides the redemption
   // and identity signals. Audiences take its cards with a known recipient.
   const giftCards = createGiftCardDesk({ ...sources, connected: ["shopify", "square", "inventory_pos", "squarespace"] });
-  out["gift card desk"] = JSON.stringify(await giftCards.report());
-  out["gift card brief"] = JSON.stringify(await giftCards.brief());
-  out["gift card holdings"] = JSON.stringify(await giftCards.holdings());
-  out["gift card calibration"] = JSON.stringify(await giftCards.daysToFirst("2026-01-01T00:00:00.000Z", NOW));
+  // Audiences read three years of consent changes and audience members and 104 days of campaign sends, raw, besides
+  // the purchase, wish list, occasion and repair signals; never the contact details, which retention clears.
   const audiences = createAudiences({ ...sources, log: new InMemoryAudienceExportLog(), giftCards: () => giftCards.holdings() });
-  out["audiences"] = JSON.stringify(await audiences.report());
-  out["audiences brief"] = JSON.stringify(await audiences.brief("2026-12-21"));
   // The season plan reads last year's window around the next peak and its 56-day baseline, the last 28 days and the
   // same days a year back, raw, besides the catalog, stock, ad rows and email campaigns.
   const season = createSeasonPlan({ ...sources, storeHours: SETTINGS.storeHours! });
-  out["season plan"] = JSON.stringify(await season.report());
-  out["season plan engagement_season"] = JSON.stringify(await season.report("engagement_season"));
-  out["season plan thanksgiving_weekend"] = JSON.stringify(await season.report("thanksgiving_weekend"));
-  out["season brief"] = JSON.stringify(await season.brief("2026-12-18"));
-  out["ask Are we ready for the holidays?"] = JSON.stringify(await readAnswer({ ...sources, seasonPlanReport: (q: string) => season.forQuestion(q) }, "Are we ready for the holidays?"));
   // Pairings read a year of completed sales and the catalog, raw, besides the identity signals, and the follow-on
   // audience; at PAIRING_MIN_ORDERS 2, so this store's history has pairs and follow-ons to lose.
   const pairing = { minOrders: 2, windowDays: 365 };
   const pairAudiences = createAudiences({ ...sources, log: new InMemoryAudienceExportLog(), pairing });
   const pairings = createPairings({ ...sources, settings: pairing, audiences: () => pairAudiences.report() });
-  out["pairings"] = JSON.stringify(await pairings.report());
-  out["pairings brief"] = JSON.stringify(await pairings.brief("2026-12-21"));
-  out["pairings money list"] = JSON.stringify(await pairings.forMoneyList());
-  out["ask What should we cross-sell?"] = JSON.stringify(await readAnswer({ ...sources, pairingsReport: (q: string) => pairings.forQuestion(q) }, "What should we cross-sell?"));
   // The website funnel reads half a year of GA4's funnel and item rows, the website store's abandoned checkouts and
-  // online orders, raw, and a year of the catalog for listing flags; never a shopper.
-  // Worked out once and passed on, as the brief, the money list and ask would each work it out again.
+  // online orders, raw, and a year of the catalog for listing flags; never a shopper. Worked out once per group.
   const siteFunnel = createSiteFunnel(sources);
-  const funnelReport = await siteFunnel.report();
-  const funnelFixes = siteFunnelForMoneyList(funnelReport);
-  out["site funnel"] = JSON.stringify(funnelReport);
-  out["site funnel brief 2026-12-14"] = JSON.stringify(briefSiteFunnel(funnelReport, "2026-12-14"));
-  out["site funnel money list"] = JSON.stringify(funnelFixes);
-  out["site funnel calibration"] = JSON.stringify(await siteFunnel.weeklyDrops("2026-09-19", "2026-12-17", "2026-09-19T04:00:00.000Z", NOW));
-  out["ask Where are we losing online shoppers?"] = JSON.stringify(await readAnswer({ ...sources, siteFunnelReport: async () => funnelReport }, "Where are we losing online shoppers?"));
+  const funnelReport = once(() => siteFunnel.report());
   // The price check reads a year of the catalog (each piece's metal, karat, weight, cost and price over time), supplier
-  // and Stuller invoice lines, a year of sales and a year and a week of metal prices, raw.
-  // Read once and shared by its money list entries, ask and the money list, which read it the same way.
+  // and Stuller invoice lines, a year of sales and a year and a week of metal prices, raw. Worked out once per group.
   const priceCheck = createPriceCheck(sources);
-  const prices = await priceCheck.report();
-  const priceFixes = priceCheckForMoneyList(prices);
-  out["price check"] = JSON.stringify(prices);
-  out["price check brief"] = JSON.stringify(await priceCheck.brief());
-  out["price check money list"] = JSON.stringify(priceFixes);
-  out["ask Are any pieces underpriced?"] = JSON.stringify(await readAnswer({ ...sources, priceCheckReport: async () => prices }, "Are any pieces underpriced?"));
+  const prices = once(() => priceCheck.report());
   // The returns desk reads half a year of returns, refunds and sales and 400 days of the catalog, raw, besides the
   // repair, store credit, reason and identity signals; never a reason's text, which retention clears.
   const returnsDesk = createReturnsDesk(sources);
-  out["returns desk"] = JSON.stringify(await returnsDesk.report());
-  out["returns brief"] = JSON.stringify(await returnsDesk.brief());
-  out["money list"] = JSON.stringify(
-    await createMoneyList({
-      memory,
-      store: new InMemoryMoneyListStore(),
-      organizationId: ORG,
-      timeZone: TZ,
-      now,
-      customFunnel: () => funnel.forMoneyList(),
-      reviewDesk: () => desk.forMoneyList(),
-      productPerformance: () => productsForMoneyList(sources),
-      catalogGaps: () => catalogForMoneyList(sources),
-      appointmentDesk: () => appointments.forMoneyList(),
-      audiences: () => audiences.forMoneyList(),
-      season: () => season.forMoneyList(),
-      pairings: () => pairings.forMoneyList(),
-      returns: () => returnsDesk.forMoneyList(),
-      giftCards: () => giftCards.forMoneyList(),
-      siteFunnel: async () => funnelFixes,
-      priceCheck: async () => priceFixes,
-    }).list(500),
-  );
+  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk };
+}
+
+/** One report, or a few worked out together: its outputs, by key, as JSON, from a store, reading it only through `memory`. */
+interface ReportGroup {
+  name: string;
+  run(memory: MemoryStore): Promise<Record<string, string>>;
+}
+
+const json = (value: unknown) => JSON.stringify(value);
+const group = (name: string, run: (d: ReturnType<typeof desks>, memory: MemoryStore) => Promise<Record<string, string>>): ReportGroup => ({ name, run: (memory) => run(desks(memory), memory) });
+
+/**
+ * Every fixed report, in groups. A report added to the harness is a group here (or a key in one); nothing else needs
+ * wiring: the field check below learns which event types each group reads by watching it run.
+ */
+const REPORT_GROUPS: readonly ReportGroup[] = [
+  ...PACE_DAYS.map((day) => group(`pace ${day}`, async (d) => ({ [`pace ${day}`]: json(await readSalesPace(d.sources, day)) }))),
+  group("custom funnel", async (d) => ({ "custom funnel": json(await d.funnel.report()) })),
+  group("review desk", async (d) => ({ "review desk": json(await d.desk.report()) })),
+  group("appointment desk", async (d) => ({ "appointment desk": json(await d.appointments.report()) })),
+  group("gift cards", async (d) => ({
+    "gift card desk": json(await d.giftCards.report()),
+    "gift card brief": json(await d.giftCards.brief()),
+    "gift card holdings": json(await d.giftCards.holdings()),
+    "gift card calibration": json(await d.giftCards.daysToFirst("2026-01-01T00:00:00.000Z", NOW)),
+  })),
+  group("audiences", async (d) => ({ audiences: json(await d.audiences.report()), "audiences brief": json(await d.audiences.brief("2026-12-21")) })),
+  group("season plan", async (d) => ({
+    "season plan": json(await d.season.report()),
+    "season plan engagement_season": json(await d.season.report("engagement_season")),
+    "season plan thanksgiving_weekend": json(await d.season.report("thanksgiving_weekend")),
+    "season brief": json(await d.season.brief("2026-12-18")),
+    "ask Are we ready for the holidays?": json(await readAnswer({ ...d.sources, seasonPlanReport: (q: string) => d.season.forQuestion(q) }, "Are we ready for the holidays?")),
+  })),
+  group("pairings", async (d) => ({
+    pairings: json(await d.pairings.report()),
+    "pairings brief": json(await d.pairings.brief("2026-12-21")),
+    "pairings money list": json(await d.pairings.forMoneyList()),
+    "ask What should we cross-sell?": json(await readAnswer({ ...d.sources, pairingsReport: (q: string) => d.pairings.forQuestion(q) }, "What should we cross-sell?")),
+  })),
+  group("site funnel", async (d) => {
+    const report = await d.funnelReport();
+    return {
+      "site funnel": json(report),
+      "site funnel brief 2026-12-14": json(briefSiteFunnel(report, "2026-12-14")),
+      "site funnel money list": json(siteFunnelForMoneyList(report)),
+      "site funnel calibration": json(await d.siteFunnel.weeklyDrops("2026-09-19", "2026-12-17", "2026-09-19T04:00:00.000Z", NOW)),
+      "ask Where are we losing online shoppers?": json(await readAnswer({ ...d.sources, siteFunnelReport: async () => report }, "Where are we losing online shoppers?")),
+    };
+  }),
+  group("price check", async (d) => {
+    const prices = await d.prices();
+    return {
+      "price check": json(prices),
+      "price check brief": json(await d.priceCheck.brief()),
+      "price check money list": json(priceCheckForMoneyList(prices)),
+      "ask Are any pieces underpriced?": json(await readAnswer({ ...d.sources, priceCheckReport: async () => prices }, "Are any pieces underpriced?")),
+    };
+  }),
+  group("returns desk", async (d) => ({ "returns desk": json(await d.returnsDesk.report()), "returns brief": json(await d.returnsDesk.brief()) })),
+  group("money list", async (d, memory) => ({
+    "money list": json(
+      await createMoneyList({
+        memory,
+        store: new InMemoryMoneyListStore(),
+        organizationId: ORG,
+        timeZone: TZ,
+        now: d.now,
+        customFunnel: () => d.funnel.forMoneyList(),
+        reviewDesk: () => d.desk.forMoneyList(),
+        productPerformance: () => productsForMoneyList(d.sources),
+        catalogGaps: () => catalogForMoneyList(d.sources),
+        appointmentDesk: () => d.appointments.forMoneyList(),
+        audiences: () => d.audiences.forMoneyList(),
+        season: () => d.season.forMoneyList(),
+        pairings: () => d.pairings.forMoneyList(),
+        returns: () => d.returnsDesk.forMoneyList(),
+        giftCards: () => d.giftCards.forMoneyList(),
+        siteFunnel: async () => siteFunnelForMoneyList(await d.funnelReport()),
+        priceCheck: async () => priceCheckForMoneyList(await d.prices()),
+      }).list(500),
+    ),
+  })),
   // Money list results: the list as it stood 75, 45 and 20 days back, its entries marked done then, and what
   // they brought in worked out now, against the entries shown and never marked. Every outcome it reads must last.
-  {
+  group("money list results", async (d, memory) => {
     const actions = new InMemoryMoneyListStore();
-    const results = createMoneyResults({ memory, store: new InMemoryMoneyResultStore(), actions, organizationId: ORG, timeZone: TZ, now, funnel: (from) => siteFunnel.measurer(from) });
+    const results = createMoneyResults({ memory, store: new InMemoryMoneyResultStore(), actions, organizationId: ORG, timeZone: TZ, now: d.now, funnel: (from) => d.siteFunnel.measurer(from) });
     for (const days of RESULT_MARK_DAYS) {
       const at = () => new Date(Date.parse(NOW) - days * 86_400_000);
-      const then = { ...sources, now: at };
+      const then = { ...d.sources, now: at };
       const pastFunnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now: at, log: () => undefined });
       const pastDesk = createReviewDesk({ memory, store: new InMemoryReviewAskStore(), organizationId: ORG, timeZone: TZ, now: at });
       const pastAppointments = createAppointmentDesk({ ...then, customFunnel: () => pastFunnel.forMoneyList() });
@@ -202,16 +251,35 @@ async function reports(memory: MemoryStore): Promise<Record<string, string>> {
       // Everything is marked done but what the catalog asks for, which is left as the baseline.
       for (const item of shown.items) if (!item.opportunities.some((o) => o.source.startsWith("catalog_"))) await list.mark(item.id, "done", { actor: "staff:example" });
     }
-    out["money list results"] = JSON.stringify(await results.report());
+    return { "money list results": json(await results.report()) };
+  }),
+  group("marketing return", async (d) => ({ "marketing return": json(await readMarketingReturn(d.sources)) })),
+  group("product performance", async (d) => ({ "product performance": json(await readProductPerformance(d.sources, { calloutsShown: 1000 })) })),
+  group("catalog gaps", async (d) => ({ "catalog gaps": json(await readCatalogGaps(d.sources, { shown: 1000 })) })),
+  group("thresholds", async (_d, memory) => ({ thresholds: json(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90)) })),
+  ...BRIEF_DAYS.map((day) => group(`brief ${day}`, async (d) => ({ [`brief ${day}`]: json(await readDailyBrief({ ...d.sources, returns: () => d.returnsDesk.brief(), giftCards: () => d.giftCards.brief() }, day)) }))),
+  ...QUESTIONS.map((q) =>
+    group(`ask ${q}`, async (d) => ({
+      [`ask ${q}`]: json(await readAnswer({ ...d.sources, reviewDeskReport: () => d.desk.report(), appointmentReport: () => d.appointments.report(), audienceReport: () => d.audiences.report(), returnsReport: () => d.returnsDesk.report(), giftCardsReport: () => d.giftCards.report() }, q)),
+    })),
+  ),
+  ...viewSpecs().map((spec) =>
+    group(`view ${spec.title}`, async (d, memory) => {
+      const views = createDashboardService({ memory, organizationId: ORG, timeZone: TZ, store: new InMemoryDashboardStore(), departments: DEPARTMENTS, now: d.now, log: () => undefined });
+      return { [`view ${spec.title}`]: json(await views.evaluate(spec)) };
+    }),
+  ),
+];
+
+/** Every fixed report, as JSON, on the clock the history was built for: each group's outputs, together. */
+async function reports(memory: MemoryStore): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const g of REPORT_GROUPS) {
+    for (const [key, value] of Object.entries(await g.run(memory))) {
+      if (Object.hasOwn(out, key)) throw new Error(`two report groups give ${key}`);
+      out[key] = value;
+    }
   }
-  out["marketing return"] = JSON.stringify(await readMarketingReturn(sources));
-  out["product performance"] = JSON.stringify(await readProductPerformance(sources, { calloutsShown: 1000 }));
-  out["catalog gaps"] = JSON.stringify(await readCatalogGaps(sources, { shown: 1000 }));
-  out["thresholds"] = JSON.stringify(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90));
-  for (const day of BRIEF_DAYS) out[`brief ${day}`] = JSON.stringify(await readDailyBrief({ ...sources, returns: () => returnsDesk.brief(), giftCards: () => giftCards.brief() }, day));
-  for (const q of QUESTIONS) out[`ask ${q}`] = JSON.stringify(await readAnswer({ ...sources, reviewDeskReport: () => desk.report(), appointmentReport: () => appointments.report(), audienceReport: () => audiences.report(), returnsReport: () => returnsDesk.report(), giftCardsReport: () => giftCards.report() }, q));
-  const views = createDashboardService({ memory, organizationId: ORG, timeZone: TZ, store: new InMemoryDashboardStore(), departments: DEPARTMENTS, now, log: () => undefined });
-  for (const spec of viewSpecs()) out[`view ${spec.title}`] = JSON.stringify(await views.evaluate(spec));
   return out;
 }
 
@@ -383,7 +451,8 @@ describe("durable history: reports give the same answer after retention clears p
       expectSame(before, after);
       // Only the money list names a deal, and only there does the name give way to its id.
       expect(Object.keys(before).filter((k) => before[k] !== after[k])).toEqual(["money list"]);
-    });
+      // Two passes over every report: about 12 s under coverage.
+    }, 90_000);
   }
 
   it("on Postgres, with the store's own purge", async () => {
@@ -448,23 +517,318 @@ function paths(fields: readonly KeptField[], prefix = ""): string[] {
   return fields.flatMap((f) => (typeof f === "string" ? [`${prefix}${f}`] : [`${prefix}${f.field}`, ...paths(f.fields, `${prefix}${f.field}.`)]));
 }
 
+/**
+ * What a report group read of a store. `fields` holds each kept field it looked at, as "type path" (the way `paths`
+ * names them, "sale.completed lines.sku"), and "type prefix*" where it listed a kept record's or a line's fields
+ * (spreading, JSON, Object.keys), which looks at every field there.
+ */
+interface Reads {
+  /** The types of the events it was given. */
+  types: Set<string>;
+  fields: Set<string>;
+  /** Why it counts as reading everything, when it does: the store member it used. */
+  all: string | null;
+}
+
+/** MemoryStore methods that return events: each event they return is watched. */
+const EVENT_READS = new Set(["eventsBetween", "latestEventBefore", "getEvent"]);
+/**
+ * MemoryStore methods that never return an event or anything else retention changes (it changes only events' payloads
+ * and kept fields): reads of everything else, and writes. Some reports write signals; each group runs on its own copy
+ * of the store, so what one group writes never reaches another.
+ */
+const EVENT_FREE = new Set([
+  ...["getEntity", "resolveIdentity", "recentSignals", "listRecommendations", "getRecommendation", "latestReasoningRun", "recommendationsBetween", "listFeedback", "listValueResults", "getCheckpoint", "getBrief"],
+  ...["appendEvent", "appendDeadLetter", "upsertEntities", "linkIdentity", "appendSignals", "saveRecommendations", "recordReasoningRun", "recordFeedback", "recordValueResult", "saveCheckpoint", "saveBrief"],
+]);
+
+/**
+ * The store seen through a recorder of what is read. Every event it returns comes back with its kept fields behind
+ * a proxy that notes each field looked at (read, tested with `in` or hasOwn) and each record or line whose fields are
+ * listed, under the event's type; lines and nested records are watched the same way. Anything else not known to return
+ * no event (a field of the store, or a method MemoryStore gains later) records `all`, so a new way of reading events
+ * makes the field check rerun that group for every field rather than skip it.
+ */
+function recording(store: MemoryStore): { store: MemoryStore; reads: Reads } {
+  const reads: Reads = { types: new Set(), fields: new Set(), all: null };
+  // One proxy per record and path, so a record read twice is the same object both times.
+  const proxies = new Map<string, WeakMap<object, object>>();
+  const watch = (value: unknown, type: string, prefix: string): unknown => {
+    if (typeof value !== "object" || value === null) return value;
+    const key = `${type} ${prefix}`;
+    let seen = proxies.get(key);
+    if (!seen) proxies.set(key, (seen = new WeakMap()));
+    const known = seen.get(value);
+    if (known) return known;
+    const list = Array.isArray(value);
+    // A line's fields are named under the list's path: "lines.sku" for each line's sku.
+    const looked = (field: string | symbol) => {
+      if (typeof field === "string" && !list) reads.fields.add(`${type} ${prefix}${field}`);
+    };
+    const proxy = new Proxy(value, {
+      get(target, field) {
+        looked(field);
+        const inner: unknown = Reflect.get(target, field);
+        if (typeof field === "symbol" || (list && !/^\d+$/.test(field))) return inner;
+        return watch(inner, type, list ? prefix : `${prefix}${field}.`);
+      },
+      has(target, field) {
+        looked(field);
+        return Reflect.has(target, field);
+      },
+      getOwnPropertyDescriptor(target, field) {
+        looked(field);
+        return Reflect.getOwnPropertyDescriptor(target, field);
+      },
+      ownKeys(target) {
+        if (!list) reads.fields.add(`${type} ${prefix}*`);
+        return Reflect.ownKeys(target);
+      },
+    });
+    seen.set(value, proxy);
+    return proxy;
+  };
+  const watched = (event: StoredEvent | null): StoredEvent | null => {
+    if (!event) return event;
+    reads.types.add(event.type);
+    return event.kept === undefined ? event : { ...event, kept: watch(event.kept, event.type, "") as Record<string, unknown> };
+  };
+  const proxy = new Proxy(store, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key, target);
+      const name = String(key);
+      if (typeof value !== "function") {
+        // `then`: an await asking whether the store is a promise, which reads nothing.
+        if (name !== "then") reads.all ??= name;
+        return value;
+      }
+      const method = value as (...args: unknown[]) => unknown;
+      return (...args: unknown[]) => {
+        if (EVENT_READS.has(name)) {
+          return (method.apply(target, args) as Promise<StoredEvent[] | StoredEvent | null>).then((out) => (Array.isArray(out) ? out.map((e) => watched(e)!) : watched(out)));
+        }
+        if (!EVENT_FREE.has(name)) reads.all ??= name;
+        return method.apply(target, args);
+      };
+    },
+  });
+  return { store: proxy, reads };
+}
+
+/**
+ * Whether a group may be changed by leaving out a kept field: it looked at that field, or listed the fields of the
+ * record or lines holding it, or it read the store in a way `recording` can't follow.
+ */
+function mayRead(reads: Reads, type: string, path: string): boolean {
+  if (reads.all !== null) return true;
+  const holder = path.includes(".") ? path.slice(0, path.lastIndexOf(".") + 1) : "";
+  return reads.fields.has(`${type} ${path}`) || reads.fields.has(`${type} ${holder}*`);
+}
+
+/** A copy of an in-memory store as it stands, to purge without touching the original: every own field, deeply copied. */
+function copyOf(store: InMemoryStore): InMemoryStore {
+  const copy = Object.create(Object.getPrototypeOf(store) as object) as InMemoryStore;
+  for (const key of Reflect.ownKeys(store)) {
+    Object.defineProperty(copy, key, { value: structuredClone((store as unknown as Record<PropertyKey, unknown>)[key]), writable: true, enumerable: true, configurable: true });
+  }
+  return copy;
+}
+
 describe("durable history keeps only what the reports read", () => {
-  it("every field kept changes some report when it is left out", async () => {
+  it("watches every way a report could read the store", async () => {
     const memory = new InMemoryStore();
     await ingest(memory);
-    const before = await reports(memory);
-    const unneeded: string[] = [];
-    for (const type of Object.keys(DURABLE_FIELDS)) {
-      for (const path of paths(DURABLE_FIELDS[type]!)) {
-        const copy = new InMemoryStore();
-        await ingest(copy);
-        await purge(copy, 1, without(DURABLE_FIELDS, type, path));
-        const after = await reports(copy);
-        if (Object.keys(before).every((k) => withDealIds(before[k]!) === after[k])) unneeded.push(`${type} ${path}`);
-      }
+    // A copy is the store as it stood, and purging it leaves the original as it was.
+    const purged = copyOf(memory);
+    expect(purged).toBeInstanceOf(InMemoryStore);
+    expect(purged.events).toEqual(memory.events);
+    const sales = (store: MemoryStore) => store.eventsBetween(ORG, ["sale.completed"], "2020-01-01T00:00:00.000Z", NOW, 5000);
+    expect(await sales(purged)).toEqual(await sales(memory));
+    await purge(purged, 1, DURABLE_FIELDS);
+    expect(memory.events.some((e) => e.payload.cleared === true)).toBe(false);
+    expect(purged.events.filter((e) => e.payload.cleared === true).length).toBeGreaterThan(memory.events.length / 2);
+
+    // Events of the types asked for, and of an event fetched by id; nothing of their kept fields until one is looked at.
+    const { store, reads } = recording(purged);
+    const withLines = (await sales(purged)).find((e) => e.kept && Array.isArray(e.kept.lines) && e.kept.lines.length > 0)!;
+    expect((await sales(store)).length).toBeGreaterThan(100);
+    const sale = (await store.getEvent(ORG, withLines.id))!;
+    await store.latestEventBefore(ORG, ["product.updated"], NOW);
+    await store.recentSignals(ORG, 1);
+    const fetched = purged.events.find((e) => e.type === "checkout.abandoned")!;
+    expect(await store.getEvent(ORG, fetched.id)).toMatchObject({ id: fetched.id });
+    expect(await store.getEvent(ORG, "evt_none")).toBeNull();
+    expect([[...reads.types].sort(), [...reads.fields], reads.all]).toEqual([["checkout.abandoned", "product.updated", "sale.completed"], [], null]);
+    // Each field read, tested or listed, lines' fields under the list's path. The same record read twice is one object.
+    const kept = sale.kept!;
+    expect(kept.lines).toBe(kept.lines);
+    void kept.totalCents;
+    void ("channel" in kept);
+    void Object.hasOwn(kept, "saleId");
+    const [line] = kept.lines as Record<string, unknown>[];
+    void line!.sku;
+    expect([...reads.fields].sort()).toEqual(["sale.completed channel", "sale.completed lines", "sale.completed lines.sku", "sale.completed saleId", "sale.completed totalCents"]);
+    expect(mayRead(reads, "sale.completed", "lines.sku")).toBe(true);
+    expect(mayRead(reads, "sale.completed", "lines.quantity")).toBe(false);
+    expect(mayRead(reads, "sale.completed", "customerId")).toBe(false);
+    expect(mayRead(reads, "product.updated", "title")).toBe(false);
+    // Listing a line's fields looks at each of them, as does listing the record's own; JSON and spreading read each
+    // field besides, but a bare list of the keys reads none.
+    Object.getOwnPropertyNames(line);
+    expect(mayRead(reads, "sale.completed", "lines.quantity")).toBe(true);
+    expect(mayRead(reads, "sale.completed", "customerId")).toBe(false);
+    Reflect.ownKeys(kept);
+    expect(mayRead(reads, "sale.completed", "customerId")).toBe(true);
+    expect(mayRead(reads, "sale.completed", "attribution.utmSource")).toBe(false);
+    const json = recording(purged);
+    const again = (await json.store.getEvent(ORG, withLines.id))!;
+    JSON.stringify(again.kept);
+    void { ...(again.kept!.lines as Record<string, unknown>[])[0] };
+    expect([mayRead(json.reads, "sale.completed", "customerId"), mayRead(json.reads, "sale.completed", "lines.quantity"), mayRead(json.reads, "product.updated", "title")]).toEqual([true, true, false]);
+    // A store field, or a method not known to return no events (as one MemoryStore gains later would be), reads everything.
+    const field = recording(purged);
+    expect((field.store as InMemoryStore).events).toBe(purged.events);
+    expect([field.reads.all, mayRead(field.reads, "product.updated", "title")]).toEqual(["events", true]);
+    const later = recording(Object.assign(new InMemoryStore(), { eventsSince: async () => [] }));
+    await (later.store as unknown as { eventsSince: () => Promise<unknown[]> }).eventsSince();
+    expect(later.reads.all).toBe("eventsSince");
+    // A write reads nothing. A purge, which changes kept fields, is not a report's to make.
+    const writes = recording(purged);
+    await writes.store.appendSignals([]);
+    expect([writes.reads.all, writes.reads.types.size]).toEqual([null, 0]);
+    await (writes.store as InMemoryStore).purgeRawData("org-none", new Date(NOW), 1);
+    expect(writes.reads.all).toBe("purgeRawData");
+  });
+
+  /**
+   * Leaving out a kept field must change some report, so no field is kept that nothing reads. Done naively (a fresh
+   * history and every report per field) this took fourteen minutes under coverage. It is cut down three ways, none of
+   * which can hide an unneeded field, one whose removal changes no report:
+   *
+   * - The history is ingested once, and each run works on a deep copy of it as it stood after ingest. Ingest is
+   *   deterministic from the fixture, so a copy is the store a fresh ingest would build. Each report group runs on its
+   *   own copy, so signals one group writes never reach another.
+   * - Each field reruns only the groups that looked at it. With every field kept, each group is run once on the purged
+   *   history through `recording`, which notes every kept field it reads, tests or lists, by event type, and must give
+   *   the answer it gave before retention. Purging without field F of type T differs from that store only in F being
+   *   gone from T's kept records. A deterministic group that never looked at F (nor listed the fields of a record
+   *   holding it) makes the same calls, gets answers it can't tell apart and gives the same output, which is its
+   *   output before retention: it can't be the report that changes. A group that reads the store in a way `recording`
+   *   can't follow counts as looking at every field. Nothing is listed by hand, so nothing goes stale: a new field,
+   *   type, report or way of reading is watched the same way.
+   * - A field stops at the first group that changes, cheapest first. The guarantee needs only one.
+   *
+   * Only the in-memory store is used; the tests above check Postgres gives the same answers. DURABLE_HISTORY_TIMING=1
+   * prints where the time goes.
+   */
+  it("every field kept changes some report when it is left out", async () => {
+    const timing = process.env.DURABLE_HISTORY_TIMING ? (line: string) => console.log(`durable history: ${line}`) : undefined;
+    const history = new InMemoryStore();
+    await ingest(history);
+    const ingested = copyOf(history);
+    const before = await reports(history);
+    const expected = Object.fromEntries(Object.entries(before).map(([key, json]) => [key, withDealIds(json)]));
+    const check = await fieldCheck({ groups: REPORT_GROUPS, ingested, expected, policy: DURABLE_FIELDS, ...(timing ? { timing } : {}) });
+    // With every field kept, every group gives the answer it gave before retention: what the shortcut stands on.
+    expect(check.differs).toEqual([]);
+    expect(check.unneeded).toEqual([]);
+    // About 26 s under coverage, in the full suite.
+  }, 180_000);
+
+  it("finds a field no report reads, and keeps the groups apart", async () => {
+    const memory = new InMemoryStore();
+    const at = new Date(Date.parse(NOW) - 10 * 86_400_000).toISOString();
+    for (const [n, channel] of ["store", "online", "store"].entries()) {
+      await memory.appendEvent({ id: `evt_check_${n}`, organizationId: ORG, source: "shopify", type: "sale.completed", occurredAt: at, receivedAt: at, idempotencyKey: `check:${n}`, payload: { saleId: `s${n}`, channel, totalCents: 100 * (n + 1), lines: [{ sku: "RING-1", quantity: n + 1 }] } });
     }
-    expect(unneeded).toEqual([]);
-    // One full history and every report per field kept: over 240 of them.
-  }, 1_200_000);
+    const sales = async (store: MemoryStore) => (await store.eventsBetween(ORG, ["sale.completed"], "2020-01-01T00:00:00.000Z", NOW, 100)).map((e) => durableEvent(e).payload);
+    const groups: ReportGroup[] = [
+      { name: "channels", run: async (store) => ({ channels: (await sales(store)).map((p) => p.channel).join(" ") }) },
+      { name: "units", run: async (store) => ({ units: String((await sales(store)).reduce((n, p) => n + ((p.lines ?? []) as { quantity?: number }[]).reduce((m, l) => m + (l.quantity ?? 0), 0), 0)) }) },
+      // Writes a signal each time; reads every sale's id, but its answer doesn't turn on it.
+      {
+        name: "writer",
+        run: async (store) => {
+          await store.appendSignals([{ id: `sig_check_${(await sales(store)).filter((p) => p.saleId !== undefined).length}`, organizationId: ORG, kind: "check", subject: { kind: "store", id: ORG }, value: {}, confidence: 1, derivedFromEventIds: [], observedAt: NOW }]);
+          return { writer: "wrote" };
+        },
+      },
+      // Counts the signals it finds, and reads every sale's id too; slower, so it runs after the writer.
+      {
+        name: "reader",
+        run: async (store) => {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          const ids = (await sales(store)).map((p) => p.saleId).join(" ");
+          return { reader: `${(await store.recentSignals(ORG, 10, ["check"])).length} ${ids.length > 0}` };
+        },
+      },
+    ];
+    const expected: Record<string, string> = {};
+    for (const g of groups) Object.assign(expected, await g.run(copyOf(memory)));
+    expect(expected).toEqual({ channels: "store online store", units: "6", writer: "wrote", reader: "0 true" });
+    const policy: KeepPolicy = { "sale.completed": ["saleId", "channel", "totalCents", { field: "lines", fields: ["sku", "quantity"] }] };
+    // The total and a line's SKU are read by nothing; the sale's id only by groups whose answers don't turn on it.
+    expect(await fieldCheck({ groups, ingested: memory, expected, policy })).toMatchObject({ differs: [], unneeded: ["sale.completed saleId", "sale.completed totalCents", "sale.completed lines.sku"] });
+    // A group that doesn't give its answer from before retention is reported, as the shortcut would be unsound.
+    expect((await fieldCheck({ groups, ingested: memory, expected: { ...expected, units: "5" }, policy })).differs).toEqual(["units"]);
+  });
 });
 
+/** What the field check found: each group whose answer with every field kept wasn't its answer before, and each field no report needs. */
+interface FieldCheck {
+  differs: string[];
+  unneeded: string[];
+}
+
+/**
+ * The field check: for each field the policy keeps, whether leaving it out changes some group's answer from
+ * `expected` (the answers before retention). `ingested` is the history as ingested; it is never changed.
+ */
+async function fieldCheck(options: { groups: readonly ReportGroup[]; ingested: InMemoryStore; expected: Record<string, string>; policy: KeepPolicy; timing?: (line: string) => void }): Promise<FieldCheck> {
+  const { groups, ingested, expected, policy } = options;
+  const timing = options.timing ?? (() => undefined);
+  let at = performance.now();
+  const lap = () => {
+    const ms = Math.round(performance.now() - at);
+    at = performance.now();
+    return ms;
+  };
+  const differs: string[] = [];
+  const kept = copyOf(ingested);
+  await purge(kept, 1, policy);
+  // With every field kept, each group runs once, on its own copy, through the recorder.
+  const watched = new Map<ReportGroup, { reads: Reads; ms: number }>();
+  for (const g of groups) {
+    const { store, reads } = recording(copyOf(kept));
+    const start = performance.now();
+    const out = await g.run(store);
+    watched.set(g, { reads, ms: performance.now() - start });
+    differs.push(...Object.keys(out).filter((key) => out[key] !== expected[key]));
+  }
+  timing(`every group watched ${lap()} ms`);
+  for (const [g, w] of [...watched].sort((x, y) => y[1].ms - x[1].ms)) timing(`  ${g.name}: ${Math.round(w.ms)} ms, ${w.reads.all ? `reads everything (${w.reads.all})` : `${w.reads.fields.size} fields of ${w.reads.types.size} types`}`);
+  const cheapestFirst = [...groups].sort((x, y) => watched.get(x)!.ms - watched.get(y)!.ms);
+  const unneeded: string[] = [];
+  let reruns = 0;
+  for (const type of Object.keys(policy)) {
+    for (const path of paths(policy[type]!)) {
+      const readers = cheapestFirst.filter((g) => mayRead(watched.get(g)!.reads, type, path));
+      const start = performance.now();
+      const purged = copyOf(ingested);
+      await purge(purged, 1, without(policy, type, path));
+      let changed: ReportGroup | undefined;
+      for (const g of readers) {
+        reruns++;
+        const out = await g.run(copyOf(purged));
+        if (Object.keys(out).some((key) => out[key] !== expected[key])) {
+          changed = g;
+          break;
+        }
+      }
+      timing(`  ${type} ${path}: ${Math.round(performance.now() - start)} ms, ${readers.length} groups looked at it${changed ? `, ${changed.name} changed` : ""}`);
+      if (!changed) unneeded.push(`${type} ${path}`);
+    }
+  }
+  timing(`every field ${lap()} ms, ${reruns} group runs`);
+  return { differs, unneeded };
+}
