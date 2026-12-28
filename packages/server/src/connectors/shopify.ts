@@ -1,4 +1,4 @@
-import { shopifyConnector } from "@karatos/connectors";
+import { parseShopifyDetailMetafields, shopifyConnector } from "@karatos/connectors";
 import { setting, type ConnectorFactory } from "../connector-factory.js";
 
 export default {
@@ -20,6 +20,8 @@ export default {
       ...(token ? { accessToken: token } : { clientId: setting(env, "SHOPIFY_CLIENT_ID")!, clientSecret: setting(env, "SHOPIFY_CLIENT_SECRET")! }),
       ...(version ? { apiVersion: version } : {}),
       ...(link === "on" ? { customerKey: setting(env, "CUSTOMER_REF_KEY")! } : {}),
+      // Which metafields hold each piece's metal, karat, weight, stone, size and finish: the defaults when empty.
+      detailMetafields: parseShopifyDetailMetafields(setting(env, "SHOPIFY_DETAIL_METAFIELDS")),
     });
   },
 } satisfies ConnectorFactory;

@@ -42,7 +42,8 @@ export function createCoverageReader(options: CoverageReaderOptions): () => Prom
       options.webhookHealth ? options.webhookHealth.readWebhookHealth(organizationId, at).catch(() => null) : Promise.resolve(undefined),
       Promise.all(
         FEED_IDS.map(async (feed) => {
-          const event = await memory.latestEventBefore(organizationId, FEEDS[feed].eventTypes, end);
+          // A feed read only by its connector (no event type) isn't fed by records sent another way.
+          const event = FEEDS[feed].eventTypes.length ? await memory.latestEventBefore(organizationId, FEEDS[feed].eventTypes, end) : null;
           return [feed, event ? { source: event.source, occurredAt: event.occurredAt } : null] as const;
         }),
       ),

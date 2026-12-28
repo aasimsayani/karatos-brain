@@ -9,7 +9,7 @@ import { createInstancePipeline, instanceDepartments } from "./brain.js";
 import { instanceClaudeReasoner } from "./claude.js";
 import { createBriefRunner, readDailyBrief, webhookDelivery } from "./brief.js";
 import { createDashboardRefresher, createDashboardService, instanceViewComposer } from "./dashboards.js";
-import { instanceBenchSettings, instanceLeadDeskSettings, instanceLimits, instancePaceSettings, instanceSlackAgents, instanceRuntimeAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
+import { instanceBenchSettings, instanceLeadDeskSettings, instanceLimits, instanceProductDetails, instancePaceSettings, instanceSlackAgents, instanceRuntimeAgents, instanceProductionSettings, instanceRetailLimits, instanceStoreHours, loadInstanceConfig } from "./config.js";
 import { createDocSearch, instanceDocuments } from "./doc-search.js";
 import { instanceFileContentFetchers } from "./file-content.js";
 import { createFileSearch, ranFileConnector } from "./file-search.js";
@@ -268,7 +268,7 @@ const priceCheck = createPriceCheck({
   memory,
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
-  settings: { targetMarginPercent: config.PRICE_TARGET_MARGIN_PERCENT },
+  settings: { targetMarginPercent: config.PRICE_TARGET_MARGIN_PERCENT, useShippingWeight: config.PRICE_USE_SHIPPING_WEIGHT },
 });
 
 // The season plan: the next retail jewelry peak (or one of the store's own, SEASON_EVENTS), last year's same window from
@@ -610,7 +610,7 @@ const server = createServer(
       version,
       startedAt,
       retentionDays: config.RAW_RETENTION_DAYS,
-      settings: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS },
+      settings: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, productDetails: instanceProductDetails(config) },
       // Every tunable rule setting's value and whether the store changed it. Settings only.
       limits: instanceLimits(config),
       departments: instanceDepartments(config.ENABLED_DEPARTMENTS).map((d) => d.id),

@@ -184,7 +184,7 @@ export interface SupportStatusOptions {
   startedAt: Date;
   retentionDays: number;
   /** Settings the rules read: the store's hours and the awaiting-reply wait. Absent: the status reports settings as null. */
-  settings?: { storeHours: StoreHours; awaitingReplyHours: number };
+  settings?: { storeHours: StoreHours; awaitingReplyHours: number; productDetails?: SupportProductDetails };
   /** Every tunable rule setting's effective value and whether it is the default, by setting name. Absent: the status reports limits as null. */
   limits?: Readonly<Record<string, SupportLimit>>;
   /** Department ids the instance runs. */
@@ -244,9 +244,33 @@ export interface SupportIntegrationStatus {
   lastSync: SupportLastSync | null;
 }
 
+/**
+ * Which Shopify metafields the instance reads each piece's details from (SHOPIFY_DETAIL_METAFIELDS: setting names,
+ * namespace.key, never a value read), whether that is the default mapping, and PRICE_USE_SHIPPING_WEIGHT.
+ */
+export interface SupportProductDetails {
+  shopifyDetailMetafields: Record<string, string[]>;
+  isDefault: boolean;
+  priceUseShippingWeight: boolean;
+}
+
 export interface SupportSettings {
   storeHours: ReturnType<typeof describeStoreHours>;
   awaitingReplyHours: number;
+  /** Absent when the instance doesn't report it. */
+  productDetails?: SupportProductDetails;
+}
+
+const METAFIELD_KEY = /^[A-Za-z0-9_-]{2,64}\.[A-Za-z0-9_-]{2,64}$/;
+
+/** Only setting and metafield key names, and booleans, whatever the caller passes. */
+function supportProductDetails(d: SupportProductDetails): SupportProductDetails {
+  const mapping = Object.fromEntries(
+    Object.entries(d.shopifyDetailMetafields)
+      .filter(([field]) => /^[a-zA-Z]{1,32}$/.test(field))
+      .map(([field, keys]) => [field, (Array.isArray(keys) ? keys : []).filter((k) => typeof k === "string" && METAFIELD_KEY.test(k))]),
+  );
+  return { shopifyDetailMetafields: mapping, isDefault: d.isDefault === true, priceUseShippingWeight: d.priceUseShippingWeight === true };
 }
 
 export interface SupportStatus {
@@ -336,7 +360,13 @@ export async function supportStatus(
     },
     migrations: { count: migrations.length, applied: migrations },
     retention: { rawRetentionDays: options.retentionDays },
-    settings: options.settings ? { storeHours: describeStoreHours(options.settings.storeHours), awaitingReplyHours: options.settings.awaitingReplyHours } : null,
+    settings: options.settings
+      ? {
+          storeHours: describeStoreHours(options.settings.storeHours),
+          awaitingReplyHours: options.settings.awaitingReplyHours,
+          ...(options.settings.productDetails ? { productDetails: supportProductDetails(options.settings.productDetails) } : {}),
+        }
+      : null,
     limits: options.limits ? supportLimits(options.limits) : null,
     departments: [...options.departments],
     integrations: [...new Set(options.enabledIntegrations)].map((id) => {

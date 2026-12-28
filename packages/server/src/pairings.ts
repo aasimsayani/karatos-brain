@@ -117,17 +117,29 @@ export function createPairings(options: PairingSources) {
 export type PairingsService = ReturnType<typeof createPairings>;
 
 /** The report as served: stock flags null, with what isn't connected, when no point of sale or inventory system is. */
-export type ServedPairings = Omit<Pairings, "stock"> & { stock: Pairings["stock"] | null; stockCoverage?: string };
+export type ServedPairings = Omit<Pairings, "stock"> & { stock: Pairings["stock"] | null; stockCoverage?: string; pagesCoverage?: string };
 
 /**
  * The report with the coverage of what it reads beyond sales (which coverReport withholds as a whole): with no point of
  * sale or inventory system connected, the stock flags are null and say "not connected", never "nothing out".
  */
-export function coverPairings(report: Pairings, catalog: FeedCoverage | undefined): ServedPairings {
+export function coverPairings(report: Pairings, catalog: FeedCoverage | undefined, details?: FeedCoverage): ServedPairings {
+  const covered = coverPages(report, details);
   const stock = catalog?.notConnected.find((n) => n.group === "stock");
-  if (!stock) return report;
+  if (!stock) return covered;
+  report = covered;
   const words = `Partner stock: ${notConnectedText([stock])}. No stock flag is shown, not "none out".`;
   return { ...report, stock: null, stockCoverage: words, missing: [...report.missing, words], text: `${report.text}\n${words}` };
+}
+
+/**
+ * With no Shopify store connected and synced, how many cross-sells its pages already show is null, not 0, and every
+ * cross-sell's pageShowsPartner stays "not read".
+ */
+function coverPages(report: Pairings, details: FeedCoverage | undefined): Pairings & { pagesCoverage?: string } {
+  if (!details || details.shown) return report;
+  const words = `Pages that already show a partner: ${details.notConnected.length ? notConnectedText(details.notConnected) : details.text}. Whether a page shows its partner isn't read, so none is left out; how many are already shown is unknown, not 0.`;
+  return { ...report, crossSellsAlreadyShown: null, pagesCoverage: words, missing: [...report.missing, words], text: `${report.text}\n${words}` };
 }
 
 /**
@@ -139,6 +151,6 @@ export function pairingsContext(service: Pick<PairingsService, "forQuestion">, c
     if (!asksPairings(request)) return null;
     const report = await service.forQuestion(request);
     const feeds = coverage ? (await coverage().catch(() => null))?.feeds : undefined;
-    return pairingsSummary(coverPairings(report, feeds?.catalog));
+    return pairingsSummary(coverPairings(report, feeds?.catalog, feeds?.product_details));
   };
 }

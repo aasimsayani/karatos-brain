@@ -99,6 +99,9 @@ describe("main: the running instance", () => {
       BENCH_METAL_LOSS_PERCENT: "5",
       FILE_SEARCH_EXCLUDE: "dropbox, google_workspace:HR",
       BACKUP_MAX_AGE_HOURS: "48",
+      // The store's own detail metafields, and shipping weights let in: the support status says so.
+      SHOPIFY_DETAIL_METAFIELDS: "specs.metal=metal,specs.gold_weight=weightGrams",
+      PRICE_USE_SHIPPING_WEIGHT: "on",
       // Stripe's webhooks are taken at PUBLIC_BASE_URL/v1/webhooks/stripe; Shopify's aren't set up.
       STRIPE_SECRET_KEY: ["rk", "test", "0".repeat(24)].join("_"),
       STRIPE_WEBHOOK_SECRET: ["whsec", "main", "0".repeat(24)].join("_"),
@@ -124,6 +127,11 @@ describe("main: the running instance", () => {
         closedDates: ["2026-01-01"],
       },
       awaitingReplyHours: 3,
+      productDetails: {
+        shopifyDetailMetafields: { metal: ["specs.metal"], karat: [], weightGrams: ["specs.gold_weight"], stone: [], stoneCarat: [], size: [], finish: [] },
+        isDefault: false,
+        priceUseShippingWeight: true,
+      },
     });
     expect([...first.departments].sort()).toEqual(["bench", "clienteling", "repairs", "sales"]);
     expect(first.migrations.count).toBeGreaterThan(0);

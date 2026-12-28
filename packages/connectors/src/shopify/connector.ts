@@ -12,6 +12,8 @@ import {
   type ShopifyOrder,
   type ShopifyProduct,
 } from "./normalize.js";
+import { detailDigest, detailKeys, SHOPIFY_COMPLEMENTARY_KEY, SHOPIFY_DETAIL_DEFAULTS, SHOPIFY_RELATED_KEY, type ShopifyDetailMapping } from "./details.js";
+import type { ShopifyVariantDetails } from "./normalize.js";
 import { shopifyVerify } from "./verify.js";
 import { shopifyWebhookEvents, type ShopifyWebhookDelivery } from "./webhooks.js";
 
@@ -51,6 +53,11 @@ export const SHOPIFY_WRITES: WriteAction[] = [
   { integration: "shopify", name: "issue_gift_card", description: "Issue a new gift card", kind: "append", approval: "each", dailyCap: 5 },
   { integration: "shopify", name: "adjust_gift_card", description: "Credit or debit a gift card's balance", kind: "update", approval: "each", dailyCap: 5 },
   { integration: "shopify", name: "deactivate_gift_card", description: "Deactivate a gift card so it can't be spent", kind: "update", approval: "each", dailyCap: 5 },
+  // Product details and pairings are read from metafields; writing them (metafieldsSet, metafieldsDelete, or a product
+  // update carrying metafields) would change what the website shows, so each is declared to be gated and audited, and
+  // none runs: the write_products scope isn't asked for.
+  { integration: "shopify", name: "set_product_metafields", description: "Set a product's or variant's metafields, such as its metal, weight or complementary products", kind: "update", approval: "each", dailyCap: 10 },
+  { integration: "shopify", name: "delete_product_metafields", description: "Delete a product's or variant's metafields", kind: "update", approval: "each", dailyCap: 10 },
 ];
 
 const money = "shopMoney { amount currencyCode }";
@@ -85,15 +92,21 @@ export const SHOPIFY_QUERIES: Record<ShopifyStream, { query: string; first: numb
   }
 }`,
   },
+  // With up to SHOPIFY_DETAIL_MAX_KEYS (16) detail metafields, a product costs at most 75 points (itself, its media
+  // count, category, 50 variants, 16 metafields and the two pairing metafields), so 12 a page stay under 1,000.
   products: {
-    first: 15,
-    query: `query Products($first: Int!, $after: String, $query: String) {
+    first: 12,
+    query: `query Products($first: Int!, $after: String, $query: String, $detailKeys: [String!], $detailFirst: Int!) {
   products(first: $first, after: $after, query: $query, sortKey: UPDATED_AT) {
     pageInfo { hasNextPage endCursor }
     nodes {
       id title status vendor productType tags updatedAt onlineStoreUrl
       mediaCount { count }
       description(truncateAt: 40)
+      category { name }
+      metafields(first: $detailFirst, keys: $detailKeys) { nodes { key value type } }
+      complementary: metafield(namespace: "${SHOPIFY_COMPLEMENTARY_KEY.namespace}", key: "${SHOPIFY_COMPLEMENTARY_KEY.key}") { value }
+      related: metafield(namespace: "${SHOPIFY_RELATED_KEY.namespace}", key: "${SHOPIFY_RELATED_KEY.key}") { value }
       variants(first: 50) { nodes { id sku price inventoryQuantity } }
     }
   }
@@ -130,6 +143,23 @@ export const SHOPIFY_QUERIES: Record<ShopifyStream, { query: string; first: numb
 };
 
 /**
+ * Each variant's own details, for the variants a products page listed: its shipping weight (InventoryItem
+ * measurement, which needs read_products or read_inventory) and its detail metafields. Read in pages of their own, as
+ * Shopify's rate limit guide suggests for related records, because 50 variants × 16 metafields in the products query
+ * would pass the 1,000-point cap. A variant costs at most 22 points here, so 40 a page stay under it.
+ */
+export const SHOPIFY_VARIANT_DETAILS_QUERY = `query ProductDetails($ids: [ID!]!, $detailKeys: [String!], $detailFirst: Int!) {
+  nodes(ids: $ids) {
+    ... on ProductVariant {
+      id
+      inventoryItem { measurement { weight { unit value } } }
+      metafields(first: $detailFirst, keys: $detailKeys) { nodes { key value type } }
+    }
+  }
+}`;
+export const SHOPIFY_VARIANT_DETAILS_PAGE = 40;
+
+/**
  * The customers query when customer linking is on: the email address and phone number too, read only to be
  * hashed into references. The app needs Shopify's protected customer data access to the email and phone fields.
  */
@@ -154,6 +184,17 @@ export interface ShopifyCursor {
   latest: Partial<Record<ShopifyStream, string>>;
   /** Set once a pass has read customers with linking on, so customers read before it was on are read again once. */
   customersLinked?: true;
+  /**
+   * The digest of the detail metafields mapping a pass read products with. A pass after it changed (or after details
+   * were first read) reads every product again, so each has its details.
+   */
+  details?: string;
+  /**
+   * When the pass that last read every product for its details began, in base 36 milliseconds. It goes in each
+   * product's key with the digest, so going back to an earlier mapping makes new events rather than duplicates of
+   * the ones read under it before, which a later mapping's events would otherwise still stand over.
+   */
+  detailsPass?: string;
 }
 
 export interface ShopifyConnectorOptions extends ShopifyClientOptions {
@@ -169,6 +210,8 @@ export interface ShopifyConnectorOptions extends ShopifyClientOptions {
    * and become `contactRefs`, never kept. Off when not given.
    */
   customerKey?: string | undefined;
+  /** SHOPIFY_DETAIL_METAFIELDS, parsed: which metafields hold each detail. The defaults when not given. */
+  detailMetafields?: ShopifyDetailMapping;
 }
 
 interface Page<T> {
@@ -198,6 +241,23 @@ export function shopifyConnector(options: ShopifyConnectorOptions): Connector {
   const customerKey = options.customerKey === undefined ? undefined : checkCustomerRefKey(options.customerKey);
 
   const linked = customerKey === undefined ? {} : { customersLinked: true as const };
+  const mapping = options.detailMetafields ?? SHOPIFY_DETAIL_DEFAULTS;
+  const keys = detailKeys(mapping);
+  const digest = detailDigest(mapping);
+  const detailVars = { detailKeys: keys, detailFirst: keys.length };
+
+  /** Each variant's own details, for the variants of a page of products, in pages of SHOPIFY_VARIANT_DETAILS_PAGE. */
+  async function variantDetails(products: readonly ShopifyProduct[]): Promise<Map<string, ShopifyVariantDetails>> {
+    const ids = products.flatMap((p) => (p.variants?.nodes ?? []).map((v) => v.id)).filter((id) => typeof id === "string");
+    const out = new Map<string, ShopifyVariantDetails>();
+    for (let i = 0; i < ids.length; i += SHOPIFY_VARIANT_DETAILS_PAGE) {
+      const data = await client.query<{ nodes?: (ShopifyVariantDetails | null)[] }>(SHOPIFY_VARIANT_DETAILS_QUERY, { ids: ids.slice(i, i + SHOPIFY_VARIANT_DETAILS_PAGE), ...detailVars });
+      if (!Array.isArray(data.nodes)) throw new Error("Shopify variant details response has no nodes");
+      // A variant deleted between the two reads comes back null: it simply has no details of its own.
+      for (const n of data.nodes) if (n && typeof n.id === "string") out.set(n.id, n);
+    }
+    return out;
+  }
 
   function historyStart(): string {
     const start = new Date(now());
@@ -206,14 +266,19 @@ export function shopifyConnector(options: ShopifyConnectorOptions): Connector {
   }
 
   function startPass(mode: "historical" | "incremental", previous: ShopifyCursor | null): ShopifyCursor {
-    if (mode === "historical") return { stream: SHOPIFY_STREAMS[0], after: null, since: byStream(historyStart()), latest: {}, ...linked };
+    const pass = now().getTime().toString(36);
+    if (mode === "historical") return { stream: SHOPIFY_STREAMS[0], after: null, since: byStream(historyStart()), latest: {}, ...linked, details: digest, detailsPass: pass };
     const fallback = new Date(now().getTime() - lookbackHours * 3_600_000).toISOString();
     const since = Object.fromEntries(
       SHOPIFY_STREAMS.map((s) => [s, previous?.latest[s] ?? previous?.since[s] ?? fallback]),
     ) as Record<ShopifyStream, string>;
     // The first pass after linking is turned on reads every customer again, so those read before get their references.
     if (customerKey !== undefined && previous !== null && previous.customersLinked !== true) since.customers = historyStart();
-    return { stream: SHOPIFY_STREAMS[0], after: null, since, latest: { ...previous?.latest }, ...linked };
+    // The first pass after details are read, or their mapping changes, reads every product again for them.
+    const reread = previous === null || previous.details !== digest;
+    if (previous !== null && reread) since.products = historyStart();
+    const detailsPass = reread ? pass : previous.detailsPass;
+    return { stream: SHOPIFY_STREAMS[0], after: null, since, latest: { ...previous?.latest }, ...linked, details: digest, ...(detailsPass === undefined ? {} : { detailsPass }) };
   }
 
   async function* pages(mode: "historical" | "incremental", context: SyncContext): AsyncIterable<SourceBatch> {
@@ -230,7 +295,7 @@ export function shopifyConnector(options: ShopifyConnectorOptions): Connector {
       const since = cursor.since[stream] ?? (mode === "historical" ? historyStart() : new Date(now().getTime() - lookbackHours * 3_600_000).toISOString());
       let data: Record<ShopifyStream, Page<{ updatedAt?: string }>>;
       try {
-        data = await client.query<Record<ShopifyStream, Page<{ updatedAt?: string }>>>(query, { first, after: cursor.after, query: updatedSince(since) });
+        data = await client.query<Record<ShopifyStream, Page<{ updatedAt?: string }>>>(query, { first, after: cursor.after, query: updatedSince(since), ...(stream === "products" ? detailVars : {}) });
       } catch (error) {
         // Without the abandoned-checkout permission or protected customer data access, the rest still syncs.
         if (stream !== "checkouts" || !(error instanceof ShopifyApiError) || error.code !== "ACCESS_DENIED") throw error;
@@ -241,9 +306,12 @@ export function shopifyConnector(options: ShopifyConnectorOptions): Connector {
       const page: Page<{ updatedAt?: string }> = data[stream];
       if (!page || !Array.isArray(page.nodes)) throw new Error(`Shopify ${stream} response has no nodes`);
       const receivedAt = now().toISOString();
+      // The page's variants' own details, read before anything is yielded, so a failure retries the whole page.
+      const tag = cursor.detailsPass === undefined ? digest : `${digest}.${cursor.detailsPass}`;
+      const details = stream === "products" ? { mapping, digest: tag, variants: await variantDetails(page.nodes as ShopifyProduct[]) } : undefined;
       const events: ShopifyEvent[] = page.nodes.flatMap((node) => {
         if (stream === "orders") return orderEvents(node as ShopifyOrder, receivedAt);
-        if (stream === "products") return productEvents(node as ShopifyProduct, receivedAt);
+        if (stream === "products") return productEvents(node as ShopifyProduct, receivedAt, details);
         if (stream === "checkouts") return checkoutEvents(node as ShopifyCheckout, receivedAt);
         return customerEvents(node as ShopifyCustomer, receivedAt, customerKey);
       });

@@ -583,7 +583,8 @@ export function followOnDue(visits: readonly PairingVisit[], pairs: readonly Fol
 // ---------------------------------------------------------------------------
 // Actions
 
-export type ListingLink = "not_read";
+/** Whether X's page already shows Y: "not_shown" where it was read and doesn't; "not_read" where nothing reads it. */
+export type ListingLink = "not_shown" | "not_read";
 
 export interface CrossSell {
   /** `pc_` and a digest of the level and the two keys, in order: the same every time it is worked out. */
@@ -596,7 +597,14 @@ export interface CrossSell {
   /** Visits with both / visits with `from`. */
   attachRate: number;
   together: number;
-  /** Whether `from`'s listing already links `to`: no connector reads product recommendations, related products or metafields yet. */
+  /**
+   * Whether `from`'s page already shows `to`, from its Shopify complementary and related products metafields: false
+   * where they were read and don't name it, "not_read" where nothing reads them (another website, a category, a
+   * piece not on Shopify, or a record read before they were). A pair whose page already shows it (true) isn't listed:
+   * it is counted under crossSellsAlreadyShown.
+   */
+  pageShowsPartner: false | "not_read";
+  /** The same, as before: "not_shown" for false. */
   listing: ListingLink;
   listingWhy: string;
   /** Whether `from` is live on the website; null when no website catalog has synced (or for a category). */
@@ -660,6 +668,11 @@ export interface Pairings {
   segment: PairingSegment | null;
   stockKnown: boolean;
   listingKnown: boolean;
+  /**
+   * Cross-sells left out because the piece's page already shows its partner (its Shopify complementary or related
+   * products metafield names it). Null when no Shopify store is connected and synced (the server's coverage), never 0.
+   */
+  crossSellsAlreadyShown: number | null;
   /** The piece or category a question named, and only its pairs, when one did. */
   focus: { level: PairLevel; key: string; name: string } | null;
   missing: string[];
@@ -691,7 +704,36 @@ export function pairingWindow(now: Date, timeZone: string, windowDays: number): 
   return { from: new Date(now.getTime() - (windowDays + 1) * DAY_MS).toISOString(), to: new Date(now.getTime() + 1).toISOString(), fromDay, today };
 }
 
-const NOT_READ = "No connector reads Shopify's product recommendations, related products or metafields (or another website's cross-sells), so whether the page already shows it is not read.";
+const NOT_READ = "Whether the page already shows it is read only from a Shopify piece's complementary and related products metafields; for this pair they weren't read (another website, a category, a piece not on Shopify, or a product not synced since they were), so it is not read.";
+const NOT_SHOWN = "Its Shopify page's complementary and related products metafields were read and don't name it, so the page doesn't show it yet.";
+const PAGE_NOTE = "Whether a page already shows a partner is read from Shopify's standard complementary and related products metafields (shopify--discovery--product_recommendation); a cross-sell whose page already shows its partner isn't listed. Another website's cross-sells, and category pages, are not read.";
+
+/**
+ * What the catalog says of each piece's Shopify page: the product each SKU is listed under (its latest Shopify
+ * record), and each product's complementary and related products, from its latest record read with its details. A
+ * webhook's copy carries none and leaves them.
+ */
+export function shopifyPages(catalog: PaceRead): { productOf: Map<string, string>; partners: Map<string, Set<string>> } {
+  const productOf = new Map<string, string>();
+  const partners = new Map<string, Set<string>>();
+  const events = catalog.events
+    .filter((e) => e.type === "product.updated" && e.source === "shopify")
+    .map((e) => durableEvent(e))
+    .filter((e) => !payloadGone(e))
+    .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
+  for (const e of events) {
+    const product = str(e.payload.productId);
+    if (!product) continue;
+    for (const v of Array.isArray(e.payload.variants) ? (e.payload.variants as unknown[]) : []) {
+      const sku = isObject(v) ? str(v.sku) : null;
+      if (sku) productOf.set(stockSkuKey(sku), product);
+    }
+    if (e.payload.detailsRead === true && Array.isArray(e.payload.relatedProductIds)) {
+      partners.set(product, new Set((e.payload.relatedProductIds as unknown[]).flatMap((x) => str(x) ?? [])));
+    }
+  }
+  return { productOf, partners };
+}
 
 /** The piece or category a question names: a SKU written in it, else a category's words. */
 export function pairingFocusOf(question: string, known: ReadonlyMap<string, { sku: string; category: string; name: string }>): Pairings["focus"] {
@@ -740,6 +782,17 @@ export function buildPairings(input: PairingInput): Pairings {
   const { categoryOf, standing, websites, stockSystems } = pairingCategories(input.catalog, generatedAt);
   const stockKnown = stockSystems.length > 0;
   const listingKnown = websites.length > 0;
+  const pages = shopifyPages(input.catalog);
+  /** Whether `from`'s Shopify page shows `to`: true, false, or "not_read" where its metafields weren't read. */
+  const pageShows = (level: PairLevel, from: PairSide, to: PairSide): boolean | "not_read" => {
+    if (level !== "product") return "not_read";
+    const product = pages.productOf.get(from.key);
+    const shown = product ? pages.partners.get(product) : undefined;
+    if (!shown) return "not_read";
+    const partner = pages.productOf.get(to.key);
+    return partner !== undefined && shown.has(partner);
+  };
+  let alreadyShown = 0;
   const all = visitsFromSales(input.sales.events, tz, categoryOf, input.customerOf);
   const visits = all.filter((v) => v.day >= fromDay && v.day <= today);
   const orders = new Set(visits.flatMap((v) => v.eventIds)).size;
@@ -765,6 +818,12 @@ export function buildPairings(input: PairingInput): Pairings {
       const fromLive = p.level === "product" && listingKnown ? (standing.get(from.key)?.live ?? false) : null;
       // A piece that isn't on the website has no page to show its partner on.
       if (fromLive === false) continue;
+      const shows = pageShows(p.level, from, to);
+      // Its page already shows the partner: nothing to add, so it isn't listed or valued.
+      if (shows === true) {
+        alreadyShown++;
+        continue;
+      }
       const baseCents = from.onlineVisits * to.averagePriceCents;
       const valueCents = Math.round(from.onlineVisits * attach * to.averagePriceCents);
       const page = p.level === "product" ? `${from.name}'s page` : `${from.name} pages`;
@@ -776,8 +835,9 @@ export function buildPairings(input: PairingInput): Pairings {
         to,
         attachRate: round3(attach),
         together: p.together,
-        listing: "not_read",
-        listingWhy: NOT_READ,
+        pageShowsPartner: shows,
+        listing: shows === false ? "not_shown" : "not_read",
+        listingWhy: shows === false ? NOT_SHOWN : NOT_READ,
         fromLive,
         baseCents,
         valueCents,
@@ -816,7 +876,7 @@ export function buildPairings(input: PairingInput): Pairings {
   notes.push(
     `A visit is one order, or a known customer's orders on one day. Pairs are read from the last ${settings.windowDays} days (PAIRING_WINDOW_DAYS); a pair shows with ${settings.minOrders} or more visits together (PAIRING_MIN_ORDERS) and a lift of ${PAIRING_MIN_LIFT} or more, so a coincidence never shows.`,
     "Follow-on pairs are by category and by customer, as identity matching links their references; the rate counts only customers whose first piece was long enough ago for the whole typical time to have passed.",
-    NOT_READ,
+    PAGE_NOTE,
     "KaratOS lists, links and sends nothing; every next step is a suggestion.",
   );
   const known = new Map<string, { sku: string; category: string; name: string }>();
@@ -847,6 +907,7 @@ export function buildPairings(input: PairingInput): Pairings {
     segment: input.segment ?? null,
     stockKnown,
     listingKnown,
+    crossSellsAlreadyShown: alreadyShown,
     focus,
     missing,
     notes,
@@ -891,7 +952,8 @@ function pairingsText(r: Omit<Pairings, "text">): string {
   for (const p of r.basket.categories.slice(0, 5)) lines.push(`- ${pairWords(p)} (${p.formula}). [${cite(p.citation)}]`);
   for (const p of r.basket.products.slice(0, 5)) lines.push(`- ${pairWords(p)} (${p.formula}). [${cite(p.citation)}]`);
   for (const p of r.followOn.pairs.slice(0, 5)) lines.push(`- ${followWords(p)} (${p.formula}).`);
-  for (const c of r.crossSells.slice(0, 5)) lines.push(`- Show ${c.to.name} on ${c.from.name}${c.level === "product" ? "'s page" : " pages"}: about ${dollars(c.valueCents)} (${c.formula}). Listing link: not read. {${c.id}}`);
+  if (r.crossSellsAlreadyShown) lines.push(`${plural(r.crossSellsAlreadyShown, "cross-sell")} left out: the piece's Shopify page already shows its partner.`);
+  for (const c of r.crossSells.slice(0, 5)) lines.push(`- Show ${c.to.name} on ${c.from.name}${c.level === "product" ? "'s page" : " pages"}: about ${dollars(c.valueCents)} (${c.formula}). ${c.pageShowsPartner === false ? "Its page doesn't show it yet." : "Whether its page shows it: not read."} {${c.id}}`);
   for (const x of r.stock.slice(0, 3)) lines.push(`- ${x.why} About ${dollars(x.valueCents)} (${x.formula}). {${x.id}}`);
   if (r.segment) lines.push(`Ready for the next piece: ${plural(r.segment.size, "customer")}, about ${dollars(r.segment.valueCents)} (${r.segment.formula}). Export at GET ${r.segment.exportPath}; KaratOS sends nothing.`);
   lines.push(...r.missing);
@@ -959,7 +1021,8 @@ export interface PairingsForMoneyList {
 
 /** The top cross-sell gaps (worth something, the listing link not confirmed) and the follow-on customers, for the money list. */
 export function pairingsForMoneyList(r: Pairings, followOns: readonly PairingFollowOnEntry[]): PairingsForMoneyList | null {
-  const crossSells = r.crossSells.filter((c) => c.valueCents > 0 && c.listing === "not_read").slice(0, PAIRING_MONEY_CROSS_SELLS);
+  // Every one listed is a gap: a cross-sell whose page already shows its partner is never listed.
+  const crossSells = r.crossSells.filter((c) => c.valueCents > 0).slice(0, PAIRING_MONEY_CROSS_SELLS);
   const top = [...followOns].sort((a, b) => b.baseCents * b.rate - a.baseCents * a.rate || a.customer.localeCompare(b.customer)).slice(0, PAIRING_MONEY_FOLLOW_ONS);
   if (!crossSells.length && !top.length) return null;
   return { crossSells, followOns: top, segment: r.segment ? { id: r.segment.id, name: r.segment.name, exportPath: r.segment.exportPath } : null };

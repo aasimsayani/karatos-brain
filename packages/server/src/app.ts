@@ -1135,8 +1135,8 @@ export function brainOperations(options: BrainAppOptions) {
     },
     async pairings() {
       if (!options.pairings) throw new HttpError(503, "pairings aren't set up on this instance");
-      const [report, coverage, catalog] = await Promise.all([options.pairings.report(), feed("sales"), feed("catalog")]);
-      return { pairings: coverReport(coverPairings(report, catalog), coverage, COVERAGE_ZERO_TEXT.pairings), ...(coverage ? { coverage } : {}) };
+      const [report, coverage, catalog, details] = await Promise.all([options.pairings.report(), feed("sales"), feed("catalog"), feed("product_details")]);
+      return { pairings: coverReport(coverPairings(report, catalog, details), coverage, COVERAGE_ZERO_TEXT.pairings), ...(coverage ? { coverage } : {}) };
     },
     /**
      * The price check: each piece for sale against its metal value, cost and target margin, the pieces to reprice and
@@ -1145,8 +1145,8 @@ export function brainOperations(options: BrainAppOptions) {
      */
     async prices() {
       if (!options.priceCheck) throw new HttpError(503, "the price check isn't set up on this instance");
-      const [report, coverage, metals] = await Promise.all([options.priceCheck.report(), feed("prices"), feed("metal_prices")]);
-      return { prices: coverReport(coverPriceCheck(report, metals), coverage, COVERAGE_ZERO_TEXT.prices), ...(coverage ? { coverage } : {}) };
+      const [report, coverage, metals, details] = await Promise.all([options.priceCheck.report(), feed("prices"), feed("metal_prices"), feed("product_details")]);
+      return { prices: coverReport(coverPriceCheck(report, metals, details), coverage, COVERAGE_ZERO_TEXT.prices), ...(coverage ? { coverage } : {}) };
     },
     async season(eventId: string | null) {
       if (!options.season) throw new HttpError(503, "the season plan isn't set up on this instance");

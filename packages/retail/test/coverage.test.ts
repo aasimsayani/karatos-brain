@@ -46,6 +46,8 @@ describe("which systems feed what", () => {
       for (const id of group.integrations) expect(INTEGRATIONS.find((i) => i.id === id)?.status, `${group.id}: ${id}`).toBe("built");
     }
     for (const feed of Object.values(FEEDS)) for (const g of feed.groups) expect(SOURCE_GROUPS[g]).toBeDefined();
+    // Only the Shopify sync reads product detail and pairing metafields.
+    expect(SOURCE_GROUPS.product_details.integrations).toEqual(["shopify"]);
   });
 
   it("reads the event types the reports themselves read", () => {

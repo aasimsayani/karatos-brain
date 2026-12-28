@@ -35,7 +35,8 @@ import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
  * the website funnel 182 days of GA4 funnel rows (sessions by day, device, channel, source / medium, landing page and
  * step, never a visitor) and item rows, the website store's abandoned checkouts and online orders, and the catalog's
  * listing flags,
- * the price check a year of the catalog (with each piece's metal, karat, weight, cost and price over time), supplier
+ * the price check a year of the catalog (with each piece's metal, karat, weight, cost and price over time, and a Shopify
+ * piece's detail metafields and shipping weight), supplier
  * invoice lines (SKU or item number, units and cost only), sales and a year and a week of metal prices,
  * the season plan last year's window around the next peak and its 56-day baseline (sales with their lines and
  * channel, the catalog and stock to place and check each top mover, ad rows and email campaigns), and money list results the orders, deals, reviews, bookings and listings an
@@ -103,7 +104,13 @@ export const DURABLE_FIELDS: KeepPolicy = {
     "costCents",
     "productType",
     "tags",
-    { field: "variants", fields: ["sku", "variantId", "priceCents", "inventoryQuantity", "stock"] },
+    // The price check, catalog gaps and pairings: what a Shopify piece is made of, read from its detail metafields
+    // (product facts only: metal, karat, weights, stone, size, finish), its taxonomy category, and the products its page
+    // pairs it with, with the flag that says they were read (so a webhook's copy without them isn't "none set").
+    "detailsRead",
+    "taxonomyCategory",
+    "relatedProductIds",
+    { field: "variants", fields: ["sku", "variantId", "priceCents", "inventoryQuantity", "stock", "metal", "karat", "weightGrams", "shippingWeightGrams", "stone", "stoneCarat", "size", "finish"] },
   ],
   "inventory.counted": ["sku", "title", "onHand", "locationId", "location"],
   // The price check: a piece's karat and weight, for its metal value.

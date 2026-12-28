@@ -355,6 +355,25 @@
                   "count": 2
                 },
                 "description": "A test solitaire ring in fourteen karat go",
+                "category": {
+                  "name": "Rings"
+                },
+                "metafields": {
+                  "nodes": [
+                    {
+                      "key": "custom.metal",
+                      "value": "14K Yellow Gold",
+                      "type": "single_line_text_field"
+                    },
+                    {
+                      "key": "custom.weight",
+                      "value": "{\"value\":3.2,\"unit\":\"grams\"}",
+                      "type": "weight"
+                    }
+                  ]
+                },
+                "complementary": null,
+                "related": null,
                 "variants": {
                   "nodes": [
                     {
@@ -382,6 +401,66 @@
             "throttleStatus": {
               "maximumAvailable": 2000,
               "currentlyAvailable": 1960,
+              "restoreRate": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "url": "https://example-store.myshopify.com/admin/api/2026-07/graphql.json"
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "data": {
+          "nodes": [
+            {
+              "id": "gid://shopify/ProductVariant/501",
+              "inventoryItem": {
+                "measurement": {
+                  "weight": {
+                    "unit": "GRAMS",
+                    "value": 12.0
+                  }
+                }
+              },
+              "metafields": {
+                "nodes": [
+                  {
+                    "key": "custom.ring_size",
+                    "value": "6.5",
+                    "type": "single_line_text_field"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "gid://shopify/ProductVariant/509",
+              "inventoryItem": {
+                "measurement": {
+                  "weight": {
+                    "unit": "GRAMS",
+                    "value": 0.0
+                  }
+                }
+              },
+              "metafields": {
+                "nodes": []
+              }
+            }
+          ]
+        },
+        "extensions": {
+          "cost": {
+            "requestedQueryCost": 46,
+            "actualQueryCost": 12,
+            "throttleStatus": {
+              "maximumAvailable": 2000,
+              "currentlyAvailable": 1988,
               "restoreRate": 100
             }
           }

@@ -86,15 +86,21 @@ export const PRICE_METAL_TYPES = ["metal.price_updated"] as const;
 export interface PriceCheckSettings {
   /** PRICE_TARGET_MARGIN_PERCENT. */
   targetMarginPercent: number;
+  /**
+   * PRICE_USE_SHIPPING_WEIGHT: weigh a piece by its Shopify shipping weight when neither a receipt nor a detail
+   * metafield gives its metal weight. Off by default: a shipping weight is the parcel's, often not the metal's.
+   */
+  useShippingWeight: boolean;
 }
 
-export const DEFAULT_PRICE_CHECK_SETTINGS: PriceCheckSettings = { targetMarginPercent: PRICE_TARGET_MARGIN_PERCENT };
+export const DEFAULT_PRICE_CHECK_SETTINGS: PriceCheckSettings = { targetMarginPercent: PRICE_TARGET_MARGIN_PERCENT, useShippingWeight: false };
 
 /** Settings checked: a whole percent within its bounds. */
 export function priceCheckSettings(settings: Partial<PriceCheckSettings> = {}): PriceCheckSettings {
   const out = { ...DEFAULT_PRICE_CHECK_SETTINGS, ...settings };
   const r = PRICE_TARGET_MARGIN_PERCENT_RANGE;
   if (!Number.isInteger(out.targetMarginPercent) || out.targetMarginPercent < r.min || out.targetMarginPercent > r.max) throw new RangeError(`targetMarginPercent must be a whole number from ${r.min} to ${r.max}`);
+  if (typeof out.useShippingWeight !== "boolean") throw new RangeError("useShippingWeight must be true or false");
   return out;
 }
 
@@ -114,6 +120,12 @@ export function priceCheckWindows(now: Date): { catalog: { from: string; to: str
 
 export type PriceFlagKind = "below_metal" | "below_target_margin" | "metal_rose";
 export type CostSource = "product" | "supplier_invoice" | "stuller";
+/**
+ * Where a piece's metal, karat or weight came from, in order of precedence: the point of sale's receipt of the piece,
+ * else its Shopify detail metafields (SHOPIFY_DETAIL_METAFIELDS), else, for the weight only and only with
+ * PRICE_USE_SHIPPING_WEIGHT on, its Shopify shipping weight.
+ */
+export type DetailSource = "pos_receipt" | "shopify_metafield" | "shipping_weight";
 /** What the report couldn't say about a piece. */
 export type PriceUnknown = "metal" | "weight" | "karat" | "spot" | "cost" | "price_history";
 
@@ -145,6 +157,16 @@ export interface PricePiece {
   metal: string | null;
   karat: number | null;
   weightGrams: number | null;
+  /** Where each of metal, karat and weight was read; null when it isn't known. */
+  detailSources: { metal: DetailSource | null; karat: DetailSource | null; weight: DetailSource | null };
+  /** The variant's Shopify shipping weight, when read, and whether it is the weight used (PRICE_USE_SHIPPING_WEIGHT). */
+  shippingWeightGrams: number | null;
+  shippingWeightUsed: boolean;
+  /** The stone, its carat weight, the size and the finish, as the piece's Shopify detail metafields give them; null when not read. */
+  stone: string | null;
+  stoneCarat: number | null;
+  size: string | null;
+  finish: string | null;
   /** Fineness of the metal and karat, from the purity tables; null when the metal (or a gold karat) isn't known. */
   purity: number | null;
   spotPerTroyOunceCents: number | null;
@@ -265,6 +287,12 @@ export interface PriceCheck {
     metalRose: number;
     /** Pieces with each thing not known. */
     notKnown: Record<PriceUnknown, number>;
+    /**
+     * Pieces whose metal, karat, weight and metal value are known only through the website's details (Shopify detail
+     * metafields, or the shipping weight where allowed): each would be "not known" from the receipts alone. Null when
+     * no Shopify store is connected and synced (the server's coverage), never 0.
+     */
+    madeKnown: { metal: number; karat: number; weight: number; metalValue: number } | null;
   };
   /** Every flagged piece's value, summed, with how it is worked out. */
   value: { valueCents: number; formula: string };
@@ -306,13 +334,13 @@ const tenth = (n: number) => Math.round(n * 10) / 10;
 const upToDollar = (cents: number) => Math.ceil(cents / 100 - 1e-9) * 100;
 const isMetal = (v: unknown): v is Metal => typeof v === "string" && (METALS as readonly string[]).includes(v);
 
-/** Readable events, oldest first: what retention kept stands in for a cleared payload. */
+/** Readable events, oldest first, and of those that happened at once, the one read later last: what retention kept stands in for a cleared payload. */
 function readable(events: readonly StoredEvent[], org: string, types: readonly string[], until: number): StoredEvent[] {
   return events
     .filter((e) => e.organizationId === org && types.includes(e.type))
     .map((e) => durableEvent(e))
     .filter((e) => !payloadGone(e) && Date.parse(e.occurredAt) <= until)
-    .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id));
+    .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
 }
 
 interface Reading {
@@ -347,10 +375,24 @@ function spotAt(readings: readonly Reading[] | undefined, at: number): Reading |
   return found && at - found.at <= PRICE_SPOT_MAX_AGE_DAYS * DAY_MS ? found : null;
 }
 
+/** What a piece's latest Shopify product record read with its details says it is made of. */
+interface WebDetails {
+  metal: Metal | null;
+  karat: number | null;
+  weightGrams: number | null;
+  shippingWeightGrams: number | null;
+  stone: string | null;
+  stoneCarat: number | null;
+  size: string | null;
+  finish: string | null;
+  eventId: string;
+}
+
 interface PieceFacts {
   metal: Metal | null;
   karat: number | null;
   weightGrams: number | null;
+  web: WebDetails | null;
   costCents: number | null;
   costSource: CostSource | null;
   costEventId: string | null;
@@ -368,7 +410,7 @@ function readPieces(events: readonly StoredEvent[]): Map<string, PieceFacts & { 
   const of = (sku: string) => {
     const key = stockSkuKey(sku);
     let p = out.get(key);
-    if (!p) out.set(key, (p = { sku, metal: null, karat: null, weightGrams: null, costCents: null, costSource: null, costEventId: null, firstSeen: null, prices: new Map(), eventIds: [] }));
+    if (!p) out.set(key, (p = { sku, metal: null, karat: null, weightGrams: null, web: null, costCents: null, costSource: null, costEventId: null, firstSeen: null, prices: new Map(), eventIds: [] }));
     return p;
   };
   const price = (p: PieceFacts, system: string, at: number, cents: number, live: boolean, eventId: string) => {
@@ -412,6 +454,22 @@ function readPieces(events: readonly StoredEvent[]): Map<string, PieceFacts & { 
       if (!sku) continue;
       const p = of(sku);
       if (live) p.firstSeen = Math.min(p.firstSeen ?? at, at);
+      // The latest Shopify record read with its details stands whole: a detail it lacks was removed. A webhook's copy
+      // carries none and leaves it.
+      if (e.source === "shopify" && pl.detailsRead === true) {
+        const karat = posInt(v.karat);
+        p.web = {
+          metal: isMetal(v.metal) ? v.metal : null,
+          karat: karat !== null && karat <= 24 ? karat : null,
+          weightGrams: posNum(v.weightGrams),
+          shippingWeightGrams: posNum(v.shippingWeightGrams),
+          stone: str(v.stone),
+          stoneCarat: posNum(v.stoneCarat),
+          size: str(v.size),
+          finish: str(v.finish),
+          eventId: e.id,
+        };
+      }
       const cents = posInt(v.priceCents);
       if (cents !== null) price(p, e.source, at, cents, live, e.id);
       const cost = posInt(v.costCents) ?? productCost;
@@ -499,13 +557,14 @@ function similarWords(category: string, metal: Metal | null, karat: number | nul
 // The report
 
 /** The metal value of a piece at a spot, with its formula; null when a fact isn't known. */
-export function metalValue(input: { metal: Metal | null; karat: number | null; weightGrams: number | null; spotPerTroyOunceCents: number | null }): { cents: number; purity: number; formula: string } | null {
+export function metalValue(input: { metal: Metal | null; karat: number | null; weightGrams: number | null; spotPerTroyOunceCents: number | null; weightSource?: DetailSource | null }): { cents: number; purity: number; formula: string } | null {
   const { metal, karat, weightGrams, spotPerTroyOunceCents: spot } = input;
+  const from = input.weightSource === "shopify_metafield" ? " (Shopify metafield)" : input.weightSource === "shipping_weight" ? " (shipping weight)" : "";
   if (!metal || weightGrams === null || spot === null || (metal === "gold" && karat === null)) return null;
   const fine = purity(metal, karat ?? undefined);
   const cents = meltValueCents({ metal, ...(karat !== null ? { karat } : {}), weightGrams, spotPerTroyOunceCents: spot });
   const what = metal === "gold" ? `${karat}k gold (${Math.round(fine * 10_000) / 10_000})` : `${metal} (${fine})`;
-  return { cents, purity: fine, formula: `${weightGrams} g × ${what} ÷ ${Math.round(TROY_OUNCE_GRAMS * 10_000) / 10_000} g an ounce × ${dollars(spot)} an ounce = ${dollars(cents)}` };
+  return { cents, purity: fine, formula: `${weightGrams} g${from} × ${what} ÷ ${Math.round(TROY_OUNCE_GRAMS * 10_000) / 10_000} g an ounce × ${dollars(spot)} an ounce = ${dollars(cents)}` };
 }
 
 /** The price that leaves the target margin over a cost, rounded up to the dollar. */
@@ -553,6 +612,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
   }
 
   const pieces: PricePiece[] = [];
+  const madeKnown = { metal: 0, karat: 0, weight: 0, metalValue: 0 };
   const unsold: { piece: PricePiece; metal: Metal | null; karat: number | null; key: string }[] = [];
   const similarSales = new Map<string, { cents: number; key: string; eventId: string }[]>();
   const groupOf = (category: string, metal: Metal | null, karat: number | null) => `${category}\u0000${metal ?? ""}\u0000${metal === "gold" ? (karat ?? "") : ""}`;
@@ -564,7 +624,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
     const lines = sales.get(key) ?? [];
     for (const l of lines) {
       if (now - l.at > PRICE_SALES_DAYS * DAY_MS) continue;
-      const g = groupOf(category, f.metal, f.karat);
+      const g = groupOf(category, f.metal ?? f.web?.metal ?? null, f.karat ?? f.web?.karat ?? null);
       const list = similarSales.get(g) ?? [];
       for (let u = 0; u < l.units; u++) list.push({ cents: Math.round(l.cents / l.units), key, eventId: l.eventId });
       similarSales.set(g, list);
@@ -586,13 +646,31 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
     if (!forSale) continue;
     const priceCents = latest.cents;
 
+    // Each of metal, karat and weight: the receipt's, else the Shopify detail metafield's, else (the weight only, when
+    // allowed) the shipping weight. Never guessed.
+    const web = f.web;
+    const metal: Metal | null = f.metal ?? web?.metal ?? null;
+    const karat = f.karat ?? web?.karat ?? null;
+    const shippingUsed = f.weightGrams === null && (web?.weightGrams ?? null) === null && settings.useShippingWeight && (web?.shippingWeightGrams ?? null) !== null;
+    const weightGrams = f.weightGrams ?? web?.weightGrams ?? (shippingUsed ? web!.shippingWeightGrams : null);
+    const detailSources: PricePiece["detailSources"] = {
+      metal: f.metal ? "pos_receipt" : web?.metal ? "shopify_metafield" : null,
+      karat: f.karat !== null ? "pos_receipt" : web?.karat != null ? "shopify_metafield" : null,
+      weight: f.weightGrams !== null ? "pos_receipt" : web?.weightGrams != null ? "shopify_metafield" : shippingUsed ? "shipping_weight" : null,
+    };
     const notKnown: PriceUnknown[] = [];
-    if (!f.metal) notKnown.push("metal");
-    if (f.weightGrams === null) notKnown.push("weight");
-    if (f.metal === "gold" && f.karat === null) notKnown.push("karat");
-    const spotNow = f.metal ? spotAt(readings.get(f.metal), now) : null;
-    if (f.metal && !spotNow) notKnown.push("spot");
-    const mv = metalValue({ metal: f.metal, karat: f.karat, weightGrams: f.weightGrams, spotPerTroyOunceCents: spotNow?.cents ?? null });
+    if (!metal) notKnown.push("metal");
+    if (weightGrams === null) notKnown.push("weight");
+    if (metal === "gold" && karat === null) notKnown.push("karat");
+    const spotNow = metal ? spotAt(readings.get(metal), now) : null;
+    if (metal && !spotNow) notKnown.push("spot");
+    const mv = metalValue({ metal, karat, weightGrams, spotPerTroyOunceCents: spotNow?.cents ?? null, weightSource: detailSources.weight });
+    // What the receipts alone would give: the pieces the website's details made known.
+    const receiptValue = metalValue({ metal: f.metal, karat: f.karat, weightGrams: f.weightGrams, spotPerTroyOunceCents: f.metal ? (spotAt(readings.get(f.metal), now)?.cents ?? null) : null });
+    madeKnown.metal += metal !== null && f.metal === null ? 1 : 0;
+    madeKnown.karat += metal === "gold" && karat !== null && f.karat === null ? 1 : 0;
+    madeKnown.weight += weightGrams !== null && f.weightGrams === null ? 1 : 0;
+    madeKnown.metalValue += mv !== null && receiptValue === null ? 1 : 0;
 
     const own = f.costCents !== null ? { cents: f.costCents, source: f.costSource!, eventId: f.costEventId! } : null;
     const sup = supplier.get(key);
@@ -611,8 +689,8 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
         break;
       }
     }
-    const spotThen = changedAt !== null && f.metal ? spotAt(readings.get(f.metal), changedAt) : null;
-    const mvThen = spotThen ? metalValue({ metal: f.metal, karat: f.karat, weightGrams: f.weightGrams, spotPerTroyOunceCents: spotThen.cents }) : null;
+    const spotThen = changedAt !== null && metal ? spotAt(readings.get(metal), changedAt) : null;
+    const mvThen = spotThen ? metalValue({ metal, karat, weightGrams, spotPerTroyOunceCents: spotThen.cents }) : null;
     const rise = mv && mvThen && mvThen.cents > 0 ? (mv.cents - mvThen.cents) / mvThen.cents : null;
     if (changedAt === null) notKnown.push("price_history");
     const priceHistory: PriceHistory = {
@@ -651,16 +729,23 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
         ? "Not flagged: nothing to correct."
         : `${units28} sold in the last ${PRICE_PACE_DAYS} days ÷ ${PRICE_PACE_DAYS} × ${PRICE_FORECAST_DAYS} days = ${tenth(paced)} units${onHand !== null && paced > Math.max(0, onHand) ? `, no more than the ${onHand} on hand: ${forecastUnits}` : ""} × (${dollars(corrected)} − ${dollars(priceCents)}) = ${dollars(valueCents)}`;
 
-    const eventIds = [...new Set([latest.eventId, ...(cost ? [cost.eventId] : []), ...(spotNow ? [spotNow.eventId] : []), ...(spotThen ? [spotThen.eventId] : []), ...f.eventIds.slice(-2), ...lines.slice(-3).map((l) => l.eventId)])].slice(0, CITED);
+    const eventIds = [...new Set([latest.eventId, ...(cost ? [cost.eventId] : []), ...(web && (detailSources.metal === "shopify_metafield" || detailSources.karat === "shopify_metafield" || detailSources.weight === "shopify_metafield" || shippingUsed) ? [web.eventId] : []), ...(spotNow ? [spotNow.eventId] : []), ...(spotThen ? [spotThen.eventId] : []), ...f.eventIds.slice(-2), ...lines.slice(-3).map((l) => l.eventId)])].slice(0, CITED);
     const piece: PricePiece = {
       id: pricePieceId(f.sku),
       sku: st?.sku ?? f.sku,
       title: st?.title ?? null,
       category,
-      metal: f.metal,
-      karat: f.karat,
-      weightGrams: f.weightGrams,
-      purity: f.metal && !(f.metal === "gold" && f.karat === null) ? purity(f.metal, f.karat ?? undefined) : null,
+      metal,
+      karat,
+      weightGrams,
+      detailSources,
+      shippingWeightGrams: web?.shippingWeightGrams ?? null,
+      shippingWeightUsed: shippingUsed,
+      stone: web?.stone ?? null,
+      stoneCarat: web?.stoneCarat ?? null,
+      size: web?.size ?? null,
+      finish: web?.finish ?? null,
+      purity: metal && !(metal === "gold" && karat === null) ? purity(metal, karat ?? undefined) : null,
       spotPerTroyOunceCents: spotNow?.cents ?? null,
       spotDay: spotNow ? localDay(spotNow.at, tz) : null,
       metalValueCents: mv?.cents ?? null,
@@ -687,7 +772,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
       citation: { eventIds, systems: [...new Set([chosen.system, ...(cost ? [cost.source === "stuller" ? "stuller" : cost.source === "supplier_invoice" ? "supplier_invoices" : chosen.system] : [])])].sort() },
     };
     pieces.push(piece);
-    if (units90 === 0 && f.firstSeen !== null && now - f.firstSeen >= PRICE_STALE_DAYS * DAY_MS && onHand !== 0) unsold.push({ piece, metal: f.metal, karat: f.karat, key });
+    if (units90 === 0 && f.firstSeen !== null && now - f.firstSeen >= PRICE_STALE_DAYS * DAY_MS && onHand !== 0) unsold.push({ piece, metal, karat, key });
   }
 
   // Selling well with room: PRICE_STRONG_UNITS or more sold in the last 90 days at PRICE_ROOM_POINTS or more over the target.
@@ -764,6 +849,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
     status: pieces.length === 0 ? "no_data" : truncated ? "partial" : "ok",
     settings: {
       targetMarginPercent: target,
+      useShippingWeight: settings.useShippingWeight,
       metalFactor: PRICE_METAL_FACTOR,
       metalRisePercent: METAL_PRICE_MOVE * 100,
       paceDays: PRICE_PACE_DAYS,
@@ -784,6 +870,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
       belowTargetMargin: flagged.filter((p) => p.flags.some((x) => x.kind === "below_target_margin")).length,
       metalRose: flagged.filter((p) => p.flags.some((x) => x.kind === "metal_rose")).length,
       notKnown: { metal: count("metal"), weight: count("weight"), karat: count("karat"), spot: count("spot"), cost: count("cost"), price_history: count("price_history") },
+      madeKnown,
     },
     value: {
       valueCents,
@@ -797,6 +884,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
     missing: [],
     notes: [
       `Metal value is the weight × the purity of its metal and karat (gold karat ÷ 24, silver 0.925, platinum and palladium 0.95) ÷ ${Math.round(TROY_OUNCE_GRAMS * 10_000) / 10_000} g an ounce × the latest spot price, no older than ${PRICE_SPOT_MAX_AGE_DAYS} days. A weight, karat or cost not on record is not known, never guessed.`,
+      `Metal, karat and weight come from the point of sale's receipt of the piece, else its Shopify detail metafields (SHOPIFY_DETAIL_METAFIELDS), else, for the weight only, its Shopify shipping weight when PRICE_USE_SHIPPING_WEIGHT is on (${settings.useShippingWeight ? "it is on" : "it is off: a shipping weight is the parcel's, often not the metal's"}). Each piece says which (detailSources).`,
       `Cost is the cost the product record carries (the point of sale's receipt or its product), else the latest supplier invoice line for the SKU (a supplier invoice import, or a Stuller line whose item number is the SKU).`,
       `A piece is flagged when priced under its metal value × ${PRICE_METAL_FACTOR}, under the ${target}% target margin (PRICE_TARGET_MARGIN_PERCENT), or when its metal value has risen ${METAL_PRICE_MOVE * 100}% or more since its price last changed (only where a change in its price is on record). The corrected price clears every flag, rounded up to the dollar.`,
       `The metals department's price-move rule raises a ${METAL_PRICE_MOVE * 100}% spot move between two readings, with the added metal value of the pieces received; this check is the per-piece list behind it. KaratOS changes no price: price writes stay behind the write gate, turned down.`,
@@ -828,19 +916,20 @@ export function priceCheckLine(r: Pick<PriceCheck, "status" | "counts" | "value"
     ? `Price check: ${plural(c.flagged, "piece")} of ${c.pieces} to reprice (${c.belowMetal} under metal value × ${r.settings.metalFactor}, ${c.belowTargetMargin} under the ${r.settings.targetMarginPercent}% target margin, ${c.metalRose} with metal up ${r.settings.metalRisePercent}% or more since last priced), about ${dollars(r.value.valueCents)} of margin over the next ${r.settings.forecastDays} days at the current pace.`
     : `Price check: none of the ${plural(c.pieces, "piece")} checked is under its metal value, under the ${r.settings.targetMarginPercent}% target margin or behind a metal rise.`;
   const unknown = (Object.keys(c.notKnown) as PriceUnknown[]).filter((k) => k !== "price_history" && c.notKnown[k] > 0).map((k) => `${c.notKnown[k]} ${UNKNOWN_WORDS[k]}`);
-  return `${head}${unknown.length ? ` Not known: ${unknown.join(", ")}.` : ""}`;
+  const made = c.madeKnown && c.madeKnown.metalValue > 0 ? ` The website's details made ${c.madeKnown.metalValue} ${c.madeKnown.metalValue === 1 ? "piece's" : "pieces'"} metal value known.` : "";
+  return `${head}${unknown.length ? ` Not known: ${unknown.join(", ")}.` : ""}${made}`;
 }
 
 export function pricePieceText(p: PricePiece): string {
   const known = (v: number | null, f: (n: number) => string) => (v === null ? "not known" : f(v));
   const facts = [
     `price ${dollars(p.priceCents)} (${p.priceSystem})`,
-    `metal value ${known(p.metalValueCents, dollars)}`,
+    `metal value ${known(p.metalValueCents, dollars)}${p.metalValueCents !== null && p.detailSources.weight === "shopify_metafield" ? " (weight from a Shopify metafield)" : p.metalValueCents !== null && p.detailSources.weight === "shipping_weight" ? " (weight from the shipping weight)" : ""}`,
     `cost ${known(p.costCents, dollars)}`,
     `margin ${known(p.marginPercent, (n) => `${n}%`)}`,
     `at target ${known(p.targetPriceCents, dollars)}`,
   ];
-  const unknown = p.notKnown.filter((u) => u !== "price_history").map((u) => UNKNOWN_WORDS[u]);
+  const unknown = p.notKnown.filter((u) => u !== "price_history").map((u) => (u === "weight" && p.shippingWeightGrams !== null ? `${UNKNOWN_WORDS[u]} (its ${p.shippingWeightGrams} g shipping weight isn't used: PRICE_USE_SHIPPING_WEIGHT is off)` : UNKNOWN_WORDS[u]));
   const flags = p.flags.length ? ` ${p.flags.map((f) => flagWords[f.kind]).join(", ")}: reprice to ${dollars(p.correctedPriceCents!)}, about ${dollars(p.valueCents)} (${p.formula}).` : "";
   return `${p.title ?? p.sku} (${p.sku}): ${facts.join(", ")}${unknown.length ? `; ${unknown.join(", ")}` : ""}.${flags} ${cite(p.citation)} {${p.id}}`;
 }
