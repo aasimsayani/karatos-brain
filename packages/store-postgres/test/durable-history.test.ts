@@ -174,7 +174,8 @@ describe("durable history migration", () => {
         values ('e1', '${ORG}', 'shopify', 'sale.completed', now(), now(), 'k1', '{"saleId": "s1", "totalCents": 100}', '{"saleId": "s1"}');
     `);
     await expect(client.query(`update events set payload = ${tombstone}, payload_cleared_at = now(), kept = '{"totalCents": 100}'`)).rejects.toThrow(/append-only/);
-  });
+    // Seven fresh databases, migrated: about 15 s under coverage.
+  }, 90_000);
 
   it("leaves events cleared before it with nothing kept, and adds events_kept to past runs as 0", async () => {
     const client = pgliteClient(new PGlite());
