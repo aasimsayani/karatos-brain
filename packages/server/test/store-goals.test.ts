@@ -185,6 +185,29 @@ describe("GET /v1/goals", () => {
     expect(goal((await t.call("GET", "/v1/goals")).body, "repeat_customer_share").thisMonth.value).toBe(1);
   });
 
+  it("leaves out a gap source that can't be read, and a coverage read that fails, and says so in the log", async () => {
+    const memory = new InMemoryStore();
+    await seed(memory);
+    const lines: string[] = [];
+    const goals = createStoreGoals({
+      memory,
+      organizationId: ORG,
+      timeZone: TZ,
+      goals: loadInstanceConfig({ ...BASE_ENV, STORE_GOALS: GOALS }).STORE_GOALS,
+      now: () => new Date(NOW),
+      moneyList: async () => {
+        throw new TypeError("boom");
+      },
+      coverage: async () => {
+        throw new Error("coverage down");
+      },
+      log: (line) => lines.push(line),
+    });
+    const r = await goals.report();
+    expect(r.goals.find((g) => g.metric === "online_revenue_per_month")).toMatchObject({ status: "behind", closeTheGap: [] });
+    expect(lines).toEqual(["store goals: the money list couldn't be read (TypeError), so its items are left out"]);
+  });
+
   it("takes QUALITY_LEAD_MIN_CENTS", async () => {
     const memory = new InMemoryStore();
     await seed(memory);
