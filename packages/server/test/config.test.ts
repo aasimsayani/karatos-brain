@@ -371,6 +371,8 @@ describe("tunable limits for support", () => {
       "MONEY_RESULT_DAYS",
       "RETURN_RATE_ALERT_PERCENT",
       "GIFT_CARD_NUDGE_DAYS",
+      "OTB_MONTHS",
+      "OTB_STOCK_TO_SALES",
       "INVENTORY_AGED_DAYS",
       "REPAIR_PICKUP_REMINDER_DAYS",
       "REPAIR_UNCLAIMED_DAYS",

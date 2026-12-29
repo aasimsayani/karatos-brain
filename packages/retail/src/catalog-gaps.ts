@@ -476,7 +476,8 @@ function readCatalog(events: readonly StoredEvent[], now: number) {
       const q = int(p.onHand);
       if (q === null) continue;
       const places = s.counts.get(e.source) ?? new Map<string, StockReading>();
-      places.set(str(p.locationId) ?? str(p.location) ?? "", { onHand: q, at, eventId: e.id });
+      // Cin7 Core splits a location's stock by bin and batch, each its own count: they add up, the latest of each.
+      places.set([str(p.locationId) ?? str(p.location) ?? "", str(p.bin) ?? "", str(p.batch) ?? ""].join("\u0000"), { onHand: q, at, eventId: e.id });
       s.counts.set(e.source, places);
       restock(s, at);
     } else if (e.type === "inventory.received") {
@@ -551,6 +552,8 @@ export interface CatalogStanding {
   /** What the store's own systems have on hand, less sales they haven't counted yet; null when no stock system knows it. */
   storeOnHand: number | null;
   stockSystem: string | null;
+  /** What the website's own counts (or its live listings' quantities) show on hand; null when it shows none. Open to buy reads it for a store with no stock system of its own. */
+  websiteOnHand: number | null;
   /** Whether a website listing is live (and published, where the website publishes); null when no website catalog has synced. */
   live: boolean | null;
   /** The best listing's status as the website gives it, lowercased; null with none. */
@@ -585,6 +588,7 @@ export function catalogStanding(input: { generatedAt: string; catalog: PaceRead;
       metal: s?.metal ?? metalOf(words),
       storeOnHand: core.storeOnHand,
       stockSystem: core.stock?.system ?? null,
+      websiteOnHand: w ? (websiteStock(w)?.onHand ?? null) : null,
       live: websites.size ? core.live : null,
       listingStatus: core.listing?.status ?? null,
       listingSystem: core.listing?.system ?? null,

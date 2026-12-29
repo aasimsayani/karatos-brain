@@ -128,6 +128,7 @@ export const COVERAGE_ZERO_TEXT = {
   pairings: "Pairings: 0 completed sales in the window, so nothing sells together yet.",
   siteFunnel: "Website funnel: 0 sessions, checkouts and online orders in the last 180 days.",
   prices: "Price check: 0 pieces for sale with a price, so nothing to check yet.",
+  openToBuy: "Open to buy: 0 sales have come in, so there is no last year to plan from: no open to buy, not a $0 one.",
 } as const;
 
 /**

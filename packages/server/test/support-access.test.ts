@@ -431,6 +431,8 @@ describe("GET /v1/support/status", () => {
         MONEY_RESULT_DAYS: { value: 14, default: 14, isDefault: true },
         RETURN_RATE_ALERT_PERCENT: { value: 100, default: 100, isDefault: true },
         GIFT_CARD_NUDGE_DAYS: { value: 30, default: 30, isDefault: true },
+        OTB_MONTHS: { value: 3, default: 3, isDefault: true },
+        OTB_STOCK_TO_SALES: { value: 3, default: 3, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

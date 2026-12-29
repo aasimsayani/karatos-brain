@@ -13,6 +13,8 @@ import { CATALOG_RATES, type CatalogGap, type CatalogRate } from "./catalog-gaps
 import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from "./appointment-desk.js";
 import type { AudienceForMoneyList } from "./audiences.js";
 import type { SeasonForMoneyList } from "./season-plan.js";
+import { agedRecordId, type OtbForMoneyList } from "./open-to-buy.js";
+import { stockSkuKey } from "./departments/stock-agreement.js";
 import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
 import type { SiteFunnelForMoneyList } from "./site-funnel.js";
 import { PRICE_FORECAST_DAYS, priceFixRecordId, type PriceCheckForMoneyList } from "./price-check.js";
@@ -148,6 +150,8 @@ export type MoneyRateName =
   | "pairingFollowOn"
   | "funnelFix"
   | "priceFix"
+  | "otbReorder"
+  | "agedStock"
   | ReturnRateName
   | GiftCardRateName
   | CustomRateName
@@ -183,6 +187,10 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   funnelFix: { rate: 1, label: "of a website funnel fix's own estimate, taken in full", from: "default" },
   // The price check: each entry's base is already the margin recovered on its forecast units, so it is kept whole.
   priceFix: { rate: 1, label: "of the margin recovered on the forecast units, once the price is corrected", from: "store" },
+  // Open to buy: a planning figure for how much of a reorder's retail value sells once it is back in stock, and how much
+  // of the cash tied up in aged stock a markdown or a move brings back.
+  otbReorder: { rate: 0.5, label: "of a reorder's retail value is sold once it is back in stock", from: "default" },
+  agedStock: { rate: 0.25, label: "of the cash tied up in aged stock is brought back by a markdown or a move", from: "default" },
   ...RETURN_RATES,
   ...GIFT_CARD_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
@@ -228,6 +236,8 @@ export const MONEY_SOURCES = [
   "pairing",
   "funnel_fix",
   "price_fix",
+  "otb_reorder",
+  "aged_stock",
   "return_save",
   "return_hotspot",
   "gift_card_nudge",
@@ -429,6 +439,12 @@ export interface MoneyListInput {
    * forecast units at the corrected price. Null (or absent) without the price check or with nothing flagged.
    */
   priceCheck?: PriceCheckForMoneyList | null;
+  /**
+   * Open to buy (see open-to-buy.ts): the top reorders inside each category's room this month, and the category with the
+   * most cash tied up in aged stock. Null (or absent) without a plan or with neither. A reorder product performance or
+   * the season plan already lists for the same piece is left to theirs, so it is listed once.
+   */
+  openToBuy?: OtbForMoneyList | null;
   /**
    * The returns desk's open returns to save and its worst hotspot, with the rates they were valued with (see
    * returns-desk.ts), or null (or absent) when no sale or return has come in.
@@ -1363,6 +1379,51 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // Open to buy: each reorder inside its category's room, keyed by its id (the month and the piece), so one marked done
+  // stays done that month; and the largest aged category, keyed by it and the month. A piece product performance or the
+  // season plan already lists is left to theirs. Followed by stock received of the piece, or a sale of an aged one.
+  if (input.openToBuy !== undefined) {
+    seen("otb_reorder");
+    seen("aged_stock");
+  }
+  if (input.openToBuy) {
+    const listed = new Set(drafts.filter((d) => (d.source === "product_restock" || d.source === "season_prep") && d.record.kind === "product").map((d) => stockSkuKey(d.record.id)));
+    for (const o of input.openToBuy.reorders) {
+      if (listed.has(stockSkuKey(o.sku))) continue;
+      drafts.push({
+        source: "otb_reorder",
+        key: o.id,
+        record: { kind: "product", id: o.sku, system: null },
+        customerRef: null,
+        why: o.why,
+        nextStep: o.nextStep,
+        baseCents: o.retailCents,
+        baseLabel: `at retail (${o.formula})`,
+        rateName: "otbReorder",
+        dueAt: null,
+        words: { overdue: "", due: "", open: `no due date: order it in ${input.openToBuy.month}` },
+        eventIds: o.eventIds,
+      });
+    }
+    const a = input.openToBuy.aged;
+    if (a) {
+      drafts.push({
+        source: "aged_stock",
+        key: `${a.category}:${input.openToBuy.month}`,
+        record: { kind: "aged_stock", id: agedRecordId(a.category, a.skus), system: null },
+        customerRef: null,
+        why: a.why,
+        nextStep: `${a.nextStep} KaratOS changes no price.`,
+        baseCents: a.costCents,
+        baseLabel: "tied up at cost",
+        rateName: "agedStock",
+        dueAt: null,
+        words: { overdue: "", due: "", open: "no due date: mark it down or move it this month" },
+        eventIds: a.eventIds,
+      });
+    }
+  }
+
   // The returns desk: each open return, keyed by the return, so one marked done stays done; and the worst hotspot, keyed
   // by its SKU and the week, so a listing marked fixed comes back only if the piece is still coming back the week after.
   if (input.returns !== undefined) {
@@ -1594,6 +1655,8 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   pairing: "an order with both pieces, or the customer's follow-on purchase",
   funnel_fix: "the step's conversion higher in the days after than in the same number of days before",
   price_fix: "the listing's price raised to at least the price suggested",
+  otb_reorder: "stock received",
+  aged_stock: "a sale of one of the aged pieces",
   return_save: "an exchange order, a resize or repair, or store credit spent",
   return_hotspot: "the listing updated",
   gift_card_nudge: "the card redeemed, by the card or its holder",
@@ -1631,6 +1694,8 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   pairing: "a piece that sells with another, or the next piece due",
   funnel_fix: "a website funnel step to fix",
   price_fix: "a piece priced under its metal, its cost at the target margin or a metal rise",
+  otb_reorder: "a piece to reorder within open to buy",
+  aged_stock: "aged stock to mark down or move",
   return_save: "a return to save",
   return_hotspot: "a piece that keeps coming back",
   gift_card_nudge: "a gift card not yet spent",
@@ -1668,6 +1733,8 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   pairing: "pairings: the 5 cross-sells worth the most (sale.completed over PAIRING_WINDOW_DAYS, pairs with PAIRING_MIN_ORDERS or more visits together and a lift of 1.5 or more), valued at the piece's online orders × the attach rate × the partner's average price; and the 10 customers ready for the next piece worth the most, from the ready_for_next_piece audience, valued at the follow-on rate × the next piece's average price",
   funnel_fix: "the website funnel: its fixes with a dollar value over the last 28 days (the biggest drop against the 28 days before past FUNNEL_DROP_ALERT_PERCENT, a step below the planning benchmark, pieces with many views and few carts, mobile far below desktop at checkout, a channel with sessions and no carts, a landing page with a high exit rate), each valued at sessions × (the store's better rate − the current rate) × the average online order",
   price_fix: "the price check: the 10 flagged pieces worth the most (under metal value × 1.25, under PRICE_TARGET_MARGIN_PERCENT, or metal up 5% or more since the price last changed), valued at the units forecast over the next 90 days at the last 28 days' pace (no more than on hand) × the rise to the corrected price",
+  otb_reorder: "open to buy: the 10 reorders worth the most at retail inside their category's open to buy this month (product performance's restock callouts, the season plan's short top movers and pairings' partners out of stock), less the pieces product performance or the season plan already lists; valued at their retail value",
+  aged_stock: "open to buy: the category with the most cash tied up at cost in pieces with stock and no sale in OTB_AGED_DAYS, one entry a month naming up to 10 of them",
   return_save: "the returns desk: sale.returned from the last 30 days with no exchange, store credit spent or repair from the same customer yet, valued at the refund times the save rate for its reason",
   return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",
   gift_card_nudge: "the gift card desk: gift cards sold (sale.completed gift card lines, Squarespace GIFT_CARD lines) never redeemed (sale.credit_redeemed) and GIFT_CARD_NUDGE_DAYS or more old, the 10 biggest balances, valued at the balance with the spend over the card times the nudge rate",

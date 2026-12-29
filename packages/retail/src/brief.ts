@@ -12,6 +12,7 @@ import type { BriefSeasonPlan } from "./season-plan.js";
 import type { BriefPairings } from "./pairings.js";
 import type { BriefSiteFunnel } from "./site-funnel.js";
 import type { BriefPriceCheck } from "./price-check.js";
+import type { BriefOpenToBuy } from "./open-to-buy.js";
 import type { BriefMoneyResults } from "./money-results.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
@@ -242,6 +243,8 @@ export interface DailyBriefInput {
   siteFunnel?: BriefSiteFunnel;
   /** The price check's section, when a metal moved on its latest reading in the day or a piece is newly flagged (see price-check.ts); absent otherwise. */
   priceCheck?: BriefPriceCheck;
+  /** Open to buy: monthly on the first open day of the month, and on other days when a category went overbought this month (see open-to-buy.ts); absent otherwise. */
+  openToBuy?: BriefOpenToBuy;
   /** Money list results' weekly "What the money list brought in" (see money-results.ts); absent when it isn't the week's first open day or nothing came of the week. */
   moneyResults?: BriefMoneyResults;
   /** The returns desk's Returns section (see returns-desk.ts); absent when there is no open return and no hotspot. */
@@ -408,6 +411,8 @@ export interface DailyBrief {
   siteFunnel?: BriefSiteFunnel | null;
   /** A metal move or a newly flagged piece: the pieces to reprice and what it is worth. Null when no product data is connected. */
   priceCheck?: BriefPriceCheck | null;
+  /** The month's open to buy by category on its first open day, or a category newly overbought. Null when sales aren't connected. */
+  openToBuy?: BriefOpenToBuy | null;
   /**
    * What is in the case but not on the website, and what the website lists wrongly. Shown only when both a website store
    * and a point of sale or inventory system are connected and synced: it is a comparison of the two, so with one
@@ -764,6 +769,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   withheld("Website funnel", "funnel", brief.siteFunnel);
   if (brief.priceCheck) lines.push("", "Price check", brief.priceCheck.text);
   withheld("Price check", "prices", brief.priceCheck);
+  if (brief.openToBuy) lines.push("", brief.openToBuy.kind === "monthly" ? `Open to buy for ${brief.openToBuy.month}` : "Open to buy alert", brief.openToBuy.text);
+  withheld("Open to buy", "open_to_buy", brief.openToBuy);
   lines.push("", "Unusual");
   if (!brief.unusual.length && !sync.length) lines.push(brief.sync.known ? "Nothing unusual." : `Nothing unusual from the department rules. ${brief.sync.note}`);
   lines.push(...brief.unusual.map(findingText));
@@ -821,7 +828,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     input.appointments === undefined || (cov?.appointments ? cov.appointments.state === "not_connected" : input.appointments.status === "no_data") ? undefined : cov?.appointments && !cov.appointments.shown ? null : input.appointments;
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null) || input.returns !== undefined || input.giftCards !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null) || (input.openToBuy !== undefined && input.openToBuy !== null) || input.returns !== undefined || input.giftCards !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -859,6 +866,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("siteFunnel", input.siteFunnel === undefined ? undefined : gate("funnel", input.siteFunnel)),
     // Only on a day with a move or a newly flagged piece: not a "not connected" line every morning.
     ...withSection("priceCheck", input.priceCheck === undefined ? undefined : gate("prices", input.priceCheck)),
+    // Only on the days it has a section (the month's first open day, or a category newly overbought).
+    ...withSection("openToBuy", input.openToBuy === undefined ? undefined : gate("open_to_buy", input.openToBuy)),
     ...(cov ? { coverage: cov } : {}),
   };
   return { ...brief, text: render(brief) };

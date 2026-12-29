@@ -6,6 +6,7 @@ import { hasWord, MONEY_RESULT_WORDS, MONEY_SOURCES, type MeasuredMoneyRate, typ
 import { unpaidState } from "./sales-pace.js";
 import { pairRecordSides } from "./pairings.js";
 import { priceFixRecordSides } from "./price-check.js";
+import { agedRecordSides } from "./open-to-buy.js";
 import { categoryOf } from "./product-performance.js";
 import { CATEGORIES } from "./departments/inventory.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
@@ -71,7 +72,7 @@ export const MONEY_RESULT_SIGNAL_KINDS = [
   "sale.credit_redeemed",
 ] as const;
 /** Events outcomes are read from; each keeps what is read past retention (DURABLE_FIELDS). */
-export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated"] as const;
+export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted"] as const;
 
 export const MONEY_OUTCOME_KINDS = [
   "sale",
@@ -131,7 +132,7 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
  * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
  * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
  */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price";
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price" | "any_sku";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -173,6 +174,10 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   // A price fix: the piece's listing price changed to at least the price suggested, matched by its SKU. Later sales at
   // the new price measure the margin it kept (see priceFixResults).
   price_fix: { outcomes: ["price_changed"], match: "price" },
+  // Open to buy: a reorder is followed by stock received of the piece; aged stock by a sale of any piece the entry names,
+  // credited with those pieces' lines.
+  otb_reorder: { outcomes: ["stock_received"], match: "sku" },
+  aged_stock: { outcomes: ["sale"], match: "any_sku" },
   // A return saved: the same customer's exchange order, store credit spent, or a resize or repair brought in. A refund
   // is never an outcome, so a return that stays refunded doesn't count.
   return_save: { outcomes: ["sale", "credit_redeemed", "resize_repair", "repair_received"], match: "customer" },
@@ -478,6 +483,18 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
       if (live && q !== null && q > 0) out.push({ kind: "listing_in_stock", ref: `listing_stock:${e.id}:${sku}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
     }
   }
+  // A stock system's count going up at a place (Cin7 Core and NetSuite send one a location, bin and batch).
+  const counts = new Map<string, number>();
+  for (const { e, at } of sortedEvents(input.events, "inventory.counted")) {
+    const p = e.payload;
+    const sku = str(p.sku);
+    const q = typeof p.onHand === "number" && Number.isSafeInteger(p.onHand) ? p.onHand : null;
+    if (!sku || q === null) continue;
+    const key = [e.source, sku, str(p.locationId) ?? str(p.location) ?? "", str(p.bin) ?? "", str(p.batch) ?? ""].join("\u0000");
+    const before = counts.get(key);
+    counts.set(key, q);
+    if (before !== undefined && q > before) out.push({ kind: "stock_received", ref: `count:${e.id}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
+  }
 
   // CRM deals won, at their amount.
   const won = new Set<string>();
@@ -606,6 +623,10 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
     const sides = r.recordKind === "price_fix" ? priceFixRecordSides(r.recordId) : null;
     return sides ? [`sku:${sides.sku}`] : null;
   }
+  if (rule.match === "any_sku") {
+    const sides = r.recordKind === "aged_stock" ? agedRecordSides(r.recordId) : null;
+    return sides ? [`sku:${sides.skus[0]}`] : null;
+  }
   if (rule.match === "pair") {
     const sides = r.recordKind === "pair" ? pairRecordSides(r.recordId) : null;
     if (!sides) return null;
@@ -628,6 +649,7 @@ function creditedCents(r: Pick<MoneyResultRecord, "source" | "recordId" | "baseC
     return o.categoryCents?.[second.slice(9)] ?? 0;
   }
   if (o.kind === "sale" && (r.source === "product_push" || r.source === "back_in_stock")) return o.skuCents?.[r.recordId] ?? 0;
+  if (o.kind === "sale" && r.source === "aged_stock") return (agedRecordSides(r.recordId)?.skus ?? []).reduce((n, sku) => n + (o.skuCents?.[sku] ?? 0), 0);
   if (r.source === "return_save") return o.kind === "resize_repair" || o.kind === "repair_received" ? r.baseCents : Math.min(o.cents, r.baseCents);
   return o.cents;
 }
@@ -646,6 +668,10 @@ function resolveOutcomes(outcomes: readonly MoneyOutcome[], customerOf: (ref: st
  */
 export function resultNeedsAny(r: Pick<MoneyResultRecord, "source" | "recordKind" | "recordId" | "customerRef">, customerOf: (ref: string) => string): string[][] | null {
   if (!isSource(r.source)) return null;
+  if (MONEY_RESULT_RULES[r.source].match === "any_sku") {
+    const sides = r.recordKind === "aged_stock" ? agedRecordSides(r.recordId) : null;
+    return sides ? sides.skus.map((sku) => [`sku:${sku}`]) : null;
+  }
   if (MONEY_RESULT_RULES[r.source].match !== "record_or_customer") {
     const needs = resultNeeds(r, customerOf);
     return needs ? [needs] : null;

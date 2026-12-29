@@ -1152,6 +1152,34 @@ export function soldMargins(input: { catalog: readonly StoredEvent[]; suppliers:
   return out.sort((a, b) => a - b);
 }
 
+/** A piece's known cost, as the price check takes it: where it came from and the event it was read from. */
+export interface KnownCost {
+  cents: number;
+  source: CostSource;
+  eventId: string;
+}
+
+/**
+ * Each piece's known cost by its matching key (stockSkuKey), in the price check's precedence: the cost the product
+ * record carries (the point of sale's receipt or its product), else the latest supplier invoice line for the SKU (a
+ * supplier invoice import, or a Stuller line whose item number is the SKU). Open to buy values stock and what is on
+ * order with it. Old events are read from the fields retention kept (DURABLE_FIELDS).
+ */
+export function knownCosts(input: { catalog: readonly StoredEvent[]; suppliers: readonly StoredEvent[] }): Map<string, KnownCost> {
+  const all = (events: readonly StoredEvent[], types: readonly string[]) =>
+    events
+      .filter((e) => types.includes(e.type))
+      .map((e) => durableEvent(e))
+      .filter((e) => !payloadGone(e))
+      .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id));
+  const facts = readPieces(all(input.catalog, CATALOG_TYPES));
+  const supplier = readSupplierCosts(all(input.suppliers, PRICE_SUPPLIER_TYPES));
+  const out = new Map<string, KnownCost>();
+  for (const [key, s] of supplier) out.set(key, { cents: s.cents, source: s.source, eventId: s.eventId });
+  for (const [key, f] of facts) if (f.costCents !== null) out.set(key, { cents: f.costCents, source: f.costSource!, eventId: f.costEventId! });
+  return out;
+}
+
 /** The day a brief's comparison is read against: the report a day earlier. */
 export const priceCheckDayBefore = (now: Date) => new Date(now.getTime() - DAY_MS);
 

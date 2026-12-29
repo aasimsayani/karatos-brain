@@ -75,6 +75,10 @@ import {
   RETURN_RATE_ALERT_PERCENT_RANGE,
   GIFT_CARD_NUDGE_DAYS,
   GIFT_CARD_NUDGE_DAYS_RANGE,
+  OTB_MONTHS,
+  OTB_MONTHS_RANGE,
+  OTB_STOCK_TO_SALES,
+  OTB_STOCK_TO_SALES_RANGE,
   MONEY_RESULT_DAYS,
   MONEY_RESULT_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
@@ -337,6 +341,10 @@ export const InstanceConfigSchema = z
   RETURN_RATE_ALERT_PERCENT: z.coerce.number().int().min(RETURN_RATE_ALERT_PERCENT_RANGE.min).max(RETURN_RATE_ALERT_PERCENT_RANGE.max).default(RETURN_RATE_ALERT_PERCENT),
   /** Days, 7 to 180, after a gift card is sold unredeemed before the gift card desk lists it to nudge. See docs/gift-cards.md. */
   GIFT_CARD_NUDGE_DAYS: z.coerce.number().int().min(GIFT_CARD_NUDGE_DAYS_RANGE.min).max(GIFT_CARD_NUDGE_DAYS_RANGE.max).default(GIFT_CARD_NUDGE_DAYS),
+  /** Months, 1 to 6, open to buy plans by category, this month first. See docs/open-to-buy.md. */
+  OTB_MONTHS: z.coerce.number().int().min(OTB_MONTHS_RANGE.min).max(OTB_MONTHS_RANGE.max).default(OTB_MONTHS),
+  /** Stock to carry at the end of a month as a multiple of the next month's planned sales, 0.5 to 12, for open to buy's planned end inventory. See docs/open-to-buy.md. */
+  OTB_STOCK_TO_SALES: z.coerce.number().min(OTB_STOCK_TO_SALES_RANGE.min).max(OTB_STOCK_TO_SALES_RANGE.max).default(OTB_STOCK_TO_SALES),
   /** Days, 1 to 60, after a money list entry is marked done within which its outcome (a sale, a payment, an accepted quote, a booking) is credited to it. See docs/money-list-results.md. */
   MONEY_RESULT_DAYS: z.coerce.number().int().min(MONEY_RESULT_DAYS_RANGE.min).max(MONEY_RESULT_DAYS_RANGE.max).default(MONEY_RESULT_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
@@ -640,6 +648,8 @@ export type TunableSetting =
   | "MONEY_RESULT_DAYS"
   | "RETURN_RATE_ALERT_PERCENT"
   | "GIFT_CARD_NUDGE_DAYS"
+  | "OTB_MONTHS"
+  | "OTB_STOCK_TO_SALES"
   | RetailLimitSetting;
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
@@ -688,6 +698,8 @@ export function instanceLimits(
     MONEY_RESULT_DAYS: plain(config.MONEY_RESULT_DAYS, MONEY_RESULT_DAYS),
     RETURN_RATE_ALERT_PERCENT: plain(config.RETURN_RATE_ALERT_PERCENT, RETURN_RATE_ALERT_PERCENT),
     GIFT_CARD_NUDGE_DAYS: plain(config.GIFT_CARD_NUDGE_DAYS, GIFT_CARD_NUDGE_DAYS),
+    OTB_MONTHS: plain(config.OTB_MONTHS, OTB_MONTHS),
+    OTB_STOCK_TO_SALES: plain(config.OTB_STOCK_TO_SALES, OTB_STOCK_TO_SALES),
     ...retail,
   };
 }
