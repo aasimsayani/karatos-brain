@@ -20,7 +20,7 @@ Marketplaces (Etsy, Amazon, eBay, Whatnot, WatchTraderHub) are neither the websi
 | Side | Systems | What is read |
 | --- | --- | --- |
 | The website | Shopify, WooCommerce, BigCommerce, Wix, Squarespace | `product.updated`: each variant's SKU, price and the quantity the website shows, the listing's status, and the counts those storefronts send as `inventory.counted`. From Shopify also `published`, `imageCount` and `described` (below) |
-| The store's stock | Every point of sale and inventory system (the POS export, Square, Clover, Lightspeed, Cin7 Core, Acumatica, Katana, NetSuite, Business Central, GemLogic and the rest) | `inventory.counted` (by location, added up), `inventory.received` (retail price, cost, category, metal) and their own `product.updated` catalogs |
+| The store's stock | Every point of sale and inventory system (the POS export, Square, Clover, Lightspeed, Cin7 Core, Acumatica, Katana, NetSuite, Business Central, GemLogic and the rest) | `inventory.counted` (by location, and by bin and batch where Cin7 Core splits them, added up), `inventory.received` (retail price, cost, category, metal) and their own `product.updated` catalogs |
 | Sales | Any | `sale.completed` over the last 14 days, only to tell a count that hasn't caught up with a sale from a real one |
 
 The catalog and stock readings are read over a year; the store's price, cost, category and metal come from its own system first, then from the website's listing.
@@ -101,7 +101,7 @@ Catalog gaps compares two kinds of system, so it needs both ([Not connected, nev
 - A piece is matched by SKU only. A website product whose variants carry no SKU, or a different one from the POS, shows as a gap on both sides until the SKUs agree.
 - An oversell needs a store count of 0. A SKU the store's systems never counted isn't called an oversell; it is simply not compared.
 - The store's own rate counts every online unit against the stock live online now, so a store that just listed many pieces reads low until they have had time to sell.
-- The report reads a year of catalog and stock readings, longer than the default raw-data window (`RAW_RETENTION_DAYS`, 30). When retention clears one, it keeps the fields the report reads (a listing's product id, title, status, visibility, published flag, photo count, described flag, product type, taxonomy category, tags, variant ids, SKUs, prices, quantities and metals; a count's SKU, quantity and location; a receipt's cost), and nothing personal; see [durable history](architecture/data-retention.md#durable-history).
+- The report reads a year of catalog and stock readings, longer than the default raw-data window (`RAW_RETENTION_DAYS`, 30). When retention clears one, it keeps the fields the report reads (a listing's product id, title, status, visibility, published flag, photo count, described flag, product type, taxonomy category, tags, variant ids, SKUs, prices, quantities and metals; a count's SKU, quantity, location, bin, batch and on-order count; a receipt's cost), and nothing personal; see [durable history](architecture/data-retention.md#durable-history).
 
 ## Code
 

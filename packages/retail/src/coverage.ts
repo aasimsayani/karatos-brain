@@ -38,7 +38,7 @@ export interface SourceGroup {
   integrations: readonly string[];
 }
 
-export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards" | "metal_prices" | "product_details";
+export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards" | "metal_prices" | "product_details" | "on_order";
 
 /**
  * Every kind of system a figure can be fed by. The first connector of each is the one named when the label is a
@@ -80,9 +80,12 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   metal_prices: { id: "metal_prices", label: "a metal price feed (Metals-API or nFusion)", integrations: ["metals_api", "nfusion"] },
   // What each website piece is made of and what its page pairs it with: only Shopify's connector reads its metafields.
   product_details: { id: "product_details", label: "Shopify (its product detail and pairing metafields)", integrations: ["shopify"] },
+  // Open to buy's on order: the stock systems whose connectors read what is on order (Cin7 Core's and NetSuite's
+  // on-order counts and purchase orders).
+  on_order: { id: "on_order", label: "a stock system that reads purchase orders (Cin7 Core or NetSuite)", integrations: ["cin7", "netsuite"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details" | "open_to_buy" | "stock" | "on_order";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -146,6 +149,12 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   // The price check's pieces made known by the website's details, and pairings' pages that already show a partner:
   // Shopify's metafields, read only by its connector. No event type: a product record sent another way carries none.
   product_details: { id: "product_details", label: "Website product details", groups: ["product_details"], eventTypes: [] },
+  // Open to buy: last year's sales by category, from the store and the point of sale.
+  open_to_buy: { id: "open_to_buy", label: "Open to buy", groups: ["store", "pos"], eventTypes: ["sale.completed"] },
+  // Open to buy's beginning inventory, weeks of supply, sell-through and aged stock: what the store has on hand.
+  stock: { id: "stock", label: "Stock on hand", groups: ["stock", "website"], eventTypes: ["inventory.counted", "inventory.received", "product.updated"] },
+  // Open to buy's on order: on-order counts and purchase orders.
+  on_order: { id: "on_order", label: "On order", groups: ["on_order"], eventTypes: ["purchase_order.created", "accounting.purchase_order_updated"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -459,6 +468,9 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   funnel_fix: ["analytics", "store"],
   // The price check: pieces for sale and their prices, from the website store or the stock system.
   price_fix: ["store", "pos"],
+  // Open to buy: reorders from the store's own sales, and aged stock from what it has on hand.
+  otb_reorder: ["store", "pos"],
+  aged_stock: ["store", "pos"],
   return_save: ["store", "pos"],
   return_hotspot: ["store", "pos"],
   gift_card_nudge: ["gift_cards"],

@@ -37,6 +37,7 @@ import { createReviewDesk, reviewDeskContext } from "./review-desk.js";
 import { appointmentDeskContext, createAppointmentDesk } from "./appointment-desk.js";
 import { audiencesContext, createAudiences } from "./audiences.js";
 import { createSeasonPlan, seasonPlanContext } from "./season-plan.js";
+import { createOpenToBuy, openToBuyContext } from "./open-to-buy.js";
 import { createPairings, pairingsContext } from "./pairings.js";
 import { createSiteFunnel, siteFunnelContext } from "./site-funnel.js";
 import { createStoreGoals, storeGoalsContext } from "./store-goals.js";
@@ -284,6 +285,23 @@ const seasonPlan = createSeasonPlan({
   events: config.SEASON_EVENTS,
   storeHours,
 });
+// Open to buy: by category and month for OTB_MONTHS months, planned sales (last year's same month × the year-over-year
+// pace, the season plan's peaks moved to this year's dates) + planned end inventory (× OTB_STOCK_TO_SALES) − stock on
+// hand − on order, all at cost, with weeks of supply, sell-through and aged stock; reorders from product performance's
+// restock callouts, the season plan's short top movers and pairings' partners out of stock. Worked out each time it is
+// read; nothing kept, ordered, priced or sent. See docs/open-to-buy.md.
+const openToBuy = createOpenToBuy({
+  memory,
+  organizationId: config.ORGANIZATION_ID,
+  timeZone: config.STORE_TIME_ZONE,
+  settings: { months: config.OTB_MONTHS, stockToSales: config.OTB_STOCK_TO_SALES },
+  calendar: seasonPlan.calendar,
+  storeHours,
+  restock: async () => (await productsForMoneyList(productSources))?.restock ?? null,
+  season: () => seasonPlan.report(),
+  partnersOut: async () => (await pairings.report()).stock,
+  coverage: () => coverage(),
+});
 // The returns desk: open returns with the best save for their reason and its value, return rates by piece, category,
 // channel and reason, the pieces coming back RETURN_RATE_ALERT_PERCENT or more above the store's rate, and what came of
 // the returns, from the returns, refunds, sales and repairs the connectors already bring in, worked out each time it is
@@ -329,6 +347,7 @@ const moneyList = createMoneyList({
   priceCheck: () => priceCheck.forMoneyList(),
   returns: () => returnsDesk.forMoneyList(),
   giftCards: () => giftCardDesk.forMoneyList(),
+  openToBuy: () => openToBuy.forMoneyList(),
 });
 // Marketing return: spend, orders traced to each channel and campaign, and the platforms' own claims, read from what the
 // connectors already bring in, with the lead desk's leads by where they came in. Read-only. See docs/marketing-return.md.
@@ -488,6 +507,7 @@ const agentRuntime =
           coveredContext("appointments", coverage, appointmentDeskContext(() => appointmentDesk.report())),
           coveredContext("audiences", coverage, audiencesContext(audiences, coverage)),
           coveredContext("sales", coverage, seasonPlanContext(seasonPlan, coverage)),
+          coveredContext("open_to_buy", coverage, openToBuyContext(openToBuy, coverage)),
           coveredContext("sales", coverage, pairingsContext(pairings, coverage)),
           coveredContext("funnel", coverage, siteFunnelContext(siteFunnel, coverage)),
           // Each goal says itself when nothing feeds it, so the goals' context isn't withheld as a whole.
@@ -592,6 +612,8 @@ const server = createServer(
     audiences,
     // GET /v1/season, the brief's daily section in the lead window, the money list's season entries and "are we ready for Valentine's?". Instance key only; orders, lists and sends nothing.
     season: seasonPlan,
+    // GET /v1/open-to-buy, the brief's monthly section and overbought alert, the money list's otb_reorder and aged_stock entries and "how much should we buy for February?". Instance key only; orders, prices and sends nothing.
+    openToBuy,
     // GET /v1/pairings, the brief's Monday section, the money list's pairing entries and "what sells with this pendant?". Instance key only; lists, links and sends nothing.
     pairings,
     // GET /v1/funnel, the brief's section (Mondays, and days a step drops past the alert), the money list's funnel_fix entries and "where are we losing online shoppers?". Instance key only; changes and sends nothing.
@@ -615,7 +637,7 @@ const server = createServer(
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
-    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS, catalogGapMinCents: config.CATALOG_GAP_MIN_CENTS, appointmentConversionDays: config.APPOINTMENT_CONVERSION_DAYS, audienceCooldownDays: config.AUDIENCE_COOLDOWN_DAYS, seasonLeadDays: config.SEASON_LEAD_DAYS, seasonCalendar: seasonPlan.calendar, pairingMinOrders: config.PAIRING_MIN_ORDERS, pairingWindowDays: config.PAIRING_WINDOW_DAYS, funnelDropAlertPercent: config.FUNNEL_DROP_ALERT_PERCENT, qualityLeadMinCents: config.QUALITY_LEAD_MIN_CENTS, priceTargetMarginPercent: config.PRICE_TARGET_MARGIN_PERCENT, moneyResultDays: config.MONEY_RESULT_DAYS, returnRateAlertPercent: config.RETURN_RATE_ALERT_PERCENT, giftCardNudgeDays: config.GIFT_CARD_NUDGE_DAYS },
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS, catalogGapMinCents: config.CATALOG_GAP_MIN_CENTS, appointmentConversionDays: config.APPOINTMENT_CONVERSION_DAYS, audienceCooldownDays: config.AUDIENCE_COOLDOWN_DAYS, seasonLeadDays: config.SEASON_LEAD_DAYS, seasonCalendar: seasonPlan.calendar, pairingMinOrders: config.PAIRING_MIN_ORDERS, pairingWindowDays: config.PAIRING_WINDOW_DAYS, funnelDropAlertPercent: config.FUNNEL_DROP_ALERT_PERCENT, qualityLeadMinCents: config.QUALITY_LEAD_MIN_CENTS, priceTargetMarginPercent: config.PRICE_TARGET_MARGIN_PERCENT, moneyResultDays: config.MONEY_RESULT_DAYS, returnRateAlertPercent: config.RETURN_RATE_ALERT_PERCENT, giftCardNudgeDays: config.GIFT_CARD_NUDGE_DAYS, otbStockToSales: config.OTB_STOCK_TO_SALES, otbMonths: config.OTB_MONTHS, otbStockToSalesRatios: (fromDay, toDay, from, to) => openToBuy.stockToSales(fromDay, toDay, from, to), otbLeadDays: (from, to) => openToBuy.leadDays(from, to) },
     // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has. Instance key only.
     readiness: {
       setup: readinessSetup(existsSync(manifestPath) ? parseManifest(JSON.parse(readFileSync(manifestPath, "utf8"))) : null, process.env, config.ENABLED_INTEGRATIONS, webhookRouteStatus(webhooks)),
@@ -705,7 +727,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), season: (day) => seasonPlan.brief(day), pairings: (day) => pairings.brief(day), siteFunnel: (day) => siteFunnel.brief(day), goals: (day) => storeGoals.brief(day), priceCheck: () => priceCheck.brief(), returns: () => returnsDesk.brief(), giftCards: () => giftCardDesk.brief(), coverage }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), season: (day) => seasonPlan.brief(day), openToBuy: (day) => openToBuy.brief(day), pairings: (day) => pairings.brief(day), siteFunnel: (day) => siteFunnel.brief(day), goals: (day) => storeGoals.brief(day), priceCheck: () => priceCheck.brief(), returns: () => returnsDesk.brief(), giftCards: () => giftCardDesk.brief(), coverage }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

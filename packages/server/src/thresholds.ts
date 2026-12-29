@@ -80,6 +80,10 @@ import {
   daysToFirstRedemption,
   GIFT_CARD_NUDGE_DAYS,
   GIFT_CARD_NUDGE_DAYS_RANGE,
+  OTB_MONTHS,
+  OTB_MONTHS_RANGE,
+  OTB_STOCK_TO_SALES,
+  OTB_STOCK_TO_SALES_RANGE,
   GIFT_CARD_ORDER_TYPES,
   GIFT_CARD_SALE_TYPES,
   GIFT_CARD_SIGNAL_KINDS,
@@ -142,6 +146,8 @@ export const CALIBRATED_SETTINGS = [
   "MONEY_RESULT_DAYS",
   "RETURN_RATE_ALERT_PERCENT",
   "GIFT_CARD_NUDGE_DAYS",
+  "OTB_STOCK_TO_SALES",
+  "OTB_MONTHS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -234,6 +240,14 @@ export interface ThresholdSettings {
   giftCardNudgeDays?: number;
   /** Days from each money list mark in [from, to) to its first outcome (see money-results.ts). Absent: none. */
   moneyResultLags?: (from: string, to: string) => Promise<readonly number[]>;
+  /** OTB_STOCK_TO_SALES. Absent: 3. */
+  otbStockToSales?: number;
+  /** OTB_MONTHS. Absent: 3. */
+  otbMonths?: number;
+  /** The store's weekly stock-to-sales in its best-selling months from fromDay to toDay (see open-to-buy.ts stockToSalesRatios). Absent: none. */
+  otbStockToSalesRatios?: (fromDay: string, toDay: string, from: string, to: string) => Promise<readonly number[]>;
+  /** Days from each purchase order created in [from, to) to its receipt. Absent: none. */
+  otbLeadDays?: (from: string, to: string) => Promise<readonly number[]>;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -242,7 +256,7 @@ export interface ThresholdSuggestion {
   setting: CalibratedSetting;
   /** For BENCH_STAGE_LIMIT_DAYS: the stage, written as the setting takes it ("casting=5"). */
   stage?: LimitStage;
-  unit: "business hours" | "days" | "percent" | "cents" | "visits";
+  unit: "business hours" | "days" | "percent" | "cents" | "visits" | "ratio" | "months";
   /** What the rule runs with now. */
   current: number;
   /** What the store's history suggests, or null when there is too little of it (see reason). */
@@ -818,6 +832,10 @@ export interface ThresholdInput {
   costEvents?: readonly StoredEvent[];
   /** Days from sale to first redemption of each gift card sold in the period and matched to its redemption, for GIFT_CARD_NUDGE_DAYS. Absent: none. */
   giftCardDays?: readonly number[];
+  /** The store's weekly stock-to-sales in its best-selling months of the period, for OTB_STOCK_TO_SALES. Absent: none. */
+  otbRatios?: readonly number[];
+  /** Days from each purchase order created in the period to its receipt, for OTB_MONTHS. Absent: none. */
+  otbLeadDays?: readonly number[];
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -1376,6 +1394,44 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // Open to buy's stock-to-sales: the stock the store carried each week of its best-selling months over a month of that
+  // week's sales. A target above nearly all of them plans more stock than the store needed even at its best.
+  const ratios = [...(input.otbRatios ?? [])];
+  suggestions.push(
+    suggestion({
+      setting: "OTB_STOCK_TO_SALES",
+      unit: "ratio",
+      current: settings.otbStockToSales ?? OTB_STOCK_TO_SALES,
+      sample: ratios,
+      judged: ratios,
+      raises: (ratio, limit) => ratio > limit,
+      suggest: (p90) => clamp(Math.round(p90 * 10) / 10, OTB_STOCK_TO_SALES_RANGE),
+      shown: (n) => Math.round(n * 100) / 100,
+      what: "weeks of the best-selling months whose stock would have read as more than the plan carries",
+      basis: `Each week of the store's best-selling months in the period (the top quarter of whole months by sales), each category's stock at retail at the week's start over that week's sales a month long; a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile, from ${OTB_STOCK_TO_SALES_RANGE.min} to ${OTB_STOCK_TO_SALES_RANGE.max}, so the plan carries what the store carried when it sold best, and only the heaviest tenth of those weeks read as overbought.`,
+      tooFew: "category weeks with stock and sales in the best-selling months",
+    }),
+  );
+
+  // Open to buy's months: how long a purchase order takes to arrive. The plan should reach past nine in ten of them, with
+  // the current month, so what is ordered now lands inside it.
+  const poLeads = [...(input.otbLeadDays ?? [])];
+  suggestions.push(
+    suggestion({
+      setting: "OTB_MONTHS",
+      unit: "months",
+      current: settings.otbMonths ?? OTB_MONTHS,
+      sample: poLeads,
+      judged: poLeads,
+      raises: (days, months) => days > months * 30,
+      suggest: (p90) => clamp(Math.ceil(p90 / 30) + 1, OTB_MONTHS_RANGE),
+      shown: (n) => Math.round(n * 10) / 10,
+      what: "purchase orders that took longer to arrive than the plan reaches (30 days a month)",
+      basis: `Days from each purchase order created in the period to its receipt (the buying desk's purchase_order.created and purchase_order.received); a suggestion is the ${THRESHOLD_PERCENTILE * 100}th percentile in 30-day months, rounded up, plus the current month, from ${OTB_MONTHS_RANGE.min} to ${OTB_MONTHS_RANGE.max}, so nine in ten orders placed now arrive inside the plan.`,
+      tooFew: "purchase orders created and received",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -1450,6 +1506,8 @@ export async function readThresholdSuggestions(
     costEvents: costs.filter((e) => e.organizationId === organizationId),
     giftCardDays: daysToFirstRedemption(giftCardSales.filter((e) => e.organizationId === organizationId), own(giftCardSignals), period.from, new Date(Date.parse(period.to) + 1).toISOString(), now, timeZone),
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
+    otbRatios: settings.otbStockToSalesRatios ? await settings.otbStockToSalesRatios(period.startDay, period.endDay, period.from, period.to) : [],
+    otbLeadDays: settings.otbLeadDays ? await settings.otbLeadDays(period.from, period.to) : [],
     wonDealValues: settings.wonDealValues ? await settings.wonDealValues(period.from, period.to) : [],
     funnelDrops: settings.funnelWeeklyDrops ? await settings.funnelWeeklyDrops(period.startDay, addDays(period.endDay, -1), period.from, period.to) : [],
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),

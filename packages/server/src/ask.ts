@@ -25,6 +25,7 @@ import {
   type AppointmentDesk,
   type Audiences,
   type SeasonPlan,
+  type OpenToBuy,
   type Pairings,
   type SiteFunnel,
   type StoreGoalsReport,
@@ -70,6 +71,8 @@ export interface AskSources extends BriefSources {
   audienceReport?: () => Promise<Audiences>;
   /** The season plan for the peak a question names, or the next one, for "are we ready for Valentine's?". Absent: the answer says there is none. */
   seasonPlanReport?: (question: string) => Promise<SeasonPlan>;
+  /** Open to buy reaching the month a question names, for "how much should we buy for February?". Absent: the answer says there is none. */
+  openToBuyReport?: (question: string) => Promise<OpenToBuy>;
   /** Pairings narrowed to the piece or category a question names, for "what sells with this pendant?". Absent: the answer says there are none. */
   pairingsReport?: (question: string) => Promise<Pairings>;
   /** The website funnel as of now, for "where are we losing online shoppers?". Absent: the answer says there is none. */
@@ -173,6 +176,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
     // Each segment's facts cite the systems its events came from.
     const eventSources = audiences ? await sourcesOf(sources, audiences.segments.flatMap((s) => s.citation.eventIds)) : {};
     return answerQuestion(question, route, { ...data, eventSources, ...(audiences ? { audiences } : {}) });
+  }
+  if (intent === "open_to_buy") {
+    const openToBuy = sources.openToBuyReport ? await sources.openToBuyReport(question) : undefined;
+    return answerQuestion(question, route, { ...data, ...(openToBuy ? { openToBuy } : {}) });
   }
   if (intent === "season_plan") {
     const seasonPlan = sources.seasonPlanReport ? await sources.seasonPlanReport(question) : undefined;

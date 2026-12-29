@@ -72,6 +72,7 @@ A date that falls on a day the store is closed (`STORE_HOURS`, `STORE_CLOSED_DAT
 - **The [money list](money-list.md)** has a `season_prep` source while the next peak is in its lead window: the plan's top 10 gaps, each a product entry worth half the season sales the gap puts at risk (`seasonPrep`, 50%). [Money list results](money-list-results.md) follow one marked done: a restock of the piece or its listing going live counts as the outcome.
 - **Slack agents** get the plan's text as context when a request asks whether the store is ready for a peak, or the not-connected line when sales aren't connected. Pieces and dates only, never a customer.
 - **[Threshold calibration](thresholds.md)** suggests `SEASON_LEAD_DAYS` from how far ahead of each peak the store's own season orders come in.
+- **[Open to buy](open-to-buy.md)** plans each month from last year's same month, so a peak's lift is in its month's plan; the season plan's calendar moves a peak whose date shifts (Mother's Day, Black Friday) so last year's peak month lines up with this year's, and its gaps are reorders inside the budget.
 
 ## Settings
 

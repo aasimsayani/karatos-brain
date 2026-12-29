@@ -14,6 +14,7 @@ import { PAIRING_CATALOG_TYPES, PAIRING_SALE_TYPES } from "./pairings.js";
 import { FUNNEL_ANALYTICS_TYPES, FUNNEL_CATALOG_TYPES, FUNNEL_CHECKOUT_TYPES, FUNNEL_PRODUCT_TYPES, FUNNEL_SALE_TYPES } from "./site-funnel.js";
 import { PRICE_CATALOG_TYPES, PRICE_METAL_TYPES, PRICE_SALE_TYPES, PRICE_SUPPLIER_TYPES } from "./price-check.js";
 import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_TYPES } from "./season-plan.js";
+import { OTB_CATALOG_TYPES, OTB_ORDER_TYPES, OTB_SALE_TYPES, OTB_SUPPLIER_TYPES } from "./open-to-buy.js";
 import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./returns-desk.js";
 import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
 
@@ -112,7 +113,14 @@ export const DURABLE_FIELDS: KeepPolicy = {
     "relatedProductIds",
     { field: "variants", fields: ["sku", "variantId", "priceCents", "inventoryQuantity", "stock", "metal", "karat", "weightGrams", "shippingWeightGrams", "stone", "stoneCarat", "size", "finish"] },
   ],
-  "inventory.counted": ["sku", "title", "onHand", "locationId", "location"],
+  // Open to buy reads what a stock system says is on order of each piece, at each place, bin and batch (Cin7 Core splits a
+  // location's count by bin and batch).
+  "inventory.counted": ["sku", "title", "onHand", "locationId", "location", "bin", "batch", "onOrder"],
+  // Open to buy's purchase orders not split by piece: the buying desk's and the books' own. Ids, dates, totals and
+  // states only; never the vendor, a person or a note.
+  "purchase_order.created": ["poId", "expectedBy", "totalCents"],
+  "purchase_order.received": ["poId"],
+  "accounting.purchase_order_updated": ["purchaseOrderId", "status", "requiredBy", "totalCents"],
   // The price check: a piece's karat and weight, for its metal value.
   "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal", "karat", "weightGrams"],
   // The price check: spot prices, for metal value today and on the day a price last changed.
@@ -240,6 +248,10 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...SEASON_CATALOG_TYPES,
     ...SEASON_AD_TYPES,
     ...SEASON_EMAIL_TYPES,
+    ...OTB_SALE_TYPES,
+    ...OTB_CATALOG_TYPES,
+    ...OTB_SUPPLIER_TYPES,
+    ...OTB_ORDER_TYPES,
     ...RETURN_EVENT_TYPES,
     ...RETURN_SALE_TYPES,
     ...RETURN_PRODUCT_TYPES,

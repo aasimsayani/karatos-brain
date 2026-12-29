@@ -153,6 +153,18 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("squarespace", "product.updated", ago(40), { system: "Squarespace", productId: "squarespace:product:sq16", name: "Silver Bangle", visible: true, variants: [{ variantId: "squarespace:variant:sq16", sku: "SQ-16", priceCents: 20_000, stock: 3 }] });
   push("inventory_pos", "inventory.counted", ago(39), { sku: "SQ-15", onHand: 2 });
   push("inventory_pos", "inventory.counted", ago(39), { sku: "SQ-16", onHand: 0 });
+  // Open to buy: Cin7 Core counts a box of beads by bin and batch, each with what is on order; the buying desk's
+  // purchase orders (one received) and the books' (one closed), not split by piece.
+  push("cin7", "inventory.received", ago(130), { sku: "BEAD-20", title: "Pearl Strand", category: "necklace", costCents: 12_000, retailPriceCents: 30_000, quantity: 4 });
+  push("cin7", "inventory.counted", ago(100), { system: "cin7", sku: "BEAD-20", onHand: 1, location: "Main", bin: "A", batch: null, onOrder: 2 });
+  push("cin7", "inventory.counted", ago(99), { system: "cin7", sku: "BEAD-20", onHand: 1, location: "Main", bin: "B", batch: null, onOrder: 3 });
+  push("cin7", "inventory.counted", ago(98), { system: "cin7", sku: "BEAD-20", onHand: 1, location: "Main", bin: "A", batch: "L1", onOrder: 4 });
+  push("karatos", "purchase_order.created", ago(60), { poId: "PO-A", vendorId: "vendor:acme", expectedBy: "2027-01-20", totalCents: 50_000 });
+  push("karatos", "purchase_order.created", ago(90), { poId: "PO-B", vendorId: "vendor:acme", expectedBy: "2026-11-01", totalCents: 70_000 });
+  push("karatos", "purchase_order.received", ago(70), { poId: "PO-B" });
+  push("karatos", "purchase_order.created", ago(40), { poId: "PO-C", vendorId: "vendor:acme", expectedBy: "2027-02-15", totalCents: 30_000 });
+  push("quickbooks", "accounting.purchase_order_updated", ago(80), { purchaseOrderId: "QB-1", status: "open", requiredBy: "2027-02-10", totalCents: 40_000, vendorName: "Example Findings", memo: "rush" });
+  push("quickbooks", "accounting.purchase_order_updated", ago(75), { purchaseOrderId: "QB-2", status: "closed", requiredBy: "2026-12-30", totalCents: 25_000, vendorName: "Example Findings" });
 
   // ---------------------------------------------------------------------------
   // Orders waiting on payment, on each system sales pace reads, and one cancelled.

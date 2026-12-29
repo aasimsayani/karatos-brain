@@ -24,6 +24,7 @@ import {
   type BriefAppointments,
   type BriefAudiences,
   type BriefSeasonPlan,
+  type BriefOpenToBuy,
   type BriefPairings,
   type BriefSiteFunnel,
   type BriefStoreGoals,
@@ -112,6 +113,12 @@ export interface BriefSources {
    */
   season?: (day: string) => Promise<BriefSeasonPlan | null>;
   /**
+   * Open to buy's section for the morning a brief is read (the day after it): the month's plan by category on its first
+   * open day, or an alert when a category went overbought this month. Null otherwise. Absent: no section. One that fails
+   * leaves it out and is logged.
+   */
+  openToBuy?: (day: string) => Promise<BriefOpenToBuy | null>;
+  /**
    * Pairings' Monday section for the morning a brief is read (the day after it): the top pair, the top cross-sell and
    * the customers ready for the next piece. Null on other days. Absent: no section. One that fails leaves it out and is logged.
    */
@@ -178,7 +185,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, siteFunnel, goals, priceCheck, moneyResults, returns, giftCards, coverage] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, siteFunnel, goals, priceCheck, moneyResults, returns, giftCards, openToBuy, coverage] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -297,6 +304,13 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    // Open to buy, read the morning after the day the brief covers.
+    sources.openToBuy
+      ? sources.openToBuy(addDays(date, 1)).catch((error: unknown) => {
+          console.error(`brief ${date}: open to buy couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
+          return null;
+        })
+      : null,
     sources.coverage
       ? sources.coverage().catch((error: unknown) => {
           console.error(`brief ${date}: coverage couldn't be read (${error instanceof Error ? error.name : "unknown error"}), so sections are shown as worked out`);
@@ -334,6 +348,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(moneyResults ? { moneyResults } : {}),
     ...(returns ? { returns } : {}),
     ...(giftCards ? { giftCards } : {}),
+    ...(openToBuy ? { openToBuy } : {}),
     ...(coverage ? { coverage } : {}),
   });
 }

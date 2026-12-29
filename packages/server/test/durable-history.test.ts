@@ -13,6 +13,7 @@ import {
   createPriceCheck,
   createRetentionRunner,
   createSeasonPlan,
+  createOpenToBuy,
   createSiteFunnel,
   createLeadDesk,
   createStoreGoals,
@@ -135,7 +136,14 @@ function desks(memory: MemoryStore) {
   // The returns desk reads half a year of returns, refunds and sales and 400 days of the catalog, raw, besides the
   // repair, store credit, reason and identity signals; never a reason's text, which retention clears.
   const returnsDesk = createReturnsDesk(sources);
-  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk };
+  // Open to buy reads 460 days of sales, the catalog and stock (with Cin7 Core's on-order counts by bin and batch),
+  // supplier invoice lines and purchase orders, raw, with product performance's restocks, the season plan and pairings'
+  // partners out for its reorders.
+  const otbSources = { ...sources, calendar: season.calendar, storeHours: SETTINGS.storeHours!, restock: async () => (await productsForMoneyList(sources))?.restock ?? null, season: () => season.report(), partnersOut: async () => (await pairings.report()).stock };
+  const openToBuy = createOpenToBuy(otbSources);
+  // The same on the first of the month, for the brief's monthly section.
+  const openToBuyMonthly = createOpenToBuy({ ...otbSources, now: () => new Date("2026-12-01T15:00:00.000Z") });
+  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, openToBuy, openToBuyMonthly };
 }
 
 /** One report, or a few worked out together: its outputs, by key, as JSON, from a store, reading it only through `memory`. */
@@ -218,6 +226,15 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       "ask Are any pieces underpriced?": json(await readAnswer({ ...d.sources, priceCheckReport: async () => prices }, "Are any pieces underpriced?")),
     };
   }),
+  group("open to buy", async (d) => ({
+    "open to buy": json(await d.openToBuy.report()),
+    "open to buy 2027-04": json(await d.openToBuy.report("2027-04")),
+    "open to buy brief": json(await d.openToBuy.brief("2026-12-19")),
+    "open to buy monthly brief": json(await d.openToBuyMonthly.brief("2026-12-01")),
+    "open to buy money list": json(await d.openToBuy.forMoneyList()),
+    "open to buy calibration": json([await d.openToBuy.stockToSales("2025-12-18", "2026-12-17", "2025-12-18T05:00:00.000Z", NOW), await d.openToBuy.leadDays("2026-01-01T00:00:00.000Z", NOW)]),
+    "ask How much should we buy for February?": json(await readAnswer({ ...d.sources, openToBuyReport: (q: string) => d.openToBuy.forQuestion(q) }, "How much should we buy for February?")),
+  })),
   group("returns desk", async (d) => ({ "returns desk": json(await d.returnsDesk.report()), "returns brief": json(await d.returnsDesk.brief()) })),
   group("money list", async (d, memory) => ({
     "money list": json(
@@ -239,6 +256,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
         giftCards: () => d.giftCards.forMoneyList(),
         siteFunnel: async () => siteFunnelForMoneyList(await d.funnelReport()),
         priceCheck: async () => priceCheckForMoneyList(await d.prices()),
+        openToBuy: () => d.openToBuy.forMoneyList(),
       }).list(500),
     ),
   })),
@@ -256,6 +274,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       const pastReturns = createReturnsDesk(then);
       const pastGiftCards = createGiftCardDesk(then);
       const pastSiteFunnel = createSiteFunnel(then);
+      const pastOpenToBuy = createOpenToBuy({ ...then, calendar: d.season.calendar, storeHours: SETTINGS.storeHours! });
       const list = createMoneyList({
         memory,
         store: actions,
@@ -271,6 +290,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
         returns: () => pastReturns.forMoneyList(),
         giftCards: () => pastGiftCards.forMoneyList(),
         siteFunnel: () => pastSiteFunnel.forMoneyList(),
+        openToBuy: () => pastOpenToBuy.forMoneyList(),
       });
       const shown = await list.list(500);
       // Everything is marked done but what the catalog asks for, which is left as the baseline.
@@ -443,6 +463,19 @@ describe("durable history: reports give the same answer after retention clears p
       expect(aud.segments.find((x) => x.id === "gift_card_holders_yet_to_visit")!.members.map((m) => m.customer)).toEqual(["shopify:customer:gr2"]);
       expect(before["ask How much gift card balance is outstanding?"]).toContain('"intent":"gift_cards"');
       expect(before["gift card calibration"]).toBe("[20]");
+      // Open to buy has something to lose: last year's months, Cin7 Core's on-order counts by bin and batch, purchase
+      // orders open and received or closed, aged stock and its reorders.
+      const otb = JSON.parse(before["open to buy"]!) as { status: string; onOrderSystems: string[]; headerOrders: { id: string; month: string | null }[]; categories: { category: string; onOrderUnits: number | null; months: { lastYearCents: number | null }[] }[]; aged: unknown[] };
+      expect(otb.status).toBe("ok");
+      expect(otb.onOrderSystems).toEqual(["cin7", "karatos", "quickbooks"]);
+      expect(otb.headerOrders.map((h) => [h.id, h.month])).toEqual([["PO-A", "2027-01"], ["QB-1", "2027-02"], ["PO-C", "2027-02"]]);
+      expect(otb.categories.find((c) => c.category === "necklace")!.onOrderUnits).toBe(9);
+      expect(otb.categories.some((c) => (c.months[0]!.lastYearCents ?? 0) > 0)).toBe(true);
+      expect(otb.aged.length).toBeGreaterThan(0);
+      expect(before["money list"]).toContain('"source":"otb_reorder"');
+      expect(before["money list"]).toContain('"source":"aged_stock"');
+      expect(before["open to buy monthly brief"]).toContain('"kind":"monthly"');
+      expect(before["ask How much should we buy for February?"]).toContain('"intent":"open_to_buy"');
       // Store goals too: every metric with figures, the three custom leads with why each counted as quality or not.
       const goals = JSON.parse(before["store goals"]!) as { goals: { metric: string; status: string; thisMonth: { value: number | null }; leads?: { quality: boolean; reasons: string[]; notMet: string[] }[]; trailing: { value: number | null }[] }[] };
       const goal = (m: string) => goals.goals.find((g) => g.metric === m)!;

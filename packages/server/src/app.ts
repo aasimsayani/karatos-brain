@@ -34,6 +34,7 @@ import type { ReturnsDeskService } from "./returns-desk.js";
 import type { GiftCardDeskService } from "./gift-cards.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
+import { coverOpenToBuy, type OpenToBuyService } from "./open-to-buy.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
 import { coverSiteFunnel, type SiteFunnelService } from "./site-funnel.js";
 import type { StoreGoalsService } from "./store-goals.js";
@@ -186,6 +187,14 @@ export interface BrainAppOptions {
    * nothing is ordered, listed or sent. Without it the route answers 503. See docs/season-plan.md.
    */
   season?: SeasonPlanService;
+  /**
+   * Open to buy at GET /v1/open-to-buy (?month=YYYY-MM to reach a later month): by category and month, planned sales +
+   * planned end inventory − stock on hand − on order, all at cost, with weeks of supply, sell-through, aged stock, the
+   * reorders within the budget and the aged pieces to mark down or move; the brief's monthly section and overbought
+   * alert, the money list's otb_reorder and aged_stock entries and "how much should we buy for February?" in /v1/ask.
+   * Instance key only; nothing is ordered, priced or sent. Without it the route answers 503. See docs/open-to-buy.md.
+   */
+  openToBuy?: OpenToBuyService;
   /**
    * Pairings at GET /v1/pairings: what sells together (basket pairs with support, confidence and lift), what the same
    * customer buys next and when, the cross-sells to show, a top pair's partner out of stock and the customers ready for
@@ -761,6 +770,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/audiences\/([^/]+)\/export\.csv$/, async (_req, [id], url) => exportAudience(options, idFrom(id!), url.searchParams.get("by"))],
     // Instance key only: it is worked out from the store's own sales, stock, listings and ad spend.
     ["GET", /^\/v1\/season$/, async (_req, _params, url) => [200, await ops.season(url.searchParams.get("event"))]],
+    // Instance key only: it is worked out from the store's own sales, stock, costs and purchase orders.
+    ["GET", /^\/v1\/open-to-buy$/, async (_req, _params, url) => [200, await ops.openToBuy(url.searchParams.get("month"))]],
     // Instance key only: it is worked out from the store's own sales, catalog and stock.
     ["GET", /^\/v1\/pairings$/, async () => [200, await ops.pairings()]],
     // Instance key only: it is worked out from the store's own analytics, checkouts and orders.
@@ -913,6 +924,14 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.appointments ? { appointmentReport: () => options.appointments!.report() } : {}),
     ...(options.audiences ? { audienceReport: () => options.audiences!.report() } : {}),
     ...(options.season ? { seasonPlanReport: (question: string) => options.season!.forQuestion(question) } : {}),
+    ...(options.openToBuy
+      ? {
+          openToBuyReport: async (question: string) => {
+            const [plan, feeds] = await Promise.all([options.openToBuy!.forQuestion(question), options.coverage ? options.coverage().then((c) => c.feeds).catch(() => undefined) : undefined]);
+            return coverOpenToBuy(plan, feeds?.stock, feeds?.on_order);
+          },
+        }
+      : {}),
     ...(options.pairings ? { pairingsReport: (question: string) => options.pairings!.forQuestion(question) } : {}),
     ...(options.siteFunnel ? { siteFunnelReport: () => options.siteFunnel!.report() } : {}),
     ...(options.storeGoals ? { storeGoalsReport: () => options.storeGoals!.report() } : {}),
@@ -984,6 +1003,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.appointments ? { appointments: (day: string) => options.appointments!.brief(day) } : {}),
           ...(options.audiences ? { audiences: (day: string) => options.audiences!.brief(day) } : {}),
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
+          ...(options.openToBuy ? { openToBuy: (day: string) => options.openToBuy!.brief(day) } : {}),
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.siteFunnel ? { siteFunnel: (day: string) => options.siteFunnel!.brief(day) } : {}),
           ...(options.storeGoals ? { goals: (day: string) => options.storeGoals!.brief(day) } : {}),
@@ -1167,6 +1187,16 @@ export function brainOperations(options: BrainAppOptions) {
       if (!options.priceCheck) throw new HttpError(503, "the price check isn't set up on this instance");
       const [report, coverage, metals, details] = await Promise.all([options.priceCheck.report(), feed("prices"), feed("metal_prices"), feed("product_details")]);
       return { prices: coverReport(coverPriceCheck(report, metals, details), coverage, COVERAGE_ZERO_TEXT.prices), ...(coverage ? { coverage } : {}) };
+    },
+    /**
+     * Open to buy: by category and month, planned sales + planned end − stock on hand − on order at cost, with each
+     * formula, the reorders within the budget and the aged stock. Withheld, never 0, when no store or point of sale is
+     * connected; stock and on order say "not connected" when nothing feeds them. Read-only.
+     */
+    async openToBuy(month: string | null) {
+      if (!options.openToBuy) throw new HttpError(503, "open to buy isn't set up on this instance");
+      const [report, coverage, stock, onOrder] = await Promise.all([options.openToBuy.report(month), feed("open_to_buy"), feed("stock"), feed("on_order")]);
+      return { openToBuy: coverReport(coverOpenToBuy(report, stock, onOrder), coverage, COVERAGE_ZERO_TEXT.openToBuy), ...(coverage ? { coverage } : {}) };
     },
     async season(eventId: string | null) {
       if (!options.season) throw new HttpError(503, "the season plan isn't set up on this instance");

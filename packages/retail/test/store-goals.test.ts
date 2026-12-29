@@ -658,6 +658,8 @@ describe("store goals: the brief, ask and the agents", () => {
     expect(route("how many quality leads this week?")).toMatchObject({ period: { label: expect.stringContaining("this week") } });
     for (const [q, intent] of [
       ["are we on track this week", "pace"],
+      ["Is our open to buy on target?", "open_to_buy"],
+      ["How much should we buy to hit our goals?", "open_to_buy"],
       ["Are online sales on track today?", "pace"],
       ["How are we pacing today?", "pace"],
       ["how many leads this week?", "leads"],
