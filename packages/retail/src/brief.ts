@@ -11,6 +11,7 @@ import type { BriefAudiences } from "./audiences.js";
 import type { BriefSeasonPlan } from "./season-plan.js";
 import type { BriefPairings } from "./pairings.js";
 import type { BriefSiteFunnel } from "./site-funnel.js";
+import type { BriefStoreGoals } from "./store-goals.js";
 import type { BriefPriceCheck } from "./price-check.js";
 import type { BriefOpenToBuy } from "./open-to-buy.js";
 import type { BriefMoneyResults } from "./money-results.js";
@@ -239,6 +240,8 @@ export interface DailyBriefInput {
   season?: BriefSeasonPlan;
   /** On Mondays, the top pair, the top cross-sell and the customers ready for the next piece (see pairings.ts); absent otherwise. */
   pairings?: BriefPairings;
+  /** The store's goals, daily at the top: each goal with the day and its period so far, and on pace or not (see store-goals.ts); absent with no goals set. */
+  goals?: BriefStoreGoals;
   /** The website funnel: weekly on Mondays, and on other days when a step's 7-day conversion fell past FUNNEL_DROP_ALERT_PERCENT (see site-funnel.ts); absent otherwise. */
   siteFunnel?: BriefSiteFunnel;
   /** The price check's section, when a metal moved on its latest reading in the day or a piece is newly flagged (see price-check.ts); absent otherwise. */
@@ -407,6 +410,8 @@ export interface DailyBrief {
   season?: BriefSeasonPlan | null;
   /** On Mondays, what sells together: the top pair, the top cross-sell and the follow-on segment. Null when sales aren't connected. */
   pairings?: BriefPairings | null;
+  /** The store's goals: each with the day and its period so far, and on pace or not. Each goal nothing feeds says so itself. Absent with no goals set. */
+  goals?: BriefStoreGoals;
   /** Where website shoppers drop off: weekly on Mondays, daily while a step is down past the alert. Null when neither Google Analytics nor a website store is connected. */
   siteFunnel?: BriefSiteFunnel | null;
   /** A metal move or a newly flagged piece: the pieces to reprice and what it is worth. Null when no product data is connected. */
@@ -736,6 +741,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
     if (sync.length) lines.push("", "Sync", ...sync.map(syncLine));
     return lines.join("\n");
   }
+  // The goals come first: what the owner set out to reach, every morning.
+  if (brief.goals) lines.push("", "Goals", brief.goals.text);
   /** A section whose figures are withheld: its heading and the coverage line, in place of a 0. */
   const withheld = (heading: string, feed: FeedId, value: unknown) => {
     if (value === null && coverage) lines.push("", heading, coverage[feed].text);
@@ -842,6 +849,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     moreWaiting: Math.max(0, others.length - BRIEF_WAITING_SHOWN),
     // Pace is shown only beside sales figures: with no sales there is no normal to compare with.
     ...(input.pace && !("note" in sales) && input.pace.report.status !== "no_data" ? { pace: input.pace } : {}),
+    ...(input.goals ? { goals: input.goals } : {}),
     ...(leadsIn !== undefined ? { leads: leadsIn } : {}),
     ...withSection("leadScorecard", gate("leads", input.leadScorecard)),
     ...withSection("moneyList", gate("money_list", input.moneyList)),

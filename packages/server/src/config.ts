@@ -68,6 +68,10 @@ import {
   PAIRING_WINDOW_DAYS_RANGE,
   FUNNEL_DROP_ALERT_PERCENT,
   FUNNEL_DROP_ALERT_PERCENT_RANGE,
+  QUALITY_LEAD_MIN_CENTS,
+  QUALITY_LEAD_MIN_CENTS_RANGE,
+  parseStoreGoals,
+  type StoreGoal,
   PRICE_TARGET_MARGIN_PERCENT,
   PRICE_TARGET_MARGIN_PERCENT_RANGE,
   parseSeasonEvents,
@@ -321,6 +325,14 @@ export const InstanceConfigSchema = z
   PAIRING_WINDOW_DAYS: z.coerce.number().int().min(PAIRING_WINDOW_DAYS_RANGE.min).max(PAIRING_WINDOW_DAYS_RANGE.max).default(PAIRING_WINDOW_DAYS),
   /** Percent, 5 to 90, a website funnel step's conversion must fall against the period before to be raised. See docs/website-funnel.md. */
   FUNNEL_DROP_ALERT_PERCENT: z.coerce.number().int().min(FUNNEL_DROP_ALERT_PERCENT_RANGE.min).max(FUNNEL_DROP_ALERT_PERCENT_RANGE.max).default(FUNNEL_DROP_ALERT_PERCENT),
+  /**
+   * The store's goals, entries separated by semicolons, each metric=target or metric=low..high:
+   * web_sales_per_day=1..5; quality_custom_leads_per_week=10; online_revenue_per_month=25000. Counts as numbers, money
+   * in dollars, shares in percent; one goal per metric. Empty: no goals, so the brief's Goals section is hidden. See docs/store-goals.md.
+   */
+  STORE_GOALS: z.string().default("").transform(readWith(parseStoreGoals)),
+  /** Cents, 10000 to 10000000, a custom lead's stated budget, linked quote or the customer's prior spend must reach to be quality. See docs/store-goals.md. */
+  QUALITY_LEAD_MIN_CENTS: z.coerce.number().int().min(QUALITY_LEAD_MIN_CENTS_RANGE.min).max(QUALITY_LEAD_MIN_CENTS_RANGE.max).default(QUALITY_LEAD_MIN_CENTS),
   /** Percent, 10 to 80, of margin over its known cost a piece's price should leave: the price check flags a piece under it. See docs/price-check.md. */
   PRICE_TARGET_MARGIN_PERCENT: z.coerce.number().int().min(PRICE_TARGET_MARGIN_PERCENT_RANGE.min).max(PRICE_TARGET_MARGIN_PERCENT_RANGE.max).default(PRICE_TARGET_MARGIN_PERCENT),
   /**
@@ -644,6 +656,8 @@ export type TunableSetting =
   | "PAIRING_MIN_ORDERS"
   | "PAIRING_WINDOW_DAYS"
   | "FUNNEL_DROP_ALERT_PERCENT"
+  | "STORE_GOALS"
+  | "QUALITY_LEAD_MIN_CENTS"
   | "PRICE_TARGET_MARGIN_PERCENT"
   | "MONEY_RESULT_DAYS"
   | "RETURN_RATE_ALERT_PERCENT"
@@ -651,6 +665,16 @@ export type TunableSetting =
   | "OTB_MONTHS"
   | "OTB_STOCK_TO_SALES"
   | RetailLimitSetting;
+
+/** STORE_GOALS for the support status: each goal's target (and a range's top under metric.high), in its unit. Settings only. */
+function storeGoalsLimit(goals: readonly StoreGoal[]): SupportLimit {
+  const value: Record<string, number> = {};
+  for (const g of goals) {
+    value[g.metric] = g.low;
+    if (g.high !== null) value[`${g.metric}.high`] = g.high;
+  }
+  return { value, default: {}, isDefault: goals.length === 0 };
+}
 
 /** Everyone's figure and how many jewelers have their own: never a jeweler's name or own figure. */
 function jewelerLimit(figures: JewelerFigures, fallback: number, scale: number): SupportLimit {
@@ -694,6 +718,8 @@ export function instanceLimits(
     PAIRING_MIN_ORDERS: plain(config.PAIRING_MIN_ORDERS, PAIRING_MIN_ORDERS),
     PAIRING_WINDOW_DAYS: plain(config.PAIRING_WINDOW_DAYS, PAIRING_WINDOW_DAYS),
     FUNNEL_DROP_ALERT_PERCENT: plain(config.FUNNEL_DROP_ALERT_PERCENT, FUNNEL_DROP_ALERT_PERCENT),
+    STORE_GOALS: storeGoalsLimit(config.STORE_GOALS),
+    QUALITY_LEAD_MIN_CENTS: plain(config.QUALITY_LEAD_MIN_CENTS, QUALITY_LEAD_MIN_CENTS),
     PRICE_TARGET_MARGIN_PERCENT: plain(config.PRICE_TARGET_MARGIN_PERCENT, PRICE_TARGET_MARGIN_PERCENT),
     MONEY_RESULT_DAYS: plain(config.MONEY_RESULT_DAYS, MONEY_RESULT_DAYS),
     RETURN_RATE_ALERT_PERCENT: plain(config.RETURN_RATE_ALERT_PERCENT, RETURN_RATE_ALERT_PERCENT),

@@ -31,6 +31,8 @@ Message text is never kept, so the kind comes from what forms, bookings and orde
 4. A form that gave a budget is a **purchase question**.
 5. Anything else is **other**. A lead of messages alone is always other, since nothing says what it is about.
 
+A form's budget is kept on its inquiry signal as `budgetCents`: the form's amount in cents, else the lowest figure in its range ("$3,000 - $5,000" is 300000, "10k+" 1000000; a range that only sets a ceiling, such as "under $2,000", gives none). Since message text is never kept, a budget written only in a message isn't read. [Store goals](store-goals.md#quality-custom-leads) use it, with the custom deal funnel's quotes and the customer's prior spend, to say which custom leads are **quality** leads and why.
+
 ## Where a lead stands
 
 | Status | When |

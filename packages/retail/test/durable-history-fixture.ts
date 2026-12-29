@@ -451,6 +451,13 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   for (const d of [10, 40]) funnelRow(d, { propertyId: "ga4:property:2", step: "sessions", device: "desktop", channel: "Organic Search", source: "google", medium: "organic", landingPage: "/", sessions: 9, engagedSessions: 4, events: 9 }, 1);
   funnelRow(40, { step: "sessions", device: "desktop", channel: "Organic Search", source: "google", medium: "organic", landingPage: "/", sessions: 75, engagedSessions: 52, events: 76 }, 2);
   // ---------------------------------------------------------------------------
+  // Store goals' custom leads: three custom order requests on the website's form this week, one for an engagement
+  // ring with a $5,000 budget, one for earrings budgeting $500 to $1,000, and one for a pendant from a customer whose
+  // $3,200 quote (Q-SG) makes it quality. Their budgets live on the lead desk's inquiry signals, which outlast retention.
+  push("custom_forms", "forms.submission_received", ago(3), { submissionId: "webhook:site:sg1", kind: "custom_order_request", itemType: "Engagement ring", budgetAmount: 5000, customerRef: "form_customer:sg1", contactRefs: ["form_customer:sg1"] });
+  push("custom_forms", "forms.submission_received", ago(4), { submissionId: "webhook:site:sg2", kind: "custom_order_request", itemType: "Earrings", budgetRange: "$500 - $1,000", customerRef: "form_customer:sg2", contactRefs: ["form_customer:sg2"] });
+  push("custom_forms", "forms.submission_received", ago(2), { submissionId: "webhook:site:sg3", kind: "custom_order_request", itemType: "Pendant", customerRef: "form_customer:sg3", contactRefs: ["form_customer:sg3", "pos_customer:sg3"] });
+  push("manual", "custom_quote.sent", ago(1), { quoteId: "Q-SG", customerId: "pos_customer:sg3", amountCents: 320_000, sentAt: ago(1) });
   // The price check: a year of gold closes ($2,000 an ounce until 60 days ago, $2,300 since), a 14k gold ring whose
   // price last changed when gold was $2,000 (its metal value has risen 15% since) and that sells about once a week, a
   // pendant whose only cost is a Stuller invoice line (below the target margin), and two pieces costed from a

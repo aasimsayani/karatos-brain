@@ -402,12 +402,15 @@ describe("open to buy in ask", () => {
   };
 
   it("routes buying-budget questions to open to buy and leaves the rest where they were", () => {
-    for (const q of ["How much should we buy for February?", "Are we overstocked?", "What's our open to buy?", "what is our OTB for march", "Which categories are overbought?", "how many weeks of supply do we have", "What's our sell-through?", "How much cash is tied up in aged stock?", "how much should we order this month", "what should we mark down"]) {
+    for (const q of ["How much should we buy for February?", "Are we overstocked?", "What's our open to buy?", "what is our OTB for march", "Which categories are overbought?", "how many weeks of supply do we have", "What's our sell-through?", "How much cash is tied up in aged stock?", "how much should we order this month", "what should we mark down", "Is our open to buy on target?", "Are we on track with our buying budget?", "Are we overstocked against our goals?"]) {
       expect(intent(q), q).toBe("open_to_buy");
     }
     for (const [q, want] of [
       ["Are we ready for Valentine's?", "season_plan"],
       ["What should we stock for Mother's Day?", "season_plan"],
+      ["Are we on track?", "store_goals"],
+      ["Are we hitting our goals?", "store_goals"],
+      ["How many quality leads this week?", "store_goals"],
       ["What's low on stock?", "stock"],
       ["Are any pieces underpriced?", "price_check"],
       ["Is Cin7 syncing?", "sync_health"],

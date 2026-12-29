@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryMoneyResultStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention, type StoredEvent, durableEvent } from "@karatos/core";
+import { BrainPipeline, InMemoryAudienceExportLog, InMemoryCustomDealStore, InMemoryLeadStore, InMemoryDashboardStore, InMemoryMoneyListStore, InMemoryMoneyResultStore, InMemoryReviewAskStore, InMemoryStore, type KeepPolicy, type KeptField, type MemoryStore, type RawDataRetention, type StoredEvent, durableEvent } from "@karatos/core";
 import { PostgresMemoryStore } from "@karatos/store-postgres";
-import { AUDIENCE_CONTACT_TYPES, audienceContacts, briefSiteFunnel, siteFunnelForMoneyList, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, priceCheckForMoneyList, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
+import { AUDIENCE_CONTACT_TYPES, audienceContacts, parseStoreGoals, STORE_GOAL_METRIC_IDS, briefSiteFunnel, siteFunnelForMoneyList, combineDepartments, DURABLE_FIELDS, DURABLE_REPORT_TYPES, priceCheckForMoneyList, storeHours, VIEW_MEASURES, type ViewSpec } from "@karatos/retail";
 import {
   createAppointmentDesk,
   createAudiences,
@@ -15,6 +15,8 @@ import {
   createSeasonPlan,
   createOpenToBuy,
   createSiteFunnel,
+  createLeadDesk,
+  createStoreGoals,
   createReturnsDesk,
   createGiftCardDesk,
   createReviewDesk,
@@ -192,6 +194,29 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       "ask Where are we losing online shoppers?": json(await readAnswer({ ...d.sources, siteFunnelReport: async () => report }, "Where are we losing online shoppers?")),
     };
   }),
+  // Store goals read a year and a month of completed sales (three years with a repeat-customer goal: channel, total and
+  // customer), the lead desk's leads and their inquiry signals (budgets, item types) and the custom funnel's deals, and
+  // pick what would close each gap from the website funnel and marketing return.
+  group("store goals", async (d, memory) => {
+    const leadDesk = createLeadDesk({ memory, store: new InMemoryLeadStore(), organizationId: ORG, now: d.now, log: () => undefined });
+    const funnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now: d.now, log: () => undefined, leads: () => leadDesk.refresh() });
+    const goals = createStoreGoals({
+      ...d.sources,
+      goals: parseStoreGoals(STORE_GOAL_METRIC_IDS.map((m) => `${m}=${m === "repeat_customer_share" ? 40 : m.includes("revenue") ? 20000 : m === "average_order_value" ? 500 : 3}`).join("; ")),
+      leads: () => leadDesk.refresh(),
+      deals: () => funnel.deals(),
+      siteFunnel: () => d.funnelReport(),
+      marketing: () => readMarketingReturn(d.sources),
+      log: () => undefined,
+    });
+    const report = await goals.report();
+    return {
+      "store goals": json(report),
+      "store goals brief 2026-12-17": json(await goals.brief("2026-12-17")),
+      "store goals calibration": json(await goals.wonDealValues("2026-01-01T00:00:00.000Z", NOW)),
+      "ask Are we on track?": json(await readAnswer({ ...d.sources, storeGoalsReport: async () => report }, "Are we on track?")),
+    };
+  }),
   group("price check", async (d) => {
     const prices = await d.prices();
     return {
@@ -339,7 +364,8 @@ describe("durable history: reports give the same answer after retention clears p
       const before = await reports(memory);
       // The custom funnel has something to lose: deals, follow-ups and their money list entries.
       const funnel = JSON.parse(before["custom funnel"]!) as { last90: { current: { deals: number } }; followUps: { kind: string; quoteId: string }[] };
-      expect(funnel.last90.current.deals).toBe(6);
+      // Seven with store goals' quote Q-SG, a day old.
+      expect(funnel.last90.current.deals).toBe(7);
       expect(funnel.followUps.map((f) => [f.kind, f.quoteId])).toEqual([
         ["accepted_no_deposit", "Q-5"],
         ["quote_no_answer", "Q-3"],
@@ -450,6 +476,21 @@ describe("durable history: reports give the same answer after retention clears p
       expect(before["money list"]).toContain('"source":"aged_stock"');
       expect(before["open to buy monthly brief"]).toContain('"kind":"monthly"');
       expect(before["ask How much should we buy for February?"]).toContain('"intent":"open_to_buy"');
+      // Store goals too: every metric with figures, the three custom leads with why each counted as quality or not.
+      const goals = JSON.parse(before["store goals"]!) as { goals: { metric: string; status: string; thisMonth: { value: number | null }; leads?: { quality: boolean; reasons: string[]; notMet: string[] }[]; trailing: { value: number | null }[] }[] };
+      const goal = (m: string) => goals.goals.find((g) => g.metric === m)!;
+      expect(goals.goals.map((g) => g.status).filter((s) => s === "not_connected")).toEqual([]);
+      expect(goal("revenue_per_month").thisMonth.value).toBeGreaterThan(0);
+      expect(goal("web_sales_per_month").trailing.some((t) => (t.value ?? 0) > 0)).toBe(true);
+      expect(goal("repeat_customer_share").thisMonth.value).toBeGreaterThan(0);
+      const leads = goal("quality_custom_leads_per_week").leads ?? [];
+      expect(JSON.stringify(goal("custom_leads_per_week"))).toContain("Engagement ring");
+      expect(leads.length + (goal("custom_leads_per_week").thisMonth.value ?? 0)).toBeGreaterThan(0);
+      expect(before["store goals"]).toContain("its form stated a budget of $5,000.00");
+      expect(before["store goals"]).toContain("its quote Q-SG is $3,200.00");
+      expect(before["store goals"]).toContain("its form's budget, $500.00, is under $3,000.00");
+      expect(before["store goals brief 2026-12-17"]).toContain("Website sales a day");
+      expect(before["ask Are we on track?"]).toContain('"intent":"store_goals"');
       // The contact details are on the profile before retention and gone after.
       const contacts = async () => audienceContacts({ events: await memory.eventsBetween(ORG, AUDIENCE_CONTACT_TYPES, "2020-01-01T00:00:00.000Z", NOW, 1000), truncated: false });
       expect((await contacts()).get("shopify:customer:au1")).toEqual({ email: "au1@example.test", phone: "212-555-0111", firstName: "Audience" });
@@ -468,7 +509,8 @@ describe("durable history: reports give the same answer after retention clears p
       // which are read from their signals.
       const unkept = memory.events.filter((e) => e.payload.cleared === true && !Object.hasOwn(DURABLE_FIELDS, e.type));
       // And customer profiles, whose contact details audiences' export reads raw: retention clears them, on purpose.
-      expect(new Set(unkept.map((e) => e.type))).toEqual(new Set(["wishlist.item_added", "custom_quote.sent", "custom_quote.status_changed", "custom_order.payment_received", "customer.profile_updated"]));
+      // Store goals' form submissions (days old) are read from the lead desk's inquiry signals, never raw.
+      expect(new Set(unkept.map((e) => e.type))).toEqual(new Set(["wishlist.item_added", "custom_quote.sent", "custom_quote.status_changed", "custom_order.payment_received", "customer.profile_updated", ...(days === 1 ? ["forms.submission_received"] : [])]));
       expect(Object.hasOwn(DURABLE_FIELDS, "customer.profile_updated")).toBe(false);
       expect([result!.eventsKept, result!.events - result!.eventsKept]).toEqual([keptTypes, unkept.length]);
       // The payloads really are gone.
@@ -523,7 +565,7 @@ describe("durable history: reports give the same answer after retention clears p
     await purge(memory, 30);
     const after = await reports(memory);
     const changed = Object.keys(before).filter((k) => before[k] !== after[k]);
-    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?", "pairings", "pairings brief", "pairings money list", "ask What should we cross-sell?", "price check", "price check money list", "ask Are any pieces underpriced?", "gift card desk", "gift card holdings", "ask How are gift cards doing?", "site funnel", "site funnel brief 2026-12-14", "ask Where are we losing online shoppers?"]) expect(changed, key).toContain(key);
+    for (const key of ["pace 2026-12-18", "money list", "marketing return", "product performance", "thresholds", "brief 2026-10-15", "ask How were sales last month?", "view gross_sales", "review desk", "ask How are our reviews?", "catalog gaps", "appointment desk", "ask How do consultations convert?", "audiences", "ask Who should we email?", "money list results", "season plan", "season plan engagement_season", "ask Are we ready for the holidays?", "returns desk", "ask How are returns?", "pairings", "pairings brief", "pairings money list", "ask What should we cross-sell?", "price check", "price check money list", "ask Are any pieces underpriced?", "gift card desk", "gift card holdings", "ask How are gift cards doing?", "site funnel", "site funnel brief 2026-12-14", "ask Where are we losing online shoppers?", "store goals", "store goals brief 2026-12-17", "ask Are we on track?"]) expect(changed, key).toContain(key);
     const pace = (json: string) => JSON.parse(json) as { recoverable: { lapsedBestCustomers: { count: number } }; channels: { today: { normal: { weeks: number } | null } }[] };
     expect(pace(before["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBeGreaterThan(0);
     expect(pace(after["pace 2026-12-18"]!).recoverable.lapsedBestCustomers.count).toBe(0);

@@ -171,7 +171,7 @@ describe("the lead desk's signals", () => {
   it("keeps a form, a self-booked appointment and a missed inbound call as inquiries, with references and categories only", () => {
     const [form] = extract("forms.submission_received", { submissionId: "webhook:site:1", kind: "custom_order_request", itemType: "Ring", budgetRange: "$2k-$5k", customerRef: ref("a"), contactRefs: [ref("a"), ref("b")] });
     expect(form).toMatchObject({ kind: "lead.inquiry", subject: { kind: "lead_inquiry", id: "webhook:site:1" }, observedAt: WED_OPEN });
-    expect(form!.value).toEqual({ recordId: "webhook:site:1", origin: "form", system: "web form", channel: "web_form", refs: [ref("a"), ref("b")], formKind: "custom_order_request", itemType: "Ring", budget: true });
+    expect(form!.value).toEqual({ recordId: "webhook:site:1", origin: "form", system: "web form", channel: "web_form", refs: [ref("a"), ref("b")], formKind: "custom_order_request", itemType: "Ring", budget: true, budgetCents: 200_000 });
     // A booking is dated by its start; it counts from when it reached the instance when that is earlier.
     const [booked] = extract("appointment.booked", { system: "Acuity", appointmentId: "A1", kind: "appraisal", title: "Appraisal", customerRefs: [ref("a")] }, "2026-12-01T15:00:00.000Z", WED_OPEN);
     expect(booked).toMatchObject({ observedAt: WED_OPEN, value: { recordId: "appointment:A1", origin: "appointment", system: "Acuity", channel: "booking", appointmentKind: "appraisal", title: "Appraisal" } });

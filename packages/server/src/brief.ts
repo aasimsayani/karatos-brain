@@ -27,6 +27,7 @@ import {
   type BriefOpenToBuy,
   type BriefPairings,
   type BriefSiteFunnel,
+  type BriefStoreGoals,
   type BriefPriceCheck,
   type BriefReturns,
   type BriefGiftCards,
@@ -129,6 +130,11 @@ export interface BriefSources {
    */
   siteFunnel?: (day: string) => Promise<BriefSiteFunnel | null>;
   /**
+   * The Goals section for the day the brief covers: each goal with that day and its period so far, and on pace or not.
+   * Null with no goals set. Absent: no section. One that fails leaves it out and is logged.
+   */
+  goals?: (day: string) => Promise<BriefStoreGoals | null>;
+  /**
    * The price check's section: a metal move in the day, or a piece flagged now that wasn't a day earlier. Null otherwise.
    * Absent: no section. One that fails leaves it out and is logged.
    */
@@ -179,7 +185,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, siteFunnel, priceCheck, moneyResults, returns, giftCards, openToBuy, coverage] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, siteFunnel, goals, priceCheck, moneyResults, returns, giftCards, openToBuy, coverage] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -267,6 +273,13 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    // The goals, judged at the end of the day the brief covers.
+    sources.goals
+      ? sources.goals(date).catch((error: unknown) => {
+          console.error(`brief ${date}: the store goals couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so they are left out`);
+          return null;
+        })
+      : null,
     sources.priceCheck
       ? sources.priceCheck().catch((error: unknown) => {
           console.error(`brief ${date}: the price check couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
@@ -330,6 +343,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(season ? { season } : {}),
     ...(pairings ? { pairings } : {}),
     ...(siteFunnel ? { siteFunnel } : {}),
+    ...(goals ? { goals } : {}),
     ...(priceCheck ? { priceCheck } : {}),
     ...(moneyResults ? { moneyResults } : {}),
     ...(returns ? { returns } : {}),
