@@ -36,6 +36,7 @@ import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
 import { coverSiteFunnel, type SiteFunnelService } from "./site-funnel.js";
+import type { StoreGoalsService } from "./store-goals.js";
 import { coverPriceCheck, type PriceCheckService } from "./price-check.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
@@ -200,6 +201,13 @@ export interface BrainAppOptions {
    * changed or sent. Without it the route answers 503. See docs/website-funnel.md.
    */
   siteFunnel?: SiteFunnelService;
+  /**
+   * Store goals at GET /v1/goals: each goal in STORE_GOALS with today, this week and this month so far, the pace to the
+   * period's end with its formula, the four periods before and the streak met, its status, the gap in units and dollars
+   * and the existing items that would close it; the brief's Goals section and "are we on track?" in /v1/ask. Instance
+   * key only; nothing is sent. Without it the route answers 503. See docs/store-goals.md.
+   */
+  storeGoals?: StoreGoalsService;
   /**
    * The price check at GET /v1/prices: each piece for sale against its metal value at spot, its known cost and the price
    * at PRICE_TARGET_MARGIN_PERCENT, the pieces to reprice with what it is worth, those that sell well with margin room and
@@ -757,6 +765,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/pairings$/, async () => [200, await ops.pairings()]],
     // Instance key only: it is worked out from the store's own analytics, checkouts and orders.
     ["GET", /^\/v1\/funnel$/, async () => [200, await ops.siteFunnel()]],
+    // Instance key only: it is worked out from the store's own sales, leads and deals.
+    ["GET", /^\/v1\/goals$/, async () => [200, await ops.storeGoals()]],
     // Instance key only: it is worked out from the store's own catalog, costs, sales and metal prices.
     ["GET", /^\/v1\/prices$/, async () => [200, await ops.prices()]],
     ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
@@ -905,6 +915,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.season ? { seasonPlanReport: (question: string) => options.season!.forQuestion(question) } : {}),
     ...(options.pairings ? { pairingsReport: (question: string) => options.pairings!.forQuestion(question) } : {}),
     ...(options.siteFunnel ? { siteFunnelReport: () => options.siteFunnel!.report() } : {}),
+    ...(options.storeGoals ? { storeGoalsReport: () => options.storeGoals!.report() } : {}),
     ...(options.priceCheck ? { priceCheckReport: () => options.priceCheck!.report() } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
     ...(options.giftCards ? { giftCardsReport: () => options.giftCards!.report() } : {}),
@@ -975,6 +986,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.siteFunnel ? { siteFunnel: (day: string) => options.siteFunnel!.brief(day) } : {}),
+          ...(options.storeGoals ? { goals: (day: string) => options.storeGoals!.brief(day) } : {}),
           ...(options.priceCheck ? { priceCheck: () => options.priceCheck!.brief() } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
           ...(options.giftCards ? { giftCards: () => options.giftCards!.brief() } : {}),
@@ -1128,6 +1140,14 @@ export function brainOperations(options: BrainAppOptions) {
      * the rules with their evidence and each fix's value with its formula. Each step not fed says what is missing, never
      * 0; withheld as a whole when neither Google Analytics nor a website store is connected. Read-only.
      */
+    /**
+     * Store goals: each goal's figures, pace, trailing periods, streak, status, gap and the items that would close it.
+     * A goal nothing connected feeds is not_connected with null figures, never 0. With no goals set, says so. Read-only.
+     */
+    async storeGoals() {
+      if (!options.storeGoals) throw new HttpError(503, "store goals aren't set up on this instance");
+      return { goals: await options.storeGoals.report() };
+    },
     async siteFunnel() {
       if (!options.siteFunnel) throw new HttpError(503, "the website funnel isn't set up on this instance");
       const [report, coverage] = await Promise.all([options.siteFunnel.report(), feed("funnel")]);
@@ -1213,6 +1233,7 @@ export function brainOperations(options: BrainAppOptions) {
       const settings = {
         ...options.thresholds,
         ...(options.moneyResults ? { moneyResultLags: (from: string, to: string) => options.moneyResults!.lags(from, to) } : {}),
+        ...(options.storeGoals ? { qualityLeadMinCents: options.thresholds.qualityLeadMinCents ?? options.storeGoals.settings.qualityLeadMinCents, wonDealValues: (from: string, to: string) => options.storeGoals!.wonDealValues(from, to) } : {}),
         ...(options.siteFunnel ? { funnelDropAlertPercent: options.thresholds.funnelDropAlertPercent ?? options.siteFunnel.settings.dropAlertPercent, funnelWeeklyDrops: (fromDay: string, toDay: string, from: string, to: string) => options.siteFunnel!.weeklyDrops(fromDay, toDay, from, to) } : {}),
       };
       return { thresholds: await readThresholdSuggestions(options.memory, options.organizationId, settings, now().toISOString(), days) };

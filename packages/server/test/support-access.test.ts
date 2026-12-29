@@ -427,6 +427,8 @@ describe("GET /v1/support/status", () => {
         PAIRING_MIN_ORDERS: { value: 5, default: 5, isDefault: true },
         PAIRING_WINDOW_DAYS: { value: 365, default: 365, isDefault: true },
         FUNNEL_DROP_ALERT_PERCENT: { value: 25, default: 25, isDefault: true },
+        STORE_GOALS: { value: {}, default: {}, isDefault: true },
+        QUALITY_LEAD_MIN_CENTS: { value: 300000, default: 300000, isDefault: true },
         PRICE_TARGET_MARGIN_PERCENT: { value: 50, default: 50, isDefault: true },
         MONEY_RESULT_DAYS: { value: 14, default: 14, isDefault: true },
         RETURN_RATE_ALERT_PERCENT: { value: 100, default: 100, isDefault: true },

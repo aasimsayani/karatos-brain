@@ -110,6 +110,11 @@ export type LeadInquiry = {
   itemType?: string;
   /** True when a form gave a budget. */
   budget?: boolean;
+  /**
+   * The budget a form stated, in cents: its amount, or the lowest figure of the range it chose (statedBudgetCents).
+   * Absent when it gave none, or a range with no floor ("under $2,000"). A number only, never the customer's words.
+   */
+  budgetCents?: number;
   /** A booking's kind, such as custom_design or appraisal. */
   appointmentKind?: string;
   /** A booking's type name, when it names no person. */
@@ -134,6 +139,53 @@ function inquirySignal(event: EventEnvelope, inquiry: LeadInquiry, observedAt = 
   return [{ ...signalFrom(event, "lead.inquiry", { kind: "lead_inquiry", id: inquiry.recordId }, defined(inquiry)), observedAt }];
 }
 
+/** The most a stated budget is taken at, in cents: $10,000,000, the most a form's amount is kept at. */
+export const STATED_BUDGET_MAX_CENTS = 1_000_000_000;
+
+/**
+ * The lowest dollar figure in a form's budget label, in cents: "$3,000 - $5,000" is 300000, "$2k-$5k" 200000,
+ * "10k+" and "Over $10,000" 1000000. Null with no figure, or when the label sets only a ceiling ("under $2,000",
+ * "up to $1,500", "less than", "below", "<"). Read as plain characters, never by pattern.
+ */
+export function budgetRangeFloorCents(label: string): number | null {
+  const text = label.slice(0, 200).toLowerCase().trim();
+  for (const ceiling of ["under", "up to", "less than", "below", "<", "max", "no more than"]) if (text.startsWith(ceiling)) return null;
+  let lowest: number | null = null;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch < "0" || ch > "9") {
+      i++;
+      continue;
+    }
+    let digits = "";
+    let seenPoint = false;
+    while (i < text.length) {
+      const c = text[i]!;
+      if (c >= "0" && c <= "9") digits += c;
+      else if (c === "," && i + 1 < text.length && text[i + 1]! >= "0" && text[i + 1]! <= "9") {
+        // A thousands separator: skipped.
+      } else if (c === "." && !seenPoint && i + 1 < text.length && text[i + 1]! >= "0" && text[i + 1]! <= "9") {
+        seenPoint = true;
+        digits += c;
+      } else break;
+      i++;
+    }
+    let amount = Number(digits);
+    if (text[i] === "k") amount *= 1_000;
+    else if (text[i] === "m" && (i + 1 >= text.length || text[i + 1]! < "a" || text[i + 1]! > "z")) amount *= 1_000_000;
+    if (Number.isFinite(amount) && (lowest === null || amount < lowest)) lowest = amount;
+  }
+  if (lowest === null || lowest <= 0) return null;
+  return Math.min(STATED_BUDGET_MAX_CENTS, Math.round(lowest * 100));
+}
+
+/** A form's stated budget in cents: its amount (whole dollars), else the floor of its range. Null when it stated none. */
+export function statedBudgetCents(amount: unknown, range: unknown): number | null {
+  if (typeof amount === "number" && Number.isFinite(amount) && amount > 0) return Math.min(STATED_BUDGET_MAX_CENTS, Math.round(amount * 100));
+  return typeof range === "string" ? budgetRangeFloorCents(range) : null;
+}
+
 /** Order statuses that mean money came in: Shopify's paid and part-paid (a deposit). */
 const PAID_ORDER = new Set(["PAID", "PARTIALLY_PAID"]);
 
@@ -155,6 +207,7 @@ export const leadDeskExtractor = extractor("lead-desk", (event) => {
           formKind: short(p.kind),
           itemType: short(p.itemType),
           budget: p.budgetAmount !== undefined || p.budgetRange !== undefined ? true : undefined,
+          budgetCents: statedBudgetCents(p.budgetAmount, p.budgetRange) ?? undefined,
         }) as LeadInquiry,
       );
     }
