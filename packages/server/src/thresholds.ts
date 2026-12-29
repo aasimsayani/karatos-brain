@@ -57,6 +57,8 @@ import {
   FUNNEL_DROP_ALERT_PERCENT,
   FUNNEL_DROP_ALERT_PERCENT_RANGE,
   FUNNEL_MIN_ENTRIES,
+  QUALITY_LEAD_MIN_CENTS,
+  QUALITY_LEAD_MIN_CENTS_RANGE,
   PRICE_CATALOG_TYPES,
   PRICE_SALES_DAYS,
   PRICE_SUPPLIER_TYPES,
@@ -135,6 +137,7 @@ export const CALIBRATED_SETTINGS = [
   "PAIRING_MIN_ORDERS",
   "PAIRING_WINDOW_DAYS",
   "FUNNEL_DROP_ALERT_PERCENT",
+  "QUALITY_LEAD_MIN_CENTS",
   "PRICE_TARGET_MARGIN_PERCENT",
   "MONEY_RESULT_DAYS",
   "RETURN_RATE_ALERT_PERCENT",
@@ -217,6 +220,10 @@ export interface ThresholdSettings {
    * are the instants they span), for FUNNEL_DROP_ALERT_PERCENT. Absent: none.
    */
   funnelWeeklyDrops?: (fromDay: string, toDay: string, from: string, to: string) => Promise<readonly number[]>;
+  /** QUALITY_LEAD_MIN_CENTS. Absent: 300000. */
+  qualityLeadMinCents?: number;
+  /** Each custom deal's won value, in cents, for deals won (deposited) from `from` to `to`, for QUALITY_LEAD_MIN_CENTS. Absent: none. */
+  wonDealValues?: (from: string, to: string) => Promise<readonly number[]>;
   /** PRICE_TARGET_MARGIN_PERCENT. Absent: 50. */
   priceTargetMarginPercent?: number;
   /** MONEY_RESULT_DAYS. Absent: 14. */
@@ -799,6 +806,8 @@ export interface ThresholdInput {
   moneyResultLags?: readonly number[];
   /** Each website funnel step's week-over-week drop in percent, for FUNNEL_DROP_ALERT_PERCENT. Absent: none. */
   funnelDrops?: readonly number[];
+  /** Won custom deals' values in cents, for QUALITY_LEAD_MIN_CENTS. Absent: none. */
+  wonDealValues?: readonly number[];
   /** Booking events from APPOINTMENT_HISTORY_DAYS before the period to now, for APPOINTMENT_CONVERSION_DAYS. Absent: none. */
   appointmentEvents?: readonly StoredEvent[];
   /** Campaign sends (Mailchimp campaigns and audience members, Attentive messages) from before the period to now, for AUDIENCE_COOLDOWN_DAYS. Absent: none. */
@@ -1287,6 +1296,27 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // The store's own won custom deals: a quality line at the low tenth of them counts a lead budgeting what nine in ten
+  // of the store's wins came to, so a lead that looks like a typical win is quality and one far below isn't.
+  const won = [...(input.wonDealValues ?? [])];
+  suggestions.push(
+    suggestion({
+      setting: "QUALITY_LEAD_MIN_CENTS",
+      unit: "cents",
+      current: settings.qualityLeadMinCents ?? QUALITY_LEAD_MIN_CENTS,
+      sample: won,
+      judged: won,
+      // A won deal at or above the line would have counted as a quality lead on its value.
+      raises: (cents, limit) => cents >= limit,
+      suggest: (p10) => clamp(Math.floor(p10 / 10_000) * 10_000, QUALITY_LEAD_MIN_CENTS_RANGE),
+      tail: "low",
+      shown: (n) => Math.round(n),
+      what: "won custom deals whose value would count as a quality lead",
+      basis: `The won value (the order's amount, else the accepted quote's) of each custom deal whose deposit came in during the period; a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, rounded down to $100, from ${QUALITY_LEAD_MIN_CENTS_RANGE.min} to ${QUALITY_LEAD_MIN_CENTS_RANGE.max} cents, so a custom lead budgeting or quoted at what nine in ten of the store's own wins came to counts as quality.`,
+      tooFew: "won custom deals",
+    }),
+  );
+
   // The store's own sold margins: a target under nine in ten of them flags only the pieces priced thinner than the store
   // usually sells, so the suggestion is the 10th percentile.
   const margins = soldMargins({ catalog: input.costEvents ?? [], suppliers: input.costEvents ?? [], sales: input.saleEvents ?? [], timeZone: period.timeZone, from: period.from, to: period.to });
@@ -1420,6 +1450,7 @@ export async function readThresholdSuggestions(
     costEvents: costs.filter((e) => e.organizationId === organizationId),
     giftCardDays: daysToFirstRedemption(giftCardSales.filter((e) => e.organizationId === organizationId), own(giftCardSignals), period.from, new Date(Date.parse(period.to) + 1).toISOString(), now, timeZone),
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
+    wonDealValues: settings.wonDealValues ? await settings.wonDealValues(period.from, period.to) : [],
     funnelDrops: settings.funnelWeeklyDrops ? await settings.funnelWeeklyDrops(period.startDay, addDays(period.endDay, -1), period.from, period.to) : [],
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),
     firstSaleDay: first[0] ? localDay(Date.parse(first[0].occurredAt), timeZone) : null,

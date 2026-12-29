@@ -262,7 +262,7 @@ describe("main: the retail rules' day limits", () => {
 // on the support status. Kept apart like the block above: these settings are set while the file is collected, and this
 // test runs after both above, on the port and keys they set.
 describe("main: clienteling, buying and finance day limits", () => {
-  Object.assign(process.env, { MISSED_CALL_DAYS: "14", VIP_LAPSED_DAYS: "200", OCCASION_LEAD_DAYS: "30", MEMO_WARNING_DAYS: "21", INVOICE_OVERDUE_DAYS: "45", CASH_DEPOSIT_LAG_DAYS: "5", FUNNEL_DROP_ALERT_PERCENT: "30" });
+  Object.assign(process.env, { MISSED_CALL_DAYS: "14", VIP_LAPSED_DAYS: "200", OCCASION_LEAD_DAYS: "30", MEMO_WARNING_DAYS: "21", INVOICE_OVERDUE_DAYS: "45", CASH_DEPOSIT_LAG_DAYS: "5", FUNNEL_DROP_ALERT_PERCENT: "30", STORE_GOALS: "web_sales_per_day=1..5; online_revenue_per_month=25000", QUALITY_LEAD_MIN_CENTS: "500000" });
 
   it("runs the missed-calls rule with its window, lists every limit for support, and threshold suggestions report them", async () => {
     await import("../src/main.js");
@@ -319,6 +319,8 @@ describe("main: clienteling, buying and finance day limits", () => {
       PAIRING_MIN_ORDERS: tuned(5, 5),
       PAIRING_WINDOW_DAYS: tuned(365, 365),
       FUNNEL_DROP_ALERT_PERCENT: tuned(30, 25),
+      STORE_GOALS: { value: { web_sales_per_day: 1, "web_sales_per_day.high": 5, online_revenue_per_month: 2_500_000 }, default: {}, isDefault: false },
+      QUALITY_LEAD_MIN_CENTS: tuned(500_000, 300_000),
       PRICE_TARGET_MARGIN_PERCENT: tuned(50, 50),
       MONEY_RESULT_DAYS: tuned(14, 14),
       RETURN_RATE_ALERT_PERCENT: tuned(100, 100),
@@ -347,7 +349,7 @@ describe("main: clienteling, buying and finance day limits", () => {
     const suggestions = await fetch(`${base}/v1/thresholds/suggestions?days=30`, { headers: instance });
     const { thresholds } = (await suggestions.json()) as { thresholds: { suggestions: { setting: string; current: number }[] } };
     const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.setting, s.current]));
-    expect(current).toMatchObject({ VIP_LAPSED_DAYS: 200, INVOICE_OVERDUE_DAYS: 45, CASH_DEPOSIT_LAG_DAYS: 5, SALES_PACE_ALERT_PERCENT: 40, FUNNEL_DROP_ALERT_PERCENT: 30 });
+    expect(current).toMatchObject({ VIP_LAPSED_DAYS: 200, INVOICE_OVERDUE_DAYS: 45, CASH_DEPOSIT_LAG_DAYS: 5, SALES_PACE_ALERT_PERCENT: 40, FUNNEL_DROP_ALERT_PERCENT: 30, QUALITY_LEAD_MIN_CENTS: 500_000 });
   });
 });
 

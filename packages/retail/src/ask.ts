@@ -14,6 +14,7 @@ import { APPOINTMENT_EVENT_TYPES, appointmentActionsText, appointmentDeskLine, a
 import { asksAudiences, audiencesWithoutMembers, type Audiences } from "./audiences.js";
 import { asksSeasonPlan, seasonFacts, SEASON_SALE_TYPES, type SeasonPlan } from "./season-plan.js";
 import { asksPairings, pairingFacts, PAIRING_SALE_TYPES, type Pairings } from "./pairings.js";
+import { asksStoreGoals, storeGoalsFacts, GOAL_SALE_TYPES, type StoreGoalsReport } from "./store-goals.js";
 import { asksSiteFunnel, siteFunnelFacts, FUNNEL_ANALYTICS_TYPES, FUNNEL_CHECKOUT_TYPES, FUNNEL_SALE_TYPES, type SiteFunnel } from "./site-funnel.js";
 import { asksPriceCheck, priceCheckFacts, PRICE_CATALOG_TYPES, PRICE_METAL_TYPES, type PriceCheck } from "./price-check.js";
 import { asksReturns, returnsAnswerText, returnsFacts, returnsWithoutCustomers, type ReturnsDesk } from "./returns-desk.js";
@@ -59,7 +60,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "money_results" | "appointments" | "audiences" | "season_plan" | "pairings" | "site_funnel" | "price_check" | "gift_cards" | "returns" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "money_results" | "appointments" | "audiences" | "season_plan" | "pairings" | "site_funnel" | "store_goals" | "price_check" | "gift_cards" | "returns" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -83,6 +84,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "season_plan", example: "Are we ready for Valentine's?", answers: "the season plan: the next retail jewelry peak (Valentine's Day, Mother's Day, graduation, Black Friday to Cyber Monday, the holidays, the engagement season, or one of the store's own), the days to go and the last day to ship, last year's same window by category and SKU with its lift, whether last season's top movers are in stock and live online, ads then and now, the planned revenue with its formula, and a dated checklist (\"what should we stock for Mother's Day?\"). KaratOS orders, lists and sends nothing" },
   { intent: "pairings", example: "What sells with this pendant?", answers: "pairings: the pieces and categories bought together in one visit over PAIRING_WINDOW_DAYS, with support, confidence and lift (only pairs with PAIRING_MIN_ORDERS or more visits together and a lift of 1.5 or more), what the same customer buys next and how many days later (a ring then a band, a pendant then earrings), the cross-sells to show on each piece's page with what they are worth, a top pair's partner out of stock, and the customers ready for the next piece (\"what should we cross-sell?\"). KaratOS lists and sends nothing" },
   { intent: "site_funnel", example: "Where are we losing online shoppers?", answers: "the website funnel: sessions, product views, adds to cart, checkouts started and purchases over the last 7, 28 and 90 days against the period before, each step's conversion, splits by device, channel, source and landing page (from Google Analytics) and by product, and the fixes worth the most: the biggest drop against the store's own past (FUNNEL_DROP_ALERT_PERCENT), a step below the planning benchmark, pieces with many views and few carts, mobile far below desktop at checkout, a channel with sessions and no carts and a landing page with a high exit rate, each valued at sessions × (the better rate − the current rate) × the average order (\"why aren't website visitors buying?\"). KaratOS changes nothing on the website" },
+  { intent: "store_goals", example: "Are we on track?", answers: "store goals: each goal set in STORE_GOALS (website and store sales a day, week or month, revenue and online revenue, custom leads and quality custom leads a week, custom deals won a month, average order value, repeat-customer share) with today, this week and this month so far, the pace to the period's end with its formula, the four periods before and the streak met, met, on pace, behind or not connected, the gap in units and dollars, and the existing money list, website funnel, lead desk and marketing return items that feed it (\"how many quality leads this week?\"). KaratOS sends nothing" },
   { intent: "price_check", example: "Are any pieces underpriced?", answers: "the price check: each piece for sale against its metal value today (weight × purity × spot), its known cost and the price at PRICE_TARGET_MARGIN_PERCENT, flagging pieces under their metal value × 1.25, under the target margin, or whose metal has risen 5% or more since their price last changed, each with the corrected price and the margin it recovers on the forecast units; pieces that sell well with margin room; and pieces priced well above similar pieces that haven't sold in 90 days, with a price to review (never under cost) (\"do we need to reprice for gold?\"). Weights, karats and costs not on record are \"not known\". KaratOS changes no price" },
   { intent: "custom_funnel", example: "How are custom deals converting?", answers: "the custom deal funnel: custom inquiries to quotes, accepted, deposited and delivered over the last 30 and 90 days, with conversion, median days between steps, average quote, deposit share, conversion by source and won value, and the quotes and deals to follow up, each with an expected value" },
   { intent: "review_desk", example: "How are our reviews?", answers: "the review desk: reviews on Google and the website over the last 30 and 90 days against the period before, per platform and overall, with the average rating and its trend, the share of 1 and 2 star reviews, the median time to reply, reviews still unanswered and reviews per 100 orders, then the reviews to reply to and the happy customers to ask for one (\"who should we ask for a review?\")" },
@@ -115,6 +117,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   season_plan: SEASON_SALE_TYPES,
   pairings: PAIRING_SALE_TYPES,
   site_funnel: [...FUNNEL_ANALYTICS_TYPES, ...FUNNEL_CHECKOUT_TYPES, ...FUNNEL_SALE_TYPES],
+  store_goals: [...GOAL_SALE_TYPES, "forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked", "custom_quote.sent", "custom_order.created"],
   price_check: [...PRICE_CATALOG_TYPES, ...PRICE_METAL_TYPES],
   returns: ["sale.returned", "sale.completed"],
   gift_cards: ["sale.completed"],
@@ -243,6 +246,10 @@ export function fileSearchText(question: string): string {
 }
 
 function intentOf(text: string): AskIntent | null {
+  // "Are we on track?", "are we hitting our goals?" and "how many quality leads this week?" are about the store's goals,
+  // before everything else that names sales, pace ("on track") or leads, unless the question asks whether something is
+  // syncing. "On track" with a period named ("are we on track this week") stays with sales pace (asksStoreGoals).
+  if (asksStoreGoals(text) && !INTENT_WORDS[0]![1].test(text)) return "store_goals";
   // "What did the money list bring in?" and "is KaratOS working?" are about money list results, before the money list
   // itself (which the words "money list" name) and the words that name sales, unless the question asks about syncing.
   if (asksMoneyResults(text) && !INTENT_WORDS[0]![1].test(text)) return "money_results";
@@ -485,6 +492,8 @@ export interface AskData {
   pairings?: Pairings;
   /** For site_funnel: the website funnel as of now. Absent when the instance has none. */
   siteFunnel?: SiteFunnel;
+  /** For store_goals: the goals as of now. Absent when the instance has none. */
+  storeGoals?: StoreGoalsReport;
   /** For price_check: each piece's price against its metal value, cost and target margin. Absent when the instance has none. */
   priceCheck?: PriceCheck;
   /** For gift cards: the gift card desk as of now. Absent when the instance has none. */
@@ -570,6 +579,8 @@ export interface AskAnswer {
   pairings?: Pairings;
   /** For site_funnel: the funnel the answer is drawn from. Aggregates only, never a shopper. */
   siteFunnel?: SiteFunnel;
+  /** For store_goals: the goals the answer is drawn from. Counts, dollars and lead ids, never a customer. */
+  storeGoals?: StoreGoalsReport;
   /** For price_check: the report the answer is drawn from. It names pieces and prices, never a customer. */
   priceCheck?: PriceCheck;
   /** For gift cards: the desk the answer is drawn from, without holder or card references: an answer can be passed on. */
@@ -1164,6 +1175,15 @@ function answerPairings(question: string, data: AskData, period: AskPeriod | und
   return { ...answer, pairings: report, facts: pairingFacts(report), text: [report.text, ...answer.notes].join("\n") };
 }
 
+function answerStoreGoals(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "store_goals", "answered"), ...(period ? { period } : {}) };
+  const report = data.storeGoals;
+  if (!report) return { ...answer, status: "no_data", text: "Store goals aren't set up on this instance." };
+  if (report.status === "no_goals") return { ...answer, status: "no_data", storeGoals: report, text: report.text };
+  if (period) answer.notes.push(`Each goal is read over its own period (today, this week or this month so far); the period asked about (${period.label}) doesn't narrow it.`);
+  return { ...answer, storeGoals: report, facts: storeGoalsFacts(report), text: [report.text, ...answer.notes].join("\n") };
+}
+
 function answerSiteFunnel(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
   const answer = { ...base(question, data, "site_funnel", "answered"), ...(period ? { period } : {}) };
   const report = data.siteFunnel;
@@ -1299,6 +1319,7 @@ function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent
   if (intent === "season_plan") return answerSeasonPlan(question, data, period);
   if (intent === "pairings") return answerPairings(question, data, period);
   if (intent === "site_funnel") return answerSiteFunnel(question, data, period);
+  if (intent === "store_goals") return answerStoreGoals(question, data, period);
   if (intent === "price_check") return answerPriceCheck(question, data, period);
   if (intent === "returns") return answerReturns(question, data, period);
   if (intent === "gift_cards") return answerGiftCards(question, data, period);
