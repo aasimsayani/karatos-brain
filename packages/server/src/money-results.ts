@@ -135,6 +135,17 @@ export function createMoneyResults(options: MoneyResultsOptions) {
       return moneyResultLags({ records, actions, outcomes: readMoneyOutcomes({ sales, signals, events }), now: at.toISOString(), from, to, customerOf: (ref) => links.find(ref) });
     },
     /**
+     * For the year review: every record shown or marked done since `from` (records older than the lookback keep the
+     * status they settled with), the recent ones settled as of now first.
+     */
+    async recordsSince(from: string): Promise<MoneyResultRecord[]> {
+      const { records } = await settled(now());
+      const older = Date.parse(from) < Date.parse(since(now())) ? await options.store.listResults(org, from) : [];
+      const fresh = new Map(records.map((r) => [r.opportunityId, r]));
+      for (const r of older) if (!fresh.has(r.opportunityId)) fresh.set(r.opportunityId, r);
+      return [...fresh.values()];
+    },
+    /**
      * For the value report: what entries marked done in [from, to) brought in, settled as of now. Collected money is
      * what the times-back figure compares with what the owner pays.
      */

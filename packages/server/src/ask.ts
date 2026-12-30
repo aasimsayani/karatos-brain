@@ -34,6 +34,7 @@ import {
   type ReturnsDesk,
   type GiftCardDesk,
   type MoneyResults,
+  type YearReview,
 } from "@karatos/retail";
 import type { BriefSources } from "./brief.js";
 import { readMarketingReturn } from "./marketing-return.js";
@@ -90,6 +91,8 @@ export interface AskSources extends BriefSources {
   giftCardsReport?: () => Promise<GiftCardDesk>;
   /** Money list results as of now, for "what did the money list bring in?". Absent: the answer says there are none. */
   moneyResultsReport?: () => Promise<MoneyResults>;
+  /** The year review of the period a question names, for "how was our year?". Absent: the answer says there is none. */
+  yearReviewReport?: (question: string) => Promise<YearReview>;
 }
 
 /** Most events whose system is looked up to cite the findings in one answer. */
@@ -157,6 +160,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "custom_funnel") {
     const customFunnel = sources.customFunnelReport ? await sources.customFunnelReport() : undefined;
     return answerQuestion(question, route, { ...data, ...(customFunnel ? { customFunnel } : {}) });
+  }
+  if (intent === "year_review") {
+    const yearReview = sources.yearReviewReport ? await sources.yearReviewReport(question) : undefined;
+    return answerQuestion(question, route, { ...data, ...(yearReview ? { yearReview } : {}) });
   }
   if (intent === "money_results") {
     const moneyResults = sources.moneyResultsReport ? await sources.moneyResultsReport() : undefined;

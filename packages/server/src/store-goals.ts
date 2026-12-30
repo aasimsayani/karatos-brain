@@ -7,6 +7,8 @@ import {
   dayBounds,
   storeGoalsSettings,
   storeGoalsSummary,
+  storeGoalsOverPeriod,
+  type GoalOverPeriod,
   GOAL_MAX_EVENTS,
   GOAL_REPEAT_HISTORY_DAYS,
   GOAL_SALE_TYPES,
@@ -127,6 +129,34 @@ export function createStoreGoals(options: StoreGoalsOptions) {
       if (!options.goals.length) return null;
       const end = Math.min(now().getTime(), Date.parse(dayBounds(date, options.timeZone).to) - 1);
       return briefStoreGoals(await report(new Date(end), false));
+    },
+    /**
+     * Every goal over the store days fromDay through toDay (the year review): its whole periods inside them, how many
+     * were met and the longest run. Empty with no goals set.
+     */
+    async overPeriod(fromDay: string, toDay: string): Promise<GoalOverPeriod[]> {
+      if (!options.goals.length) return [];
+      const at = now();
+      const start = Date.parse(dayBounds(fromDay, options.timeZone).from) - (repeat ? GOAL_REPEAT_HISTORY_DAYS : 7) * DAY_MS;
+      const salesFrom = new Date(start).toISOString();
+      const end = Math.min(at.getTime() + 1, Date.parse(dayBounds(toDay, options.timeZone).to));
+      const [events, identities, inquiries, leads, deals, coverage] = await Promise.all([
+        options.memory.eventsBetween(org, GOAL_SALE_TYPES, salesFrom, new Date(end).toISOString(), GOAL_MAX_EVENTS + 1),
+        options.memory.recentSignals(org, GOAL_MAX_EVENTS, ["customer.identity", "customer.touch"]),
+        options.memory.recentSignals(org, GOAL_MAX_EVENTS, ["lead.inquiry"]),
+        options.leads ? options.leads() : Promise.resolve(null),
+        options.deals ? options.deals() : Promise.resolve(null),
+        options.coverage ? options.coverage().catch(() => null) : Promise.resolve(null),
+      ]);
+      const links = customerLinks(identities);
+      const feeds: Partial<Record<FeedId, FeedCoverage>> | undefined = coverage ? Object.fromEntries(GOAL_FEEDS.map((f) => [f, coverage.feeds[f]])) : undefined;
+      // A sales goal's periods are judged from the first sale on record, not before.
+      const first = events.length ? events.reduce((min, e) => (e.occurredAt < min ? e.occurredAt : min), events[0]!.occurredAt) : at.toISOString();
+      return storeGoalsOverPeriod(
+        { organizationId: org, timeZone: options.timeZone, now: at.toISOString(), goals: options.goals, settings, sales: { events: events.slice(0, GOAL_MAX_EVENTS), truncated: events.length > GOAL_MAX_EVENTS }, salesFrom: first, customerOf: (ref) => links.find(ref), leads, inquiries, deals, ...(feeds ? { coverage: feeds } : {}) },
+        fromDay,
+        toDay,
+      );
     },
     /** Each custom deal's won value, in cents, for deals whose deposit came in from `from` to `to`, for QUALITY_LEAD_MIN_CENTS. */
     async wonDealValues(from: string, to: string): Promise<number[]> {

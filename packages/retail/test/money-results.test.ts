@@ -17,6 +17,7 @@ import {
   MONEY_RESULT_RULES,
   MONEY_SOURCES,
   moneyResultLags,
+  moneyResultPeriod,
   readMoneyOutcomes,
   resultNeeds,
   routeQuestion,
@@ -611,5 +612,33 @@ describe("money list results: the brief, ask and Slack", () => {
     expect(answerQuestion("Is KaratOS working?", route, { ...(data as object), moneyResults: empty } as never)).toMatchObject({ status: "no_data", text: empty.text });
     const withPeriod = answerQuestion("What did the money list bring in last week?", { ...route, period: { label: "last week", fromDay: "2026-12-14", toDay: "2026-12-20", from: "", to: "", days: 7 } } as never, { ...(data as object), moneyResults: report } as never);
     expect(withPeriod.text).toContain("the period asked about (last week) doesn't change them");
+  });
+});
+
+describe("money list results over any period, for the year review", () => {
+  const conv = (daysAgo: number, cents: number, money: "collected" | "booked") => ({ status: "converted" as const, outcome: { kind: "sale", ref: `order:p${daysAgo}`, at: ago(daysAgo), cents, money }, settledAt: ago(daysAgo) });
+
+  it("tallies the entries marked done in it against those shown in it and never marked done", () => {
+    const records = [
+      rec("abandoned_checkout", "order", "shopify:checkout:p1", null, 100, { doneAt: ago(99), ...conv(95, 40_000, "collected") }),
+      rec("lead_follow_up", "lead", "lead_p2", null, 80, { doneAt: ago(79), ...conv(70, 150_000, "booked") }),
+      rec("lapsed_customer", "customer", "cust_p3", "cust_p3", 60, { doneAt: ago(59), status: "no_outcome", settledAt: ago(29) }),
+      // Marked done before the period: not in it.
+      rec("abandoned_checkout", "order", "shopify:checkout:p4", null, 200, { doneAt: ago(199), ...conv(190, 99_000, "collected") }),
+      ...[1, 2, 3, 4].map((i) => rec("lapsed_customer", "customer", `cust_b${i}`, `cust_b${i}`, 100 + i, { status: "no_outcome", settledAt: ago(70 + i) })),
+      rec("lapsed_customer", "customer", "cust_b5", "cust_b5", 105, conv(90, 25_000, "collected")),
+    ];
+    const p = moneyResultPeriod(records, ago(120), ago(0));
+    expect(p).toMatchObject({ done: 3, settled: 3, converted: 2, conversionRate: 0.6667, collectedCents: 40_000, bookedCents: 150_000, baseline: { shown: 5, settled: 5, converted: 1, rate: 0.2, enough: true }, liftPoints: 46.7 });
+    expect(p.bySource.map((s) => s.source)).toEqual(["abandoned_checkout", "lead_follow_up", "lapsed_customer"]);
+    expect(p.from).toBe(ago(120));
+    // A period before any was marked done.
+    expect(moneyResultPeriod(records, ago(400), ago(300))).toMatchObject({ done: 0, conversionRate: null, liftPoints: null, bySource: [] });
+  });
+
+  it("needs a start before its end", () => {
+    expect(() => moneyResultPeriod([], ago(0), ago(1))).toThrow(RangeError);
+    expect(() => moneyResultPeriod([], ago(1), ago(1))).toThrow(RangeError);
+    expect(() => moneyResultPeriod([], "not a time", ago(1))).toThrow(RangeError);
   });
 });

@@ -76,15 +76,28 @@ function add(totals: ValueTotals, kind: Impact["kind"], cents: number) {
 }
 
 /** The latest of each recommendation's records up to `to`, by their own time. */
-function latest<T extends { recommendationId: string; recordedAt: string }>(records: T[], to: number): Map<string, T> {
+function latest<T extends { recommendationId: string; recordedAt: string; measuredDays?: number }>(records: T[], to: number): Map<string, T> {
   const out = new Map<string, T>();
   for (const r of records) {
     const at = Date.parse(r.recordedAt);
     if (!(at < to)) continue;
     const current = out.get(r.recommendationId);
-    if (!current || at >= Date.parse(current.recordedAt)) out.set(r.recommendationId, r);
+    if (!current || supersedes(r, current)) out.set(r.recommendationId, r);
   }
   return out;
+}
+
+/**
+ * Whether `next` replaces `current` as a recommendation's latest record: recorded later, or at the same time and later
+ * in the list. One measuring run records every checkpoint now due at the same time, so at the same time a longer
+ * checkpoint stands over a shorter one, whatever order the store lists them in.
+ */
+export function supersedes(next: { recordedAt: string; measuredDays?: number }, current: { recordedAt: string; measuredDays?: number }): boolean {
+  const a = Date.parse(next.recordedAt);
+  const b = Date.parse(current.recordedAt);
+  if (a !== b) return a > b;
+  if (next.measuredDays !== undefined && current.measuredDays !== undefined) return next.measuredDays >= current.measuredDays;
+  return true;
 }
 
 /**

@@ -1044,6 +1044,103 @@ export function buildStoreGoals(input: StoreGoalsInput): StoreGoalsReport {
   return { ...base, status: "ok", goals, partial: input.sales.truncated, notes, text: [head, ...goals.map((g) => g.text), ...notes].join("\n\n") };
 }
 
+/** One goal over a longer period (a year, a quarter or a month): its whole periods inside it, how many were met, and the longest run met. */
+export interface GoalOverPeriod {
+  metric: StoreGoalMetric;
+  label: string;
+  unit: GoalUnit;
+  period: GoalPeriod;
+  target: { low: number; high: number | null; text: string };
+  status: "ok" | "not_connected";
+  /** Whole periods of the goal's kind inside the span, over, and on record (a sales goal isn't judged before the sales read start); null when not connected. */
+  periods: number | null;
+  met: number | null;
+  /** met / periods, to four places; null with no period judged. */
+  metShare: number | null;
+  /** The most periods met in a row inside the span, and the last of them; null when not connected. */
+  longestStreak: number | null;
+  longestStreakEnds: string | null;
+  /** The first period judged, when the record starts after the span does. */
+  since: string | null;
+  notConnected?: string;
+  text: string;
+}
+
+/**
+ * Every goal over the store days fromDay through toDay: each whole period of its kind (day, week or month) that starts
+ * on or after fromDay, ends by toDay and is over by `now`, judged met as the goals judge one (at least the low end of
+ * its target), with the count met and the longest run met. A goal nothing feeds is not connected, its figures null,
+ * never 0. Pure.
+ */
+export function storeGoalsOverPeriod(input: StoreGoalsInput, fromDay: string, toDay: string): GoalOverPeriod[] {
+  if (!isTimeZone(input.timeZone)) throw new RangeError("timeZone must be an IANA time zone, such as America/New_York");
+  if (!isDay(fromDay) || !isDay(toDay) || fromDay > toDay) throw new RangeError("fromDay and toDay must be days, the first not after the second");
+  const nowMs = Date.parse(input.now);
+  if (Number.isNaN(nowMs)) throw new RangeError("now must be a time");
+  const settings = storeGoalsSettings(input.settings ?? {});
+  const tz = input.timeZone;
+  const customerOf = input.customerOf ?? ((ref: string) => ref);
+  const seen = new Set<string>();
+  const sales = input.sales.events
+    .flatMap((e) => readSale(e) ?? [])
+    .filter((s) => s.at <= nowMs && !seen.has(s.id) && seen.add(s.id))
+    .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  const firstPurchase = new Map<string, number>();
+  for (const s of sales) if (s.customer !== null && !firstPurchase.has(customerOf(s.customer))) firstPurchase.set(customerOf(s.customer), s.at);
+  const ctx: Context = { sales, firstPurchase, customerOf, leads: (input.leads ?? []).filter((l) => Date.parse(l.firstSeenAt) <= nowMs), inquiries: input.inquiries, deals: input.deals ?? [], minCents: settings.qualityLeadMinCents, qualityCache: new Map() };
+  const salesFromMs = Date.parse(input.salesFrom);
+  const spanEnd = Date.parse(dayBounds(toDay, tz).to);
+  return input.goals.map((g) => {
+    const metric = STORE_GOAL_METRICS[g.metric];
+    const target = { low: g.low, high: g.high, text: targetText(g, metric.unit) };
+    const base = { metric: g.metric, label: metric.label, unit: metric.unit, period: metric.period, target };
+    const word = PERIOD_WORD[metric.period];
+    const notConnected = coverageOf(metric, input.coverage);
+    if (notConnected !== null) {
+      return { ...base, status: "not_connected" as const, periods: null, met: null, metShare: null, longestStreak: null, longestStreakEnds: null, since: null, notConnected, text: `${metric.label} (goal ${target.text} a ${word}): ${notConnected}` };
+    }
+    const bound = metric.feed === "sales" && !Number.isNaN(salesFromMs) ? salesFromMs : -Infinity;
+    let periods = 0;
+    let met = 0;
+    let run = 0;
+    let longest = 0;
+    let longestEnds: string | null = null;
+    let since: string | null = null;
+    let first = periodSpan(metric.period, fromDay, 0, tz);
+    // The first whole period starting on or after fromDay.
+    if (first.from < Date.parse(dayBounds(fromDay, tz).from)) first = nextSpan(metric.period, first, tz);
+    let skipped = false;
+    for (let span = first; span.to <= spanEnd && span.to <= nowMs + 1; span = nextSpan(metric.period, span, tz)) {
+      if (span.from < bound) {
+        skipped = true;
+        continue;
+      }
+      if (skipped && since === null) since = span.label;
+      periods++;
+      if (judge(g, metric, measure(g.metric, ctx, span).value) === true) {
+        met++;
+        run++;
+        if (run > longest) {
+          longest = run;
+          longestEnds = span.label;
+        }
+      } else run = 0;
+    }
+    const metShare = periods ? round4(met / periods) : null;
+    const text = periods
+      ? `${metric.label} (goal ${target.text} a ${word}): met ${met} of ${plural(periods, word)}${since ? ` from the ${since}, when the sales on record start` : ""}; the longest run met was ${plural(longest, word)}${longestEnds ? ` (to ${longestEnds})` : ""}.`
+      : `${metric.label} (goal ${target.text} a ${word}): no whole ${word} in the period has passed with records behind it yet.`;
+    return { ...base, status: "ok" as const, periods, met, metShare, longestStreak: longest, longestStreakEnds: longestEnds, since, text };
+  });
+}
+
+/** The period of a kind right after `span`. */
+function nextSpan(kind: GoalPeriod, span: Span, tz: string): Span {
+  // A span's last instant is on its last day: the period holding the day after it is the next one.
+  const after = addDays(localDay(span.to - 1, tz), 1);
+  return periodSpan(kind, after, 0, tz);
+}
+
 // ---------------------------------------------------------------------------
 // The brief, ask and the agents
 

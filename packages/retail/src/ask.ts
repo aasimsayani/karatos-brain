@@ -17,6 +17,7 @@ import { asksOpenToBuy, otbAnswerText, otbFacts, otbMonthOf, OTB_SALE_TYPES, typ
 import { asksCustomerValue, customerValueFacts, CV_SALE_TYPES, type CustomerValue } from "./customer-value.js";
 import { asksPairings, pairingFacts, PAIRING_SALE_TYPES, type Pairings } from "./pairings.js";
 import { asksStoreGoals, storeGoalsFacts, GOAL_SALE_TYPES, type StoreGoalsReport } from "./store-goals.js";
+import { asksYearReview, yearReviewFacts, YEAR_REVIEW_SALE_TYPES, type YearReview } from "./year-review.js";
 import { asksSiteFunnel, siteFunnelFacts, FUNNEL_ANALYTICS_TYPES, FUNNEL_CHECKOUT_TYPES, FUNNEL_SALE_TYPES, type SiteFunnel } from "./site-funnel.js";
 import { asksPriceCheck, priceCheckFacts, PRICE_CATALOG_TYPES, PRICE_METAL_TYPES, type PriceCheck } from "./price-check.js";
 import { asksReturns, returnsAnswerText, returnsFacts, returnsWithoutCustomers, type ReturnsDesk } from "./returns-desk.js";
@@ -62,7 +63,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "money_results" | "appointments" | "customer_value" | "audiences" | "open_to_buy" | "season_plan" | "pairings" | "site_funnel" | "store_goals" | "price_check" | "gift_cards" | "returns" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "year_review" | "money_results" | "appointments" | "customer_value" | "audiences" | "open_to_buy" | "season_plan" | "pairings" | "site_funnel" | "store_goals" | "price_check" | "gift_cards" | "returns" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -78,6 +79,7 @@ export const ASK_FINDINGS_SHOWN = 10;
 
 /** What the instance can answer, with a question that asks it. Listed when a question isn't understood. */
 export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answers: string }[] = [
+  { intent: "year_review", example: "How was our year?", answers: "the year review: a year, quarter or month (\"how was Q3?\", \"how was 2025?\") against the period before: revenue, orders and the average order online and in the store, the best and worst months, each season peak against the year before, the top and moving pieces and categories, new and returning customers, leads and custom work, marketing return by channel, reviews, returns and gift cards, the goals met, what KaratOS brought in (\"what did KaratOS bring in this year?\": the money list's actions and their measured results, and recommendations' measured results, apart from estimates), and three to five focus points for next year, each from a named rule. KaratOS sends nothing" },
   { intent: "money_results", example: "What did the money list bring in?", answers: "money list results: what the entries marked done on the money list brought in over the last 30 and 90 days against the period before, measured from the store's own sales, payments, invoices, quotes and bookings (\"is KaratOS working?\"), by source, with conversion against entries shown and never marked done, the median days to the outcome, and the sources now valued by their own measured conversion" },
   { intent: "appointments", example: "Who's coming in today?", answers: "the appointment desk: who is coming in today or in the next 7 days and what for, with what the store knows that helps it prepare, and how consultations convert (\"how do consultations convert?\"): bookings, kept, no-shows, cancellations and reschedules over the last 30 and 90 days, conversion to a sale or a quote, the average sale after a consult by type and booking source, and the consults to rebook, follow up and prepare for, each with an expected value" },
   { intent: "gift_cards", example: "How are gift cards doing?", answers: "the gift card desk: gift cards sold by month and channel, with the holiday window called out; the balance outstanding with its age (\"how much gift card balance is outstanding?\"); the share redeemed by the month they were sold; what customers spend above the card on a redemption visit (the median and the total); days to first redemption; the cards still unredeemed after GIFT_CARD_NUDGE_DAYS; and what nudging them is worth, with its formula. Outstanding balances are a liability, and escheat rules vary by state (information only). KaratOS never issues, adjusts or sends anything" },
@@ -115,6 +117,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
  * instance that has none of them is told nothing has synced for it.
  */
 export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
+  year_review: YEAR_REVIEW_SALE_TYPES,
   money_results: [...MONEY_SALE_TYPES, ...MONEY_RESULT_EVENT_TYPES],
   appointments: APPOINTMENT_EVENT_TYPES,
   audiences: ["sale.completed", "repair.received", "checkout.abandoned"],
@@ -260,6 +263,9 @@ function intentOf(text: string): AskIntent | null {
   if (asksStoreGoals(text) && !asksOpenToBuy(text) && !INTENT_WORDS[0]![1].test(text)) return "store_goals";
   // "What did the money list bring in?" and "is KaratOS working?" are about money list results, before the money list
   // itself (which the words "money list" name) and the words that name sales, unless the question asks about syncing.
+  // "How was our year?" and "what did KaratOS bring in this year?" are the year review's, before money list results (which
+  // "KaratOS bring in" names with no period) and the words that name sales, unless the question asks about syncing.
+  if (asksYearReview(text) && !INTENT_WORDS[0]![1].test(text)) return "year_review";
   if (asksMoneyResults(text) && !INTENT_WORDS[0]![1].test(text)) return "money_results";
   // "Who's coming in today?" and "how do consultations convert?" are about the appointment desk, before the custom deal
   // funnel and the words that name sales or to-dos, unless the question asks whether something is syncing or names leads.
@@ -445,6 +451,8 @@ export function routeQuestion(question: string, clock: AskClock): AskRoute {
   if (!intent) return { kind: "unsupported" };
   // Open to buy plans the months ahead: "for February" names the month to plan, not a past period to read.
   if (intent === "open_to_buy") return { kind: "intent", intent };
+  // The review reads the year or quarter a question names itself ("last quarter", "2025"): not a span of days.
+  if (intent === "year_review") return { kind: "intent", intent };
   if (period && "problem" in period) return { kind: "unclear_period", problem: period.problem };
   if (period) return { kind: "intent", intent, period };
   if (intent !== "sales") return { kind: "intent", intent };
@@ -516,6 +524,8 @@ export interface AskData {
   siteFunnel?: SiteFunnel;
   /** For store_goals: the goals as of now. Absent when the instance has none. */
   storeGoals?: StoreGoalsReport;
+  /** For year_review: the review of the period the question names, or the default. Absent when the instance has none. */
+  yearReview?: YearReview;
   /** For price_check: each piece's price against its metal value, cost and target margin. Absent when the instance has none. */
   priceCheck?: PriceCheck;
   /** For gift cards: the gift card desk as of now. Absent when the instance has none. */
@@ -607,6 +617,8 @@ export interface AskAnswer {
   siteFunnel?: SiteFunnel;
   /** For store_goals: the goals the answer is drawn from. Counts, dollars and lead ids, never a customer. */
   storeGoals?: StoreGoalsReport;
+  /** For year_review: the review the answer is drawn from. Counts and dollars by piece, channel and source, never a customer. */
+  yearReview?: YearReview;
   /** For price_check: the report the answer is drawn from. It names pieces and prices, never a customer. */
   priceCheck?: PriceCheck;
   /** For gift cards: the desk the answer is drawn from, without holder or card references: an answer can be passed on. */
@@ -1228,6 +1240,13 @@ function answerStoreGoals(question: string, data: AskData, period: AskPeriod | u
   return { ...answer, storeGoals: report, facts: storeGoalsFacts(report), text: [report.text, ...answer.notes].join("\n") };
 }
 
+function answerYearReview(question: string, data: AskData): AskAnswer {
+  const answer = base(question, data, "year_review", "answered");
+  const review = data.yearReview;
+  if (!review) return { ...answer, status: "no_data", text: "The year review isn't set up on this instance." };
+  return { ...answer, yearReview: review, facts: yearReviewFacts(review), text: review.text };
+}
+
 function answerSiteFunnel(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
   const answer = { ...base(question, data, "site_funnel", "answered"), ...(period ? { period } : {}) };
   const report = data.siteFunnel;
@@ -1372,6 +1391,7 @@ function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent
   if (intent === "pairings") return answerPairings(question, data, period);
   if (intent === "site_funnel") return answerSiteFunnel(question, data, period);
   if (intent === "store_goals") return answerStoreGoals(question, data, period);
+  if (intent === "year_review") return answerYearReview(question, data);
   if (intent === "price_check") return answerPriceCheck(question, data, period);
   if (intent === "returns") return answerReturns(question, data, period);
   if (intent === "gift_cards") return answerGiftCards(question, data, period);

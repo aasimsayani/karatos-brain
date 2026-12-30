@@ -4,6 +4,8 @@ The store sets its own goals in one setting, `STORE_GOALS`, and KaratOS shows ea
 
 Source: [`packages/retail/src/store-goals.ts`](../packages/retail/src/store-goals.ts) (the report), [`packages/server/src/store-goals.ts`](../packages/server/src/store-goals.ts) (the reads).
 
+The [year review](year-review.md) reads every goal over a year, a quarter or a month: the whole periods of its kind in it that are over, how many were met, and the longest run met.
+
 ## Setting goals
 
 `STORE_GOALS` holds one goal per metric, separated by semicolons. Each is `metric=target` or `metric=low..high`:

@@ -131,6 +131,20 @@ describe("valueReport", () => {
     expect(r.awaiting.count).toBe(0);
   });
 
+  it("lets the longest checkpoint stand among results one measuring run recorded at the same instant, in any order", () => {
+    const at = "2026-10-20T00:00:00Z";
+    const m = (cents: number, measuredDays: 30 | 60 | 90) => result("a", cents, at, { source: "measured", measuredDays });
+    for (const order of [[m(0, 30), m(900, 60), m(900, 90)], [m(900, 90), m(0, 30), m(900, 60)], [m(900, 60), m(900, 90), m(0, 30)]]) {
+      const r = report([rec("a", "2026-10-02T00:00:00Z", impact("makes", 100))], [word("a", "accepted", "2026-10-02T00:00:00Z")], order);
+      expect(r.returned.cents.total).toBe(900);
+    }
+    // A shorter checkpoint recorded later still replaces a longer one, and without checkpoints the later in the list wins.
+    const later = report([rec("a", "2026-10-02T00:00:00Z")], [], [m(900, 90), result("a", 100, "2026-10-21T00:00:00Z", { source: "measured", measuredDays: 30 })]);
+    expect(later.returned.cents.total).toBe(100);
+    const reported = report([rec("a", "2026-10-02T00:00:00Z")], [], [result("a", 100, at), result("a", 200, at)]);
+    expect(reported.returned.cents.total).toBe(200);
+  });
+
   it("counts a result under its own kind, which may differ from the estimate's", () => {
     const r = report([rec("a", "2026-10-02T00:00:00Z", impact("makes", 100))], [], [result("a", 300, "2026-10-10T00:00:00Z", { kind: "protects", source: "measured" })]);
     expect(r.returned.cents).toEqual(totals(0, 0, 300));

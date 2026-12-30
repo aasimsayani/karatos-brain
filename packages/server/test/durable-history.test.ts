@@ -18,6 +18,7 @@ import {
   createSiteFunnel,
   createLeadDesk,
   createStoreGoals,
+  createYearReview,
   createReturnsDesk,
   createGiftCardDesk,
   createReviewDesk,
@@ -223,6 +224,24 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       "store goals brief 2026-12-17": json(await goals.brief("2026-12-17")),
       "store goals calibration": json(await goals.wonDealValues("2026-01-01T00:00:00.000Z", NOW)),
       "ask Are we on track?": json(await readAnswer({ ...d.sources, storeGoalsReport: async () => report }, "Are we on track?")),
+    };
+  }),
+  // The year review reads three years and two periods of completed sales (channel, customer, lines), the catalog, a
+  // year of reviews, returns, gift cards and ad, analytics and email rows, the lead desk's leads, the custom funnel's
+  // deals, STORE_GOALS over the period and open to buy's plan. Every figure in it must last.
+  group("year review", async (d, memory) => {
+    const leadDesk = createLeadDesk({ memory, store: new InMemoryLeadStore(), organizationId: ORG, now: d.now, log: () => undefined });
+    const funnel = createCustomFunnel({ memory, store: new InMemoryCustomDealStore(), organizationId: ORG, timeZone: TZ, now: d.now, log: () => undefined, leads: () => leadDesk.refresh() });
+    const goals = createStoreGoals({ ...d.sources, goals: parseStoreGoals("store_sales_per_week=2; web_sales_per_day=1; revenue_per_month=20000; repeat_customer_share=30"), leads: () => leadDesk.refresh(), deals: () => funnel.deals(), log: () => undefined });
+    const review = createYearReview({ ...d.sources, calendar: d.season.calendar, storeHours: SETTINGS.storeHours!, leads: () => leadDesk.refresh(), deals: () => funnel.deals(), goals: (from, to) => goals.overPeriod(from, to), openToBuy: () => d.openToBuy.report(), log: () => undefined });
+    return {
+      "year review": json(await review.report(null)),
+      "year review 2025": json(await review.report("2025")),
+      "year review 2026-Q3": json(await review.report("2026-Q3")),
+      "year review 2026-11": json(await review.report("2026-11")),
+      "year review markdown": await review.markdown("2026-Q4"),
+      "year review brief 2026-12-31": json(await review.brief("2026-12-31")),
+      "ask How was our year?": json(await readAnswer({ ...d.sources, yearReviewReport: (q: string) => review.forQuestion(q) }, "How was our year?")),
     };
   }),
   group("price check", async (d) => {
@@ -537,6 +556,44 @@ describe("durable history: reports give the same answer after retention clears p
       expect(moneyResults.last90.current.converted).toBeGreaterThan(0);
       expect(moneyResults.last90.current.collectedCents).toBeGreaterThan(0);
       expect(moneyResults.last90.current.baseline.shown).toBeGreaterThan(0);
+      // The year review has something to lose: two years of sales by channel, piece and customer, the leads and custom
+      // deals, reviews, returns, gift cards and ad spend, the goals over the year and the season peaks.
+      const review = JSON.parse(before["year review"]!) as {
+        sales: { status: string; current: { orders: number; revenueCents: number; online: { orders: number }; store: { orders: number } }; previous: { orders: number } | null; previousSince: string | null; pieces: { top: unknown[]; grew: unknown[] }; categories: { top: unknown[] } };
+        customers: { status: string; returningCustomers: number; repeatCustomers: number };
+        leads: { status: string; leads: number; custom: { inquiries: number; biggestLeak: { from: string; to: string } | null } };
+        marketing: { status: string; spendCents: number; bestChannel: { channel: string } | null };
+        service: { reviews: { gained: number }; returns: { returns: number; saved: number }; giftCards: { sold: number; redemptions: number } };
+        goals: { status: string; goals: { status: string; periods: number | null }[] };
+        focus: { points: { rule: string }[] };
+      };
+      expect(review.sales.status).toBe("ok");
+      expect(review.sales.current.online.orders).toBeGreaterThan(0);
+      expect(review.sales.current.store.orders).toBeGreaterThan(0);
+      // The sales on record start in August 2025, partway into the same days of 2025, and the review says so.
+      expect(review.sales.previous!.orders).toBeGreaterThan(0);
+      expect(review.sales.previousSince).toBe("2025-08-05");
+      expect(review.sales.pieces.top.length).toBeGreaterThan(0);
+      expect(review.sales.pieces.grew.length).toBeGreaterThan(0);
+      expect(review.customers.returningCustomers).toBeGreaterThan(0);
+      expect(review.customers.repeatCustomers).toBeGreaterThan(0);
+      expect(review.leads.leads).toBeGreaterThan(0);
+      expect(review.leads.custom.biggestLeak).toMatchObject({ from: "quoted", to: "accepted" });
+      expect(review.marketing.spendCents).toBeGreaterThan(0);
+      expect(review.marketing.bestChannel?.channel).toBe("meta_ads");
+      expect(review.service.reviews.gained).toBeGreaterThan(0);
+      expect(review.service.returns.returns).toBeGreaterThan(0);
+      expect(review.service.returns.saved).toBeGreaterThan(0);
+      expect(review.service.giftCards.sold).toBeGreaterThan(0);
+      expect(review.service.giftCards.redemptions).toBeGreaterThan(0);
+      expect(review.goals.goals.map((g) => g.status)).toEqual(["ok", "ok", "ok", "ok"]);
+      expect(review.focus.points.map((p) => p.rule)).toEqual(["custom_funnel_leak", "best_channel", "otb_overbought", "otb_understocked", "goal_missed"]);
+      expect(JSON.parse(before["year review 2025"]!).sales.status).toBe("ok");
+      expect(JSON.parse(before["year review 2026-Q3"]!).sales.current.orders).toBeGreaterThan(0);
+      expect(JSON.parse(before["year review 2026-11"]!).sales.current.orders).toBeGreaterThan(0);
+      expect(before["year review markdown"]).toContain("# Review of Q4 2026");
+      expect(before["year review brief 2026-12-31"]).toContain("Your 2026 review is ready");
+      expect(before["ask How was our year?"]).toContain('"intent":"year_review"');
       const result = await purge(memory, days, DURABLE_FIELDS);
       expect(result!.events).toBeGreaterThan(days === 30 ? posted / 2 : posted * 0.9);
       // Every cleared event of a type a report reads kept its fields.
