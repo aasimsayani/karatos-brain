@@ -86,6 +86,7 @@ When nothing that feeds audiences is connected (the store, point of sale or repa
 - **Ask**: "Who should we email?", "Which customers should we win back?", "who should we text?" and "show our segments" answer with the segments' sizes, values, themes and send windows, never a member. See [ask](ask.md).
 - **Slack agents**: when a request asks who to email, text or win back, the agents get the segments' names, sizes, values, themes and send windows only, never a customer, a reference or a contact detail.
 - **Money list**: one entry for the biggest segment, "Send the X campaign", valued at the segment's value, with a stable id for the week (source `audience_campaign`). See [the money list](money-list.md). [Money list results](money-list-results.md) don't follow it, since it names no one customer; the segment's own [results](#results) measure what its campaigns brought in.
+- **Customer value**: [customer value](customer-value.md) gives the store's customers by tier (new, repeat, VIP, lapsed, with the same lapsed rule) and what each channel's customers are worth over a year, as counts and dollars; the segments here are who to reach.
 
 ## Settings
 

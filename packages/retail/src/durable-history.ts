@@ -18,6 +18,7 @@ import { OTB_CATALOG_TYPES, OTB_ORDER_TYPES, OTB_SALE_TYPES, OTB_SUPPLIER_TYPES 
 import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./returns-desk.js";
 import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
 import { YEAR_REVIEW_EVENT_TYPES } from "./year-review.js";
+import { CV_AD_TYPES, CV_SALE_TYPES } from "./customer-value.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -41,7 +42,8 @@ import { YEAR_REVIEW_EVENT_TYPES } from "./year-review.js";
  * piece's detail metafields and shipping weight), supplier
  * invoice lines (SKU or item number, units and cost only), sales and a year and a week of metal prices,
  * the season plan last year's window around the next peak and its 56-day baseline (sales with their lines and
- * channel, the catalog and stock to place and check each top mover, ad rows and email campaigns), and money list results the orders, deals, reviews, bookings and listings an
+ * channel, the catalog and stock to place and check each top mover, ad rows and email campaigns), customer value four years of
+ * sales (each with its keyed customer reference, channel, total and where its visit came from) and ad rows, and money list results the orders, deals, reviews, bookings and listings an
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
  * won, reviews written and answered, new bookings, listings live and stock).
  *
@@ -82,7 +84,8 @@ const APPOINTMENT_FIELDS: Readonly<Record<string, readonly string[]>> = {
 };
 
 export const DURABLE_FIELDS: KeepPolicy = {
-  // Sales pace, the brief, ask, views, thresholds and marketing return (which credits online orders by attribution).
+  // Sales pace, the brief, ask, views, thresholds, marketing return (which credits online orders by attribution) and
+  // customer value (which follows each keyed customer reference's orders, totals and first visit over four years).
   "sale.completed": ["saleId", "customerId", "channel", "totalCents", SALE_LINE, ATTRIBUTION],
   // The brief, ask and views: what each return refunded.
   // The returns desk: which return, of which order, and the pieces and units that came back. Never its reason's text:
@@ -259,6 +262,8 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...GIFT_CARD_SALE_TYPES,
     ...GIFT_CARD_ORDER_TYPES,
     ...YEAR_REVIEW_EVENT_TYPES,
+    ...CV_SALE_TYPES,
+    ...CV_AD_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

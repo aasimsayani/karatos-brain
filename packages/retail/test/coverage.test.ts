@@ -218,7 +218,7 @@ describe("a set of figures", () => {
   });
 
   it("marks the catalog money list sources as needing both sides", () => {
-    expect([...MONEY_SOURCE_NEEDS_EVERY].sort()).toEqual(["catalog_sold_out_online", "catalog_unlisted"]);
+    expect([...MONEY_SOURCE_NEEDS_EVERY].sort()).toEqual(["catalog_sold_out_online", "catalog_unlisted", "channel_value"]);
     for (const s of MONEY_SOURCE_NEEDS_EVERY) expect(MONEY_SOURCE_GROUPS[s]!.length).toBeGreaterThan(1);
   });
 

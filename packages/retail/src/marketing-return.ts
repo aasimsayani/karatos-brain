@@ -361,6 +361,41 @@ interface OrderCredit {
   utmCampaign: string | null;
 }
 
+/**
+ * The channel an online sale is credited to, from where its visit came from (the attribution the storefront kept), and
+ * whether it carries a visit at all: without one it is unattributed. Customer value credits a customer's first order
+ * with the same channel, so the two reports never disagree about an order.
+ */
+export function saleVisitChannel(payload: Record<string, unknown>): { channel: MarketingChannelId; recorded: boolean } {
+  const a = isObject(payload.attribution) ? payload.attribution : null;
+  const visit: VisitSource = a
+    ? Object.fromEntries(
+        (["utmSource", "utmMedium", "referrerHost", "clickId", "sourceName", "landingPath"] as const).flatMap((k) => (str(a[k]) ? [[k, str(a[k])!.toLowerCase()]] : [])),
+      )
+    : {};
+  // The storefront's own name for where it was placed says nothing about the visit, so alone it isn't a record of one.
+  const recorded = Object.keys(visit).some((k) => k !== "sourceName") || visit.sourceName === "typein";
+  return { channel: recorded ? classifyVisit(visit) : "unattributed", recorded };
+}
+
+/** One day of one campaign's ad spend, at the latest version the platform reported, credited to its channel. */
+export interface AdSpendDay {
+  channel: MarketingChannelId;
+  source: string;
+  day: string;
+  spendCents: number;
+  eventId: string;
+}
+
+/** Every campaign day's spend, each counted once at its latest version, with the rows that couldn't be read counted. */
+export function adSpendDays(events: readonly StoredEvent[]): { rows: AdSpendDay[]; unreadable: number } {
+  const { rows, unreadable } = adDays(events);
+  return { rows: rows.map((r) => ({ channel: r.channel, source: r.source, day: r.day, spendCents: r.spendCents, eventId: r.event.id })), unreadable };
+}
+
+/** A channel's name as the reports write it. */
+export const marketingChannelLabel = (id: MarketingChannelId): string => channelLabel(id);
+
 function orderCredits(events: readonly StoredEvent[], timeZone: string): { orders: OrderCredit[]; unreadable: number; storeSales: number } {
   const orders: OrderCredit[] = [];
   let unreadable = 0;
@@ -383,14 +418,8 @@ function orderCredits(events: readonly StoredEvent[], timeZone: string): { order
     if (seen.has(key)) continue;
     seen.add(key);
     const a = isObject(p.attribution) ? p.attribution : null;
-    const visit: VisitSource = a
-      ? Object.fromEntries(
-          (["utmSource", "utmMedium", "referrerHost", "clickId", "sourceName", "landingPath"] as const).flatMap((k) => (str(a[k]) ? [[k, str(a[k])!.toLowerCase()]] : [])),
-        )
-      : {};
-    // The storefront's own name for where it was placed says nothing about the visit, so alone it isn't a record of one.
-    const recorded = Object.keys(visit).some((k) => k !== "sourceName") || visit.sourceName === "typein";
-    orders.push({ event: e, day: localDay(Date.parse(e.occurredAt), timeZone), cents, channel: recorded ? classifyVisit(visit) : "unattributed", recorded, utmCampaign: a ? (str(a.utmCampaign)?.toLowerCase() ?? null) : null });
+    const { channel, recorded } = saleVisitChannel(p);
+    orders.push({ event: e, day: localDay(Date.parse(e.occurredAt), timeZone), cents, channel, recorded, utmCampaign: a ? (str(a.utmCampaign)?.toLowerCase() ?? null) : null });
   }
   return { orders, unreadable, storeSales };
 }

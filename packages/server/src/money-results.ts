@@ -24,6 +24,7 @@ import {
   type MoneyResults,
   type MoneySource,
   type FunnelMeasurer,
+  type ChannelMeasurer,
   type StoreHours,
 } from "@karatos/retail";
 
@@ -51,6 +52,8 @@ export interface MoneyResultsOptions {
    * outcome once their window passes.
    */
   funnel?: (from: string) => Promise<FunnelMeasurer>;
+  /** Customer value's new customers by channel, for channel_value entries. Absent: they close with no outcome once their window passes. */
+  channels?: () => Promise<ChannelMeasurer>;
 }
 
 /** Most signals of each group, and most events, read to settle results. */
@@ -72,17 +75,18 @@ export function createMoneyResults(options: MoneyResultsOptions) {
     const earliest = Math.min(...records.map((r) => Date.parse(r.doneAt ?? r.firstShownAt)), at.getTime() - MONEY_RESULT_CALIBRATION_DAYS * DAY_MS);
     // A funnel fix compares the window after its mark with the same days before it.
     const funnelFrom = new Date(earliest - (windowDays + 2) * DAY_MS).toISOString();
-    const [actions, sales, signals, events, identities, funnel] = await Promise.all([
+    const [actions, sales, signals, events, identities, funnel, channels] = await Promise.all([
       options.actions.listActions(org),
       options.memory.recentSignals(org, MONEY_RESULT_SIGNAL_LIMIT, MONEY_RESULT_SALE_SIGNAL_KINDS),
       options.memory.recentSignals(org, MONEY_RESULT_SIGNAL_LIMIT, MONEY_RESULT_SIGNAL_KINDS),
       options.memory.eventsBetween(org, MONEY_RESULT_EVENT_TYPES, new Date(earliest).toISOString(), new Date(at.getTime() + 1).toISOString(), PACE_MAX_EVENTS + 1),
       options.memory.recentSignals(org, MONEY_RESULT_SIGNAL_LIMIT, ["customer.identity", "customer.touch"]),
       options.funnel && records.some((r) => r.source === "funnel_fix" && (r.status === "open" || r.doneAt === null)) ? options.funnel(funnelFrom) : Promise.resolve(undefined),
+      options.channels && records.some((r) => r.source === "channel_value" && (r.status === "open" || r.doneAt === null)) ? options.channels() : Promise.resolve(undefined),
     ]);
     const links = customerLinks(identities);
     const outcomes = readMoneyOutcomes({ sales, signals, events: events.slice(0, PACE_MAX_EVENTS) });
-    const result = settleMoneyResults({ records, actions, outcomes, now: at.toISOString(), windowDays, customerOf: (ref) => links.find(ref), timeZone: options.timeZone, ...(funnel ? { funnel } : {}) });
+    const result = settleMoneyResults({ records, actions, outcomes, now: at.toISOString(), windowDays, customerOf: (ref) => links.find(ref), timeZone: options.timeZone, ...(funnel ? { funnel } : {}), ...(channels ? { channels } : {}) });
     if (result.changed.length) await options.store.saveResults(org, result.changed);
     return { records: result.records, outcomes, truncated: events.length > PACE_MAX_EVENTS || sales.length >= MONEY_RESULT_SIGNAL_LIMIT || signals.length >= MONEY_RESULT_SIGNAL_LIMIT };
   }

@@ -83,6 +83,8 @@ import {
   OTB_MONTHS_RANGE,
   OTB_STOCK_TO_SALES,
   OTB_STOCK_TO_SALES_RANGE,
+  CUSTOMER_VALUE_MIN_COHORT,
+  CUSTOMER_VALUE_MIN_COHORT_RANGE,
   MONEY_RESULT_DAYS,
   MONEY_RESULT_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
@@ -357,6 +359,8 @@ export const InstanceConfigSchema = z
   OTB_MONTHS: z.coerce.number().int().min(OTB_MONTHS_RANGE.min).max(OTB_MONTHS_RANGE.max).default(OTB_MONTHS),
   /** Stock to carry at the end of a month as a multiple of the next month's planned sales, 0.5 to 12, for open to buy's planned end inventory. See docs/open-to-buy.md. */
   OTB_STOCK_TO_SALES: z.coerce.number().min(OTB_STOCK_TO_SALES_RANGE.min).max(OTB_STOCK_TO_SALES_RANGE.max).default(OTB_STOCK_TO_SALES),
+  /** Customers, 3 to 200, behind a cohort's or a channel's figures before customer value judges them; fewer are "too few to judge". See docs/customer-value.md. */
+  CUSTOMER_VALUE_MIN_COHORT: z.coerce.number().int().min(CUSTOMER_VALUE_MIN_COHORT_RANGE.min).max(CUSTOMER_VALUE_MIN_COHORT_RANGE.max).default(CUSTOMER_VALUE_MIN_COHORT),
   /** Days, 1 to 60, after a money list entry is marked done within which its outcome (a sale, a payment, an accepted quote, a booking) is credited to it. See docs/money-list-results.md. */
   MONEY_RESULT_DAYS: z.coerce.number().int().min(MONEY_RESULT_DAYS_RANGE.min).max(MONEY_RESULT_DAYS_RANGE.max).default(MONEY_RESULT_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
@@ -664,6 +668,7 @@ export type TunableSetting =
   | "GIFT_CARD_NUDGE_DAYS"
   | "OTB_MONTHS"
   | "OTB_STOCK_TO_SALES"
+  | "CUSTOMER_VALUE_MIN_COHORT"
   | RetailLimitSetting;
 
 /** STORE_GOALS for the support status: each goal's target (and a range's top under metric.high), in its unit. Settings only. */
@@ -726,6 +731,7 @@ export function instanceLimits(
     GIFT_CARD_NUDGE_DAYS: plain(config.GIFT_CARD_NUDGE_DAYS, GIFT_CARD_NUDGE_DAYS),
     OTB_MONTHS: plain(config.OTB_MONTHS, OTB_MONTHS),
     OTB_STOCK_TO_SALES: plain(config.OTB_STOCK_TO_SALES, OTB_STOCK_TO_SALES),
+    CUSTOMER_VALUE_MIN_COHORT: plain(config.CUSTOMER_VALUE_MIN_COHORT, CUSTOMER_VALUE_MIN_COHORT),
     ...retail,
   };
 }

@@ -99,6 +99,7 @@ describe("main: the running instance", () => {
       BENCH_METAL_LOSS_PERCENT: "5",
       OTB_MONTHS: "4",
       OTB_STOCK_TO_SALES: "2.5",
+      CUSTOMER_VALUE_MIN_COHORT: "12",
       FILE_SEARCH_EXCLUDE: "dropbox, google_workspace:HR",
       BACKUP_MAX_AGE_HOURS: "48",
       // The store's own detail metafields, and shipping weights let in: the support status says so.
@@ -213,7 +214,15 @@ describe("main: the running instance", () => {
     const { thresholds } = (await suggestions.json()) as { thresholds: { period: { timeZone: string; days: number }; suggestions: { setting: string; stage?: string; current: number }[] } };
     expect(thresholds.period).toMatchObject({ timeZone: "America/Phoenix", days: 30 });
     const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.stage ? `${s.setting}:${s.stage}` : s.setting, s.current]));
-    expect(current).toMatchObject({ AWAITING_REPLY_HOURS: 3, "BENCH_STAGE_LIMIT_DAYS:casting": 1, "BENCH_STAGE_LIMIT_DAYS:design": 7, BENCH_METAL_LOSS_PERCENT: 5, OTB_MONTHS: 4, OTB_STOCK_TO_SALES: 2.5 });
+    expect(current).toMatchObject({ AWAITING_REPLY_HOURS: 3, "BENCH_STAGE_LIMIT_DAYS:casting": 1, "BENCH_STAGE_LIMIT_DAYS:design": 7, BENCH_METAL_LOSS_PERCENT: 5, OTB_MONTHS: 4, OTB_STOCK_TO_SALES: 2.5, CUSTOMER_VALUE_MIN_COHORT: 12 });
+    // Customer value runs with CUSTOMER_VALUE_MIN_COHORT; with no store or point of sale connected it says so, with no
+    // figure, and it is the instance key's alone.
+    const cv = (await (await fetch(`http://127.0.0.1:${port}/v1/customers/value`, { headers: instance })).json()) as { customerValue: { status: string; settings: { minCohort: number } }; coverage: { state: string } };
+    expect(cv.customerValue).toMatchObject({ status: "not_connected", settings: { minCohort: 12 } });
+    expect(cv.coverage.state).toBe("not_connected");
+    expect((await fetch(`http://127.0.0.1:${port}/v1/customers/value`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
+    expect((await fetch(`http://127.0.0.1:${port}/v1/customers/value`)).status).toBe(401);
+    expect((await fetch(`http://127.0.0.1:${port}/v1/customers/value`, { method: "POST", headers: instance })).status).toBe(405);
     // Open to buy runs with OTB_MONTHS and OTB_STOCK_TO_SALES; with no store or point of sale connected it says so, with
     // no figure, and it is the instance key's alone.
     const otb = (await (await fetch(`http://127.0.0.1:${port}/v1/open-to-buy`, { headers: instance })).json()) as { openToBuy: { status: string; settings: { months: number; stockToSales: number }; categories: unknown }; coverage: { state: string } };
@@ -342,6 +351,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       GIFT_CARD_NUDGE_DAYS: tuned(30, 30),
       OTB_MONTHS: tuned(4, 3),
       OTB_STOCK_TO_SALES: tuned(2.5, 3),
+      CUSTOMER_VALUE_MIN_COHORT: tuned(12, 10),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),

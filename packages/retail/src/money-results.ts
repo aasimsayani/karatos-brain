@@ -7,6 +7,7 @@ import { unpaidState } from "./sales-pace.js";
 import { pairRecordSides } from "./pairings.js";
 import { priceFixRecordSides } from "./price-check.js";
 import { agedRecordSides } from "./open-to-buy.js";
+import { CV_RESULT_GRACE_DAYS, type ChannelMeasurer } from "./customer-value.js";
 import { categoryOf } from "./product-performance.js";
 import { CATEGORIES } from "./departments/inventory.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
@@ -95,6 +96,7 @@ export const MONEY_OUTCOME_KINDS = [
   "gift_card_redeemed",
   "funnel_step_improved",
   "price_changed",
+  "channel_customers_rose",
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
 
@@ -125,6 +127,9 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   funnel_step_improved: "none",
   // The price check's fixes: a listing's price changed. The margin it keeps is measured from later sales (priceFixes).
   price_changed: "none",
+  // Customer value's budget shifts: more new customers from the channel after the mark than before. No money is
+  // credited: what those customers bring in over the year is theirs, not this entry's alone.
+  channel_customers_rose: "none",
 };
 
 /**
@@ -132,7 +137,7 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
  * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
  * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
  */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price" | "any_sku";
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price" | "any_sku" | "channel";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -178,6 +183,9 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   // credited with those pieces' lines.
   otb_reorder: { outcomes: ["stock_received"], match: "sku" },
   aged_stock: { outcomes: ["sale"], match: "any_sku" },
+  // Customer value: a budget shift toward a channel, followed by that channel's new customers over the window after the
+  // mark (or, for the baseline, after it was first shown) against the same number of days before.
+  channel_value: { outcomes: ["channel_customers_rose"], match: "channel" },
   // A return saved: the same customer's exchange order, store credit spent, or a resize or repair brought in. A refund
   // is never an outcome, so a return that stays refunded doesn't count.
   return_save: { outcomes: ["sale", "credit_redeemed", "resize_repair", "repair_received"], match: "customer" },
@@ -603,6 +611,8 @@ export interface SettleInput {
   customerOf?: (ref: string) => string;
   /** The website funnel's step conversions, for funnel_fix entries. Absent: they close with no outcome once their window passes. */
   funnel?: FunnelMeasurer;
+  /** Customer value's new customers by channel, for channel_value entries. Absent: they close with no outcome once their window passes. */
+  channels?: ChannelMeasurer;
   /** The store's time zone, whose days a funnel_fix entry's windows are counted in. Absent: UTC. */
   timeZone?: string;
 }
@@ -618,7 +628,7 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
   if (rule.match === "customer") return customer ? [customer] : null;
   if (rule.match === "record") return record ? [record] : customer ? [customer] : null;
   if (rule.match === "sku") return [`sku:${r.recordId}`];
-  if (rule.match === "none" || rule.match === "funnel") return null;
+  if (rule.match === "none" || rule.match === "funnel" || rule.match === "channel") return null;
   if (rule.match === "price") {
     const sides = r.recordKind === "price_fix" ? priceFixRecordSides(r.recordId) : null;
     return sides ? [`sku:${sides.sku}`] : null;
@@ -731,6 +741,7 @@ export function settleMoneyResults(input: SettleInput): { records: MoneyResultRe
   const tz = input.timeZone ?? "UTC";
   const settle = (r: MoneyResultRecord, from: number): MoneyResultRecord => {
     if (r.source === "funnel_fix") return settleFunnelFix(r, from, now, input.windowDays, tz, input.funnel);
+    if (r.source === "channel_value") return settleChannelValue(r, from, now, input.windowDays, tz, input.channels);
     const end = from + windowMs;
     const hit = firstMatch(r, outcomes, from, Math.min(end, now), claimed, customerOf);
     if (hit) {
@@ -774,6 +785,30 @@ function settleFunnelFix(r: MoneyResultRecord, from: number, now: number, window
   const judged = before !== null && after !== null && before.entries >= FUNNEL_RESULT_MIN_ENTRIES && after.entries >= FUNNEL_RESULT_MIN_ENTRIES;
   if (judged && after.reached / after.entries > before.reached / before.entries) {
     return { ...r, status: "converted", outcome: { kind: "funnel_step_improved", ref: `funnel:${r.opportunityId}`, at: new Date(end).toISOString(), cents: 0, money: "none" }, settledAt };
+  }
+  return { ...r, status: "no_outcome", outcome: null, settledAt };
+}
+
+/**
+ * A budget shift toward a channel (customer value), settled once its window has passed: the channel's new customers
+ * (customers whose first purchase it brought) over the MONEY_RESULT_DAYS whole store days after the day it was marked
+ * done (or first shown) against the same number of days before that day. Converted when more came after than before;
+ * otherwise no outcome. The mark's own day is in neither window. New customers rise for many reasons (a season, a
+ * sale, a new campaign), which is why entries never marked done are followed the same way: the lift against them is the
+ * honest measure. Nothing is credited in dollars.
+ */
+function settleChannelValue(r: MoneyResultRecord, from: number, now: number, windowDays: number, timeZone: string, channels: ChannelMeasurer | undefined): MoneyResultRecord {
+  const day = localDay(from, timeZone);
+  const last = addDays(day, windowDays);
+  const end = Date.parse(dayBounds(addDays(last, 1), timeZone).from);
+  if (now < end) return r;
+  const settledAt = new Date(now).toISOString();
+  const before = channels?.(r.recordId, addDays(day, -windowDays), addDays(day, -1)) ?? null;
+  const after = channels?.(r.recordId, addDays(day, 1), last) ?? null;
+  // A window whose last day's sales haven't come in yet waits, up to CV_RESULT_GRACE_DAYS past its end.
+  if (after && !after.complete && now < end + CV_RESULT_GRACE_DAYS * DAY_MS) return r;
+  if (before !== null && after !== null && after.newCustomers > before.newCustomers) {
+    return { ...r, status: "converted", outcome: { kind: "channel_customers_rose", ref: `channel:${r.opportunityId}`, at: new Date(end).toISOString(), cents: 0, money: "none" }, settledAt };
   }
   return { ...r, status: "no_outcome", outcome: null, settledAt };
 }

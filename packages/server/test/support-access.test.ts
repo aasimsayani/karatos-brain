@@ -435,6 +435,7 @@ describe("GET /v1/support/status", () => {
         GIFT_CARD_NUDGE_DAYS: { value: 30, default: 30, isDefault: true },
         OTB_MONTHS: { value: 3, default: 3, isDefault: true },
         OTB_STOCK_TO_SALES: { value: 3, default: 3, isDefault: true },
+        CUSTOMER_VALUE_MIN_COHORT: { value: 10, default: 10, isDefault: true },
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

@@ -49,6 +49,7 @@ export * from "./store-goals.js";
 export * from "./price-check.js";
 export * from "./open-to-buy.js";
 export * from "./year-review.js";
+export * from "./customer-value.js";
 export * from "./returns-desk.js";
 export * from "./gift-cards.js";
 export * from "./durable-history.js";
@@ -152,6 +153,7 @@ export {
   upcomingOccasionsReasoner,
   VIP_LAPSED_DAYS,
   VIP_LIFETIME_CENTS,
+  isLapsed,
 } from "./departments/clienteling.js";
 export { MEMO_DUE_RULE, MEMO_WARNING_DAYS, memoDueReasoner } from "./departments/buying.js";
 export {

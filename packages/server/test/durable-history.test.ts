@@ -14,6 +14,7 @@ import {
   createRetentionRunner,
   createSeasonPlan,
   createOpenToBuy,
+  createCustomerValue,
   createSiteFunnel,
   createLeadDesk,
   createStoreGoals,
@@ -144,7 +145,14 @@ function desks(memory: MemoryStore) {
   const openToBuy = createOpenToBuy(otbSources);
   // The same on the first of the month, for the brief's monthly section.
   const openToBuyMonthly = createOpenToBuy({ ...otbSources, now: () => new Date("2026-12-01T15:00:00.000Z") });
-  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, openToBuy, openToBuyMonthly };
+  // Customer value reads four years of sales (each one's keyed customer reference, channel, total and visit) and ad rows,
+  // raw, besides the identity signals and the lead desk's saved leads; at CUSTOMER_VALUE_MIN_COHORT 3, so this store's
+  // channels and cohorts have figures to lose. On the first of the month too, for the brief's monthly section.
+  const leadDesk = createLeadDesk({ memory, store: new InMemoryLeadStore(), organizationId: ORG, now, log: () => undefined });
+  const cvSources = { ...sources, settings: { minCohort: 3 }, storeHours: SETTINGS.storeHours!, leads: () => leadDesk.refresh() };
+  const customerValue = createCustomerValue(cvSources);
+  const customerValueMonthly = createCustomerValue({ ...cvSources, now: () => new Date("2026-12-01T15:00:00.000Z") });
+  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, openToBuy, openToBuyMonthly, customerValue, customerValueMonthly };
 }
 
 /** One report, or a few worked out together: its outputs, by key, as JSON, from a store, reading it only through `memory`. */
@@ -254,6 +262,17 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
     "open to buy calibration": json([await d.openToBuy.stockToSales("2025-12-18", "2026-12-17", "2025-12-18T05:00:00.000Z", NOW), await d.openToBuy.leadDays("2026-01-01T00:00:00.000Z", NOW)]),
     "ask How much should we buy for February?": json(await readAnswer({ ...d.sources, openToBuyReport: (q: string) => d.openToBuy.forQuestion(q) }, "How much should we buy for February?")),
   })),
+  group("customer value", async (d) => {
+    const measure = await d.customerValue.measurer();
+    return {
+      "customer value": json(await d.customerValue.report()),
+      "customer value monthly brief": json(await d.customerValueMonthly.brief("2026-12-01")),
+      "customer value money list": json(await d.customerValue.forMoneyList()),
+      "customer value measure": json(["google_ads", "meta_ads", "in_store", "unattributed", "organic_search"].map((c) => measure(c, "2026-09-01", "2026-12-17"))),
+      "customer value calibration": json(await d.customerValue.cohortSizes("2026-01-01", "2026-12-18")),
+      "ask Which channel brings the best customers?": json(await readAnswer({ ...d.sources, customerValueReport: () => d.customerValue.report() }, "Which channel brings the best customers?")),
+    };
+  }),
   group("returns desk", async (d) => ({ "returns desk": json(await d.returnsDesk.report()), "returns brief": json(await d.returnsDesk.brief()) })),
   group("money list", async (d, memory) => ({
     "money list": json(
@@ -276,6 +295,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
         siteFunnel: async () => siteFunnelForMoneyList(await d.funnelReport()),
         priceCheck: async () => priceCheckForMoneyList(await d.prices()),
         openToBuy: () => d.openToBuy.forMoneyList(),
+        customerValue: () => d.customerValue.forMoneyList(),
       }).list(500),
     ),
   })),
@@ -482,6 +502,22 @@ describe("durable history: reports give the same answer after retention clears p
       expect(aud.segments.find((x) => x.id === "gift_card_holders_yet_to_visit")!.members.map((m) => m.customer)).toEqual(["shopify:customer:gr2"]);
       expect(before["ask How much gift card balance is outstanding?"]).toContain('"intent":"gift_cards"');
       expect(before["gift card calibration"]).toBe("[20]");
+      // Customer value has something to lose: customers followed across their orders, first orders credited to channels
+      // by their visits, ad spend by channel and month, cohorts and tiers.
+      const cv = JSON.parse(before["customer value"]!) as { status: string; totals: { customers: number; orders: number; adSpendCents: number | null }; channels: { channel: string; customers: number; spend: { spendCents: number } | null }[]; cohorts: unknown[]; tiers: { rows: { customers: number }[] } };
+      expect(cv.status).toBe("ok");
+      expect(cv.totals.customers).toBeGreaterThan(5);
+      expect(cv.totals.orders).toBeGreaterThan(cv.totals.customers);
+      expect(cv.totals.adSpendCents).toBeGreaterThan(0);
+      expect(cv.channels.filter((c) => c.customers > 0).length).toBeGreaterThan(1);
+      expect(cv.channels.some((c) => c.customers > 0 && c.channel !== "in_store" && c.channel !== "unattributed")).toBe(true);
+      expect(cv.channels.find((c) => c.channel === "google_ads")!.spend!.spendCents).toBeGreaterThan(0);
+      expect(cv.cohorts.length).toBeGreaterThan(1);
+      expect(cv.tiers.rows.reduce((n, r) => n + r.customers, 0)).toBe(cv.totals.customers);
+      expect(before["customer value"]).not.toContain("@example.test");
+      expect(before["customer value monthly brief"]).toContain('"month":"2026-11"');
+      expect(JSON.parse(before["customer value measure"]!).some((m: { newCustomers: number }) => m.newCustomers > 0)).toBe(true);
+      expect(before["ask Which channel brings the best customers?"]).toContain('"intent":"customer_value"');
       // Open to buy has something to lose: last year's months, Cin7 Core's on-order counts by bin and batch, purchase
       // orders open and received or closed, aged stock and its reorders.
       const otb = JSON.parse(before["open to buy"]!) as { status: string; onOrderSystems: string[]; headerOrders: { id: string; month: string | null }[]; categories: { category: string; onOrderUnits: number | null; months: { lastYearCents: number | null }[] }[]; aged: unknown[] };
