@@ -70,6 +70,8 @@ export interface MoneyListOptions {
   giftCards?: () => Promise<MoneyListInput["giftCards"]>;
   /** Open to buy's reorders inside the budget and its largest aged category. Absent: the list has none of them in it. */
   openToBuy?: () => Promise<MoneyListInput["openToBuy"]>;
+  /** Customer value's budget shift toward the channel that pays back best. Absent: the list has none in it. */
+  customerValue?: () => Promise<MoneyListInput["customerValue"]>;
   /** Product performance's pieces to push and to restock. Absent: the list has none of them in it. */
   productPerformance?: () => Promise<MoneyListInput["productPerformance"]>;
   /** Catalog gaps' pieces in stock but not online and sold out online. Absent: the list has none of them in it. */
@@ -120,7 +122,7 @@ export function createMoneyList(options: MoneyListOptions) {
   async function build(at: Date, actions: readonly MoneyListAction[], limit: number): Promise<MoneyList> {
     const nowMs = at.getTime();
     const today = localDay(nowMs, tz);
-    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, siteFunnel, priceCheck, returns, giftCards, openToBuy, measuredRates] = await Promise.all([
+    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, siteFunnel, priceCheck, returns, giftCards, openToBuy, customerValue, measuredRates] = await Promise.all([
       readSalesPace({ memory: options.memory, organizationId: org, timeZone: tz, now: () => at, recoverableShown: Number.MAX_SAFE_INTEGER, ...(options.pace ? { settings: options.pace } : {}) }, today),
       // Sales by their signals, which outlast raw-data retention: a year-old purchase still counts.
       options.memory.recentSignals(org, MONEY_SALE_SIGNAL_LIMIT + 1, MONEY_SALE_SIGNAL_KINDS),
@@ -142,6 +144,7 @@ export function createMoneyList(options: MoneyListOptions) {
       options.returns ? options.returns() : Promise.resolve(undefined),
       options.giftCards ? options.giftCards() : Promise.resolve(undefined),
       options.openToBuy ? options.openToBuy() : Promise.resolve(undefined),
+      options.customerValue ? options.customerValue() : Promise.resolve(undefined),
       options.results ? options.results.measuredRates() : Promise.resolve(undefined),
     ]);
     const links = customerLinks(identities);
@@ -169,6 +172,7 @@ export function createMoneyList(options: MoneyListOptions) {
       ...(options.returns ? { returns: returns ?? null } : {}),
       ...(options.giftCards ? { giftCards: giftCards ?? null } : {}),
       ...(options.openToBuy ? { openToBuy: openToBuy ?? null } : {}),
+      ...(options.customerValue ? { customerValue: customerValue ?? null } : {}),
       customerOf: (ref) => links.find(ref),
       actions,
       ...(measuredRates ? { measuredRates } : {}),

@@ -85,7 +85,7 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   on_order: { id: "on_order", label: "a stock system that reads purchase orders (Cin7 Core or NetSuite)", integrations: ["cin7", "netsuite"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details" | "open_to_buy" | "stock" | "on_order";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details" | "open_to_buy" | "stock" | "on_order" | "customer_value" | "ad_spend";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -114,7 +114,7 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   money_list: {
     id: "money_list",
     label: "Money list",
-    groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics", "reviews", "gift_cards"],
+    groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics", "reviews", "gift_cards", "ads"],
     eventTypes: [...SALE_TYPES, ...LEAD_TYPES, ...CUSTOM_TYPES, "accounting.invoice_updated", "crm.deal_updated", "repair.received", "order.updated", "checkout.abandoned", "review.updated"],
   },
   marketing: {
@@ -155,6 +155,10 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   stock: { id: "stock", label: "Stock on hand", groups: ["stock", "website"], eventTypes: ["inventory.counted", "inventory.received", "product.updated"] },
   // Open to buy's on order: on-order counts and purchase orders.
   on_order: { id: "on_order", label: "On order", groups: ["on_order"], eventTypes: ["purchase_order.created", "accounting.purchase_order_updated"] },
+  // Customer value: each customer's orders over time, from the store and the point of sale.
+  customer_value: { id: "customer_value", label: "Customer value", groups: ["store", "pos"], eventTypes: ["sale.completed"] },
+  // Customer value's cost per new customer and value-to-cost: what the ad connectors report spending.
+  ad_spend: { id: "ad_spend", label: "Ad spend", groups: ["ads"], eventTypes: ["ads.campaign_reported"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -474,6 +478,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   return_save: ["store", "pos"],
   return_hotspot: ["store", "pos"],
   gift_card_nudge: ["gift_cards"],
+  // Customer value: a channel's customers from the store's own sales, and its spend from the ad connectors.
+  channel_value: ["ads", "store"],
 };
 
 /**
@@ -496,7 +502,7 @@ export const AUDIENCE_SEGMENT_GROUPS: Readonly<Record<string, readonly SourceGro
   gift_card_holders_yet_to_visit: ["gift_cards"],
 };
 
-export const MONEY_SOURCE_NEEDS_EVERY: ReadonlySet<string> = new Set(["catalog_unlisted", "catalog_sold_out_online"]);
+export const MONEY_SOURCE_NEEDS_EVERY: ReadonlySet<string> = new Set(["catalog_unlisted", "catalog_sold_out_online", "channel_value"]);
 
 /** The status a report takes when its figures are withheld. */
 export const withheldStatus = (coverage: FeedCoverage): "not_connected" | "not_synced" => (coverage.state === "not_connected" ? "not_connected" : "not_synced");

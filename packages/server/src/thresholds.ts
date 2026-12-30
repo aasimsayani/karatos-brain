@@ -84,6 +84,8 @@ import {
   OTB_MONTHS_RANGE,
   OTB_STOCK_TO_SALES,
   OTB_STOCK_TO_SALES_RANGE,
+  CUSTOMER_VALUE_MIN_COHORT,
+  CUSTOMER_VALUE_MIN_COHORT_RANGE,
   GIFT_CARD_ORDER_TYPES,
   GIFT_CARD_SALE_TYPES,
   GIFT_CARD_SIGNAL_KINDS,
@@ -148,9 +150,12 @@ export const CALIBRATED_SETTINGS = [
   "GIFT_CARD_NUDGE_DAYS",
   "OTB_STOCK_TO_SALES",
   "OTB_MONTHS",
+  "CUSTOMER_VALUE_MIN_COHORT",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
+/** Customer value's calibration: the share of a cohort's average its standard error may be. */
+export const CV_CALIBRATION_ERROR = 0.25;
 /** A suggestion is the value this share of the store's own history stays within: the slowest or worst tenth is raised. */
 export const THRESHOLD_PERCENTILE = 0.9;
 /**
@@ -248,6 +253,13 @@ export interface ThresholdSettings {
   otbStockToSalesRatios?: (fromDay: string, toDay: string, from: string, to: string) => Promise<readonly number[]>;
   /** Days from each purchase order created in [from, to) to its receipt. Absent: none. */
   otbLeadDays?: (from: string, to: string) => Promise<readonly number[]>;
+  /** CUSTOMER_VALUE_MIN_COHORT. Absent: 10. */
+  customerValueMinCohort?: number;
+  /**
+   * Customer value's channel cohorts with a first purchase from fromDay to toDay, and the spread (coefficient of
+   * variation) of the store's year-old customers' 365-day value. Absent: none.
+   */
+  customerValueCohorts?: (fromDay: string, toDay: string) => Promise<{ sizes: readonly number[]; cv: number | null }>;
 }
 
 export type Confidence = "low" | "medium" | "high";
@@ -256,7 +268,7 @@ export interface ThresholdSuggestion {
   setting: CalibratedSetting;
   /** For BENCH_STAGE_LIMIT_DAYS: the stage, written as the setting takes it ("casting=5"). */
   stage?: LimitStage;
-  unit: "business hours" | "days" | "percent" | "cents" | "visits" | "ratio" | "months";
+  unit: "business hours" | "days" | "percent" | "cents" | "visits" | "ratio" | "months" | "customers";
   /** What the rule runs with now. */
   current: number;
   /** What the store's history suggests, or null when there is too little of it (see reason). */
@@ -836,6 +848,8 @@ export interface ThresholdInput {
   otbRatios?: readonly number[];
   /** Days from each purchase order created in the period to its receipt, for OTB_MONTHS. Absent: none. */
   otbLeadDays?: readonly number[];
+  /** Customer value's channel cohort sizes in the period and its year-old customers' spread, for CUSTOMER_VALUE_MIN_COHORT. Absent: none. */
+  cohorts?: { sizes: readonly number[]; cv: number | null };
   settings: ThresholdSettings;
   now: string;
   days: number;
@@ -1432,6 +1446,26 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // Customer value's minimum cohort: the size at which a cohort's average 365-day value is within a quarter of the truth
+  // (one standard error), from how much the store's own year-old customers' values vary.
+  const cohorts = input.cohorts && input.cohorts.cv !== null ? [...input.cohorts.sizes] : [];
+  const cv = input.cohorts?.cv ?? null;
+  suggestions.push(
+    suggestion({
+      setting: "CUSTOMER_VALUE_MIN_COHORT",
+      unit: "customers",
+      current: settings.customerValueMinCohort ?? CUSTOMER_VALUE_MIN_COHORT,
+      sample: cohorts,
+      judged: cohorts,
+      raises: (size, limit) => size < limit,
+      suggest: () => clamp(Math.ceil(((cv ?? 0) / CV_CALIBRATION_ERROR) ** 2), CUSTOMER_VALUE_MIN_COHORT_RANGE),
+      shown: (n) => n,
+      what: "channel cohorts that would read too few to judge",
+      basis: `The spread of the store's own customers' 365-day value (standard deviation ÷ mean, over every customer whose first purchase is a year old) gives the cohort size whose average is within ${CV_CALIBRATION_ERROR * 100}% of the truth, one standard error: (spread ÷ ${CV_CALIBRATION_ERROR})², rounded up, from ${CUSTOMER_VALUE_MIN_COHORT_RANGE.min} to ${CUSTOMER_VALUE_MIN_COHORT_RANGE.max}. The sample is each acquisition channel's monthly cohort of new customers in the period; wouldRaise counts those under the limit.`,
+      tooFew: "channel cohorts of new customers (with year-old customers to measure the spread)",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -1508,6 +1542,7 @@ export async function readThresholdSuggestions(
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
     otbRatios: settings.otbStockToSalesRatios ? await settings.otbStockToSalesRatios(period.startDay, period.endDay, period.from, period.to) : [],
     otbLeadDays: settings.otbLeadDays ? await settings.otbLeadDays(period.from, period.to) : [],
+    ...(settings.customerValueCohorts ? { cohorts: await settings.customerValueCohorts(period.startDay, period.endDay) } : {}),
     wonDealValues: settings.wonDealValues ? await settings.wonDealValues(period.from, period.to) : [],
     funnelDrops: settings.funnelWeeklyDrops ? await settings.funnelWeeklyDrops(period.startDay, addDays(period.endDay, -1), period.from, period.to) : [],
     reviewOrderEvents: reviewOrders.filter((e) => e.organizationId === organizationId),

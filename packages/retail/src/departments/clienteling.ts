@@ -62,6 +62,14 @@ export const UPCOMING_OCCASIONS_RULE = "clienteling.upcoming-occasions";
 export const LAPSED_VIP_RULE = "clienteling.lapsed-vip";
 export const MISSED_CALLS_RULE = "clienteling.missed-calls";
 
+/**
+ * Whether a customer whose last purchase was at `lastPurchaseAt` has lapsed by `now`: `lapsedDays` or more whole days
+ * without one. The lapsed-VIP rule and customer value's lapsed tier both read it, so they never disagree.
+ */
+export function isLapsed(lastPurchaseAt: string, now: string, lapsedDays: number = VIP_LAPSED_DAYS): boolean {
+  return daysBetween(lastPurchaseAt, now) >= lapsedDays;
+}
+
 /** Days from now until the next time month/day comes around. */
 export function daysUntilNext(month: number, day: number, now: string): number {
   const today = new Date(now);
@@ -161,7 +169,7 @@ export function lapsedVipReasoner(lapsedDays: number = VIP_LAPSED_DAYS): Reasone
         const lifetime = list.reduce((sum, s) => sum + value<{ totalCents: number }>(s).totalCents, 0);
         const last = list.map((s) => s.observedAt).sort().at(-1)!;
         const idle = daysBetween(last, now);
-        if (lifetime < VIP_LIFETIME_CENTS || idle < lapsedDays) return [];
+        if (lifetime < VIP_LIFETIME_CENTS || !isLapsed(last, now, lapsedDays)) return [];
         return [
           recommend({
             department: "clienteling",

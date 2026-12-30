@@ -35,6 +35,7 @@ import type { GiftCardDeskService } from "./gift-cards.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { coverOpenToBuy, type OpenToBuyService } from "./open-to-buy.js";
+import { coverCustomerValue, type CustomerValueService } from "./customer-value.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
 import { coverSiteFunnel, type SiteFunnelService } from "./site-funnel.js";
 import type { StoreGoalsService } from "./store-goals.js";
@@ -195,6 +196,15 @@ export interface BrainAppOptions {
    * Instance key only; nothing is ordered, priced or sent. Without it the route answers 503. See docs/open-to-buy.md.
    */
   openToBuy?: OpenToBuyService;
+  /**
+   * Customer value at GET /v1/customers/value: cohorts by the month of first purchase (cumulative revenue per customer at
+   * 30 to 730 days, repeat rate, median days to the second purchase), value by acquisition channel (365-day value per
+   * customer, repeat rate, VIP share, cost per new customer and the 365-day value-to-cost against first orders alone),
+   * tiers and a labelled projection; the brief's monthly section, the money list's channel_value entry and "which
+   * channel brings the best customers?" in /v1/ask. Counts and dollars only. Instance key only; nothing is sent. Without
+   * it the route answers 503. See docs/customer-value.md.
+   */
+  customerValue?: CustomerValueService;
   /**
    * Pairings at GET /v1/pairings: what sells together (basket pairs with support, confidence and lift), what the same
    * customer buys next and when, the cross-sells to show, a top pair's partner out of stock and the customers ready for
@@ -772,6 +782,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/season$/, async (_req, _params, url) => [200, await ops.season(url.searchParams.get("event"))]],
     // Instance key only: it is worked out from the store's own sales, stock, costs and purchase orders.
     ["GET", /^\/v1\/open-to-buy$/, async (_req, _params, url) => [200, await ops.openToBuy(url.searchParams.get("month"))]],
+    // Instance key only: it is worked out from the store's own customers' sales and ad spend. Counts and dollars, no names.
+    ["GET", /^\/v1\/customers\/value$/, async () => [200, await ops.customerValue()]],
     // Instance key only: it is worked out from the store's own sales, catalog and stock.
     ["GET", /^\/v1\/pairings$/, async () => [200, await ops.pairings()]],
     // Instance key only: it is worked out from the store's own analytics, checkouts and orders.
@@ -932,6 +944,14 @@ export function brainOperations(options: BrainAppOptions) {
           },
         }
       : {}),
+    ...(options.customerValue
+      ? {
+          customerValueReport: async () => {
+            const [report, feeds] = await Promise.all([options.customerValue!.report(), options.coverage ? options.coverage().then((c) => c.feeds).catch(() => undefined) : undefined]);
+            return coverCustomerValue(report, feeds?.ad_spend);
+          },
+        }
+      : {}),
     ...(options.pairings ? { pairingsReport: (question: string) => options.pairings!.forQuestion(question) } : {}),
     ...(options.siteFunnel ? { siteFunnelReport: () => options.siteFunnel!.report() } : {}),
     ...(options.storeGoals ? { storeGoalsReport: () => options.storeGoals!.report() } : {}),
@@ -1004,6 +1024,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.audiences ? { audiences: (day: string) => options.audiences!.brief(day) } : {}),
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
           ...(options.openToBuy ? { openToBuy: (day: string) => options.openToBuy!.brief(day) } : {}),
+          ...(options.customerValue ? { customerValue: (day: string) => options.customerValue!.brief(day) } : {}),
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.siteFunnel ? { siteFunnel: (day: string) => options.siteFunnel!.brief(day) } : {}),
           ...(options.storeGoals ? { goals: (day: string) => options.storeGoals!.brief(day) } : {}),
@@ -1193,6 +1214,15 @@ export function brainOperations(options: BrainAppOptions) {
      * formula, the reorders within the budget and the aged stock. Withheld, never 0, when no store or point of sale is
      * connected; stock and on order say "not connected" when nothing feeds them. Read-only.
      */
+    /**
+     * Customer value: cohorts, value by acquisition channel, tiers and a projection, each formula shown. Withheld, never
+     * 0, when no store or point of sale is connected; cost figures say "not connected" when no ad connector is. Read-only.
+     */
+    async customerValue() {
+      if (!options.customerValue) throw new HttpError(503, "customer value isn't set up on this instance");
+      const [report, coverage, adSpend] = await Promise.all([options.customerValue.report(), feed("customer_value"), feed("ad_spend")]);
+      return { customerValue: coverReport(coverCustomerValue(report, adSpend), coverage, COVERAGE_ZERO_TEXT.customerValue), ...(coverage ? { coverage } : {}) };
+    },
     async openToBuy(month: string | null) {
       if (!options.openToBuy) throw new HttpError(503, "open to buy isn't set up on this instance");
       const [report, coverage, stock, onOrder] = await Promise.all([options.openToBuy.report(month), feed("open_to_buy"), feed("stock"), feed("on_order")]);
