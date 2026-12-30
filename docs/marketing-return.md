@@ -76,6 +76,7 @@ When no ad platform, storefront, Google Analytics or email tool is connected, or
 | [Ask](ask.md) | "Is our advertising working?", "Which ads bring sales?", "What's our ROAS?", "What's our cost per lead?": a question naming ads, advertising, marketing, campaigns, UTMs, ROAS, ad spend or a cost per order, lead or sale, with ad spend, ad-traced orders and their revenue as cited facts |
 | [Slack agents](agent-runtime.md) | A request about ads, campaigns, ROAS or marketing spend gets the report as context |
 | [Dashboards](dashboards.md) | The `ad_spend` and `ad_reported_sales` measures, by system and over time |
+| [Customer value](customer-value.md) | The same visit credit on each customer's first order, followed for a year and more: each channel's cost per new customer and its 365-day value-to-cost beside its first-order-only ratio, so a channel whose customers come back isn't judged on their first order alone. "Which channel brings the best customers?" goes there, not here |
 
 ## Reading it
 
@@ -89,6 +90,7 @@ Authorization: Bearer <instance key>
 ## Limits
 
 - Store-observed figures are last-touch on the storefront's own record of the visit. An order bought on a second device, after a phone call or in the store has no visit to trace, so ads that start a sale finished elsewhere look worse than they are; the platforms' claims are shown beside them for that reason.
+- ROAS here is first orders and repeat orders alike, in the 7 and 28 days read. What a channel's new customers go on to spend over a year is [customer value](customer-value.md)'s.
 - Ad platforms without a spend connector (X, LinkedIn and the like) show their orders under other paid ads with no spend, so no ROAS.
 - Pinterest keeps campaign analytics for 90 days, so Pinterest Ads spend starts 90 days before the connection, and its days are UTC. Microsoft Advertising's days are in the report time zone the connection names (Pacific time unless set), and the store's orders are in the store's time zone, so a day's spend and orders can sit a few hours apart.
 - Email and text revenue is the email tool's own claim for campaigns sent in the period, beside the orders the store traced to email and text.

@@ -14,6 +14,7 @@ import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from 
 import type { AudienceForMoneyList } from "./audiences.js";
 import type { SeasonForMoneyList } from "./season-plan.js";
 import { agedRecordId, type OtbForMoneyList } from "./open-to-buy.js";
+import type { CustomerValueForMoneyList } from "./customer-value.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
 import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
 import type { SiteFunnelForMoneyList } from "./site-funnel.js";
@@ -152,6 +153,7 @@ export type MoneyRateName =
   | "priceFix"
   | "otbReorder"
   | "agedStock"
+  | "channelValue"
   | ReturnRateName
   | GiftCardRateName
   | CustomRateName
@@ -191,6 +193,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   // of the cash tied up in aged stock a markdown or a move brings back.
   otbReorder: { rate: 0.5, label: "of a reorder's retail value is sold once it is back in stock", from: "default" },
   agedStock: { rate: 0.25, label: "of the cash tied up in aged stock is brought back by a markdown or a move", from: "default" },
+  // Customer value: the base is already the measured difference in 365-day value-to-cost × the amount moved, kept whole.
+  channelValue: { rate: 1, label: "of the measured 365-day difference on the amount moved, taken in full", from: "store" },
   ...RETURN_RATES,
   ...GIFT_CARD_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
@@ -238,6 +242,7 @@ export const MONEY_SOURCES = [
   "price_fix",
   "otb_reorder",
   "aged_stock",
+  "channel_value",
   "return_save",
   "return_hotspot",
   "gift_card_nudge",
@@ -445,6 +450,11 @@ export interface MoneyListInput {
    * the season plan already lists for the same piece is left to theirs, so it is listed once.
    */
   openToBuy?: OtbForMoneyList | null;
+  /**
+   * Customer value (see customer-value.ts): a paid channel whose customers' 365-day value-to-cost beats every other's by
+   * CV_RATIO_MARGIN while it has CV_SMALL_SPEND_SHARE or less of the budget. Null (or absent) without the report or a shift.
+   */
+  customerValue?: CustomerValueForMoneyList | null;
   /**
    * The returns desk's open returns to save and its worst hotspot, with the rates they were valued with (see
    * returns-desk.ts), or null (or absent) when no sale or return has come in.
@@ -1424,6 +1434,27 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // Customer value: one entry, keyed by the channel and the month, so one marked done stays done that month. Followed by
+  // the channel's new customers over MONEY_RESULT_DAYS after the mark against the same days before (money results).
+  if (input.customerValue !== undefined) seen("channel_value");
+  const shift = input.customerValue?.shift;
+  if (shift) {
+    drafts.push({
+      source: "channel_value",
+      key: shift.id,
+      record: { kind: "channel", id: shift.channel, system: null },
+      customerRef: null,
+      why: shift.why,
+      nextStep: shift.nextStep,
+      baseCents: shift.valueCents,
+      baseLabel: `more revenue within a year (${shift.formula})`,
+      rateName: "channelValue",
+      dueAt: null,
+      words: { overdue: "", due: "", open: "no due date: plan it into next month's budget" },
+      eventIds: shift.eventIds,
+    });
+  }
+
   // The returns desk: each open return, keyed by the return, so one marked done stays done; and the worst hotspot, keyed
   // by its SKU and the week, so a listing marked fixed comes back only if the piece is still coming back the week after.
   if (input.returns !== undefined) {
@@ -1657,6 +1688,7 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   price_fix: "the listing's price raised to at least the price suggested",
   otb_reorder: "stock received",
   aged_stock: "a sale of one of the aged pieces",
+  channel_value: "more new customers from the channel in the days after than in the same number of days before",
   return_save: "an exchange order, a resize or repair, or store credit spent",
   return_hotspot: "the listing updated",
   gift_card_nudge: "the card redeemed, by the card or its holder",
@@ -1696,6 +1728,7 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   price_fix: "a piece priced under its metal, its cost at the target margin or a metal rise",
   otb_reorder: "a piece to reorder within open to buy",
   aged_stock: "aged stock to mark down or move",
+  channel_value: "a channel whose customers pay back far better, on a small share of the budget",
   return_save: "a return to save",
   return_hotspot: "a piece that keeps coming back",
   gift_card_nudge: "a gift card not yet spent",
@@ -1735,6 +1768,7 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   price_fix: "the price check: the 10 flagged pieces worth the most (under metal value × 1.25, under PRICE_TARGET_MARGIN_PERCENT, or metal up 5% or more since the price last changed), valued at the units forecast over the next 90 days at the last 28 days' pace (no more than on hand) × the rise to the corrected price",
   otb_reorder: "open to buy: the 10 reorders worth the most at retail inside their category's open to buy this month (product performance's restock callouts, the season plan's short top movers and pairings' partners out of stock), less the pieces product performance or the season plan already lists; valued at their retail value",
   aged_stock: "open to buy: the category with the most cash tied up at cost in pieces with stock and no sale in OTB_AGED_DAYS, one entry a month naming up to 10 of them",
+  channel_value: "customer value: the paid channel whose customers' 365-day revenue ÷ spend, over months a year old with CUSTOMER_VALUE_MIN_COHORT or more customers and at least $100 of spend, beats every other judged paid channel's by 25% or more while it had 25% or less of the last 90 days' paid spend; one entry a month, valued at 10% of the others' last 90 days' spend × (its ratio − the others' weighted ratio)",
   return_save: "the returns desk: sale.returned from the last 30 days with no exchange, store credit spent or repair from the same customer yet, valued at the refund times the save rate for its reason",
   return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",
   gift_card_nudge: "the gift card desk: gift cards sold (sale.completed gift card lines, Squarespace GIFT_CARD lines) never redeemed (sale.credit_redeemed) and GIFT_CARD_NUDGE_DAYS or more old, the 10 biggest balances, valued at the balance with the spend over the card times the nudge rate",

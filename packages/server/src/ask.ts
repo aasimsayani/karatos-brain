@@ -26,6 +26,7 @@ import {
   type Audiences,
   type SeasonPlan,
   type OpenToBuy,
+  type CustomerValue,
   type Pairings,
   type SiteFunnel,
   type StoreGoalsReport,
@@ -73,6 +74,8 @@ export interface AskSources extends BriefSources {
   seasonPlanReport?: (question: string) => Promise<SeasonPlan>;
   /** Open to buy reaching the month a question names, for "how much should we buy for February?". Absent: the answer says there is none. */
   openToBuyReport?: (question: string) => Promise<OpenToBuy>;
+  /** Customer value as of now, for "which channel brings the best customers?". Absent: the answer says there is none. */
+  customerValueReport?: () => Promise<CustomerValue>;
   /** Pairings narrowed to the piece or category a question names, for "what sells with this pendant?". Absent: the answer says there are none. */
   pairingsReport?: (question: string) => Promise<Pairings>;
   /** The website funnel as of now, for "where are we losing online shoppers?". Absent: the answer says there is none. */
@@ -180,6 +183,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "open_to_buy") {
     const openToBuy = sources.openToBuyReport ? await sources.openToBuyReport(question) : undefined;
     return answerQuestion(question, route, { ...data, ...(openToBuy ? { openToBuy } : {}) });
+  }
+  if (intent === "customer_value") {
+    const customerValue = sources.customerValueReport ? await sources.customerValueReport() : undefined;
+    return answerQuestion(question, route, { ...data, ...(customerValue ? { customerValue } : {}) });
   }
   if (intent === "season_plan") {
     const seasonPlan = sources.seasonPlanReport ? await sources.seasonPlanReport(question) : undefined;

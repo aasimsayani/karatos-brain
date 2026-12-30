@@ -49,7 +49,7 @@ Compliance recommendations are reminders for the owner, not legal advice. State 
 These links already exist, and each one makes both departments more useful than they'd be alone:
 
 - **Sales → inventory:** sell-through drives aged-stock and reorder recommendations.
-- **Sales → clienteling:** lifetime value finds lapsed VIPs.
+- **Sales → clienteling:** lifetime value finds lapsed VIPs. On an instance, [customer value](../customer-value.md) uses the same VIP line (`VIP_LIFETIME_CENTS`) and lapsed rule (`VIP_LAPSED_DAYS`) to count the store's customers by tier and to give each acquisition channel's VIP share, as counts and dollars.
 - **Sales → compliance and finance:** cash payments drive Form 8300, structuring and deposit checks.
 - **Metals → inventory:** spot prices value aged gold pieces at melt.
 - **Store systems → inventory:** each system's stock count of an item is checked against the others'.
