@@ -1,0 +1,1 @@
+- The website and README no longer advertise the November 21–22 testing weekend, which has passed. The pilot is now an open invitation with no date, and sign-ups through the private form are titled `Pilot: <business>`.

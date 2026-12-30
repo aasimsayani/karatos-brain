@@ -98,9 +98,6 @@ export const DOMAIN_VALUE: Readonly<Record<string, { question: string; why: stri
   operations: { question: "Who is on shift, what is on the task board, and is the store secure?", why: "Staffing, open tasks and store security sit beside the sales they support, so a busy Saturday is covered before it starts." },
 };
 
-/** Dates for the holiday pilot the site announces. */
-export const HOLIDAY_PILOT = { weekend: "November 21–22, 2026" } as const;
-
 /**
  * Illustrative plays: what happens when several connected systems are read
  * together. Each names the catalog systems it combines, by id, and the one
@@ -446,7 +443,7 @@ export const HOME_NEWEST = 4;
 const SITE_DESCRIPTION = "KaratOS connects the many systems a jewelry or watch business already runs, reads them together and turns them into a short list of things to act on, each with the evidence behind it. It writes back only with a person's approval.";
 
 /** The home page's sections in the top nav, in page order. */
-const NAV_LINKS = [["pilot", "Holiday pilot"], ["together", "What it solves"], ["how", "How it works"], ["payback", "Payback"], ["services", "Pricing"]] as const;
+const NAV_LINKS = [["pilot", "Pilot"], ["together", "What it solves"], ["how", "How it works"], ["payback", "Payback"], ["services", "Pricing"]] as const;
 
 const SITE_CSS = `${fontFaces}
 /* --gold-text and --gold-on-ink keep gold lettering at 4.5:1 or better (WCAG AA) on light surfaces and on the inverted campaign panel. */
@@ -861,7 +858,7 @@ export function renderSitePages(plays: readonly Play[] = PLAYS): { home: string;
   <span class="eyebrow">For jewelers, watch dealers, wholesalers, manufacturers and the businesses that serve them</span>
   <h1>The operating brain for jewelry businesses.</h1>
   <p class="lede">KaratOS connects the many systems you already run, from the POS and the books to diamond feeds and the repair bench, and every morning hands you a short list of what to do, with the evidence behind each one.</p>
-  <div class="actions"><a class="btn primary" href="#pilot">Join the holiday pilot</a><a class="btn ghost" href="/demo/">Try the live demo</a></div>
+  <div class="actions"><a class="btn primary" href="#pilot">Join the pilot</a><a class="btn ghost" href="/demo/">Try the live demo</a></div>
   <p class="note">The <a href="/demo/">live demo</a> is a made-up store running on the real connectors. No sign-up.</p>
   <ul class="proof" aria-label="KaratOS today">
     <li><strong>${builtCount}</strong><span>connectors built</span></li>
@@ -881,21 +878,21 @@ export function renderSitePages(plays: readonly Play[] = PLAYS): { home: string;
 </div>
 
 <section id="pilot"><div class="wrap">
-  <span class="eyebrow">Holiday pilot</span>
-  <h2>Test it before Black Friday.</h2>
+  <span class="eyebrow">Pilot</span>
+  <h2>Try it on your own store.</h2>
   <div class="pilot">
     <div>
-      <p class="section-intro">The weeks before Black Friday decide a jeweler's year, so that is when KaratOS has to prove itself. Join the open testing weekend and get your first list of recommendations before the rush.</p>
+      <p class="section-intro">KaratOS has to prove itself on a real store, not in a demo. Connect one or two of the systems you already run and see what it finds.</p>
       <ul>
         <li><strong>Read-only from the first minute.</strong> Connect your store, POS, payments or bank. Nothing in your systems is changed.</li>
-        <li><strong>A list by the end of the day.</strong> Aged pieces to reprice, late repairs to call about, deposits that don't match, deadlines coming up.</li>
-        <li><strong>Your feedback shapes the launch.</strong> Every accept, snooze and dismiss tells us what to sharpen before stores rely on it.</li>
+        <li><strong>A list to act on.</strong> Aged pieces to reprice, late repairs to call about, deposits that don't match, deadlines coming up.</li>
+        <li><strong>Your feedback shapes it.</strong> Every accept, snooze and dismiss tells us what to sharpen before more stores rely on it.</li>
       </ul>
     </div>
     <div class="when">
-      <span class="eyebrow">Testing weekend</span>
-      <strong>${HOLIDAY_PILOT.weekend}</strong>
-      <p>Sign-ups are open now. Save your place and we'll confirm your store before the weekend. Places are limited so we can help every store connect.</p>
+      <span class="eyebrow">Sign-ups</span>
+      <strong>Open now</strong>
+      <p>Tell us what you run and we'll reply with whether your systems are ready to connect. We take a few stores at a time so we can help each one get set up.</p>
       <div class="actions"><a class="btn primary" href="${CONTACT_ANCHOR}" data-interest="pilot">Join the pilot</a></div>
     </div>
   </div>
@@ -996,7 +993,7 @@ ${paybackRows}
     </div>
     <form id="inquiry" novalidate>
       <fieldset class="interests"><legend>Interested in</legend>
-        <label><input type="checkbox" name="interests" value="pilot"> Holiday pilot</label>
+        <label><input type="checkbox" name="interests" value="pilot"> Pilot</label>
         <label><input type="checkbox" name="interests" value="brain_console"> Core plan</label>
         <label><input type="checkbox" name="interests" value="maintenance"> Managed plan</label>
         <label><input type="checkbox" name="interests" value="custom_services"> Custom services</label>
@@ -1088,7 +1085,7 @@ ${newestHome}
   <span class="eyebrow">Integrations</span>
   <h1>Every system KaratOS connects to.</h1>
   <p class="lede">${builtCount} connectors built and ${dataSources.length} systems mapped, grouped by what they do. Every connection is read-only until you turn writing back on.</p>
-  <div class="actions"><a class="btn primary" href="/#pilot">Join the holiday pilot</a><a class="btn ghost" href="${CHECK_PATH}">Check your systems</a></div>
+  <div class="actions"><a class="btn primary" href="/#pilot">Join the pilot</a><a class="btn ghost" href="${CHECK_PATH}">Check your systems</a></div>
 </div>
 
 <section id="value"><div class="wrap">

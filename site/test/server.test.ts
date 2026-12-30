@@ -96,18 +96,18 @@ describe("inquiry issue", () => {
     expect(mixedIssue.labels).toEqual(["inquiry", "broken-system"]);
   });
 
-  it("labels holiday pilot sign-ups and titles them by the business", () => {
+  it("labels pilot sign-ups and titles them by the business", () => {
     const only = parseInquiry({ ...valid, interests: ["pilot"] });
     if (!only.ok) throw new Error("expected valid");
     const issue = issueFor(only.inquiry, "t");
-    expect(issue.title).toBe("Holiday pilot: Example Jewelers");
+    expect(issue.title).toBe("Pilot: Example Jewelers");
     expect(issue.labels).toEqual(["inquiry", "pilot"]);
-    expect(issue.body).toContain("**Interested in**\n```text\nHoliday pilot\n```");
+    expect(issue.body).toContain("**Interested in**\n```text\nPilot\n```");
 
     const mixed = parseInquiry({ ...valid, interests: ["pilot", "broken_system"], system: "Our POS" });
     if (!mixed.ok) throw new Error("expected valid");
     const mixedIssue = issueFor(mixed.inquiry, "t");
-    expect(mixedIssue.title).toBe("Inquiry: Example Jewelers (Holiday pilot, A broken system)");
+    expect(mixedIssue.title).toBe("Inquiry: Example Jewelers (Pilot, A broken system)");
     expect(mixedIssue.labels).toEqual(["inquiry", "broken-system", "pilot"]);
 
     const plan = parseInquiry({ ...valid, interests: ["brain_console"] });
