@@ -26,6 +26,8 @@ Each recommendation counts once. The latest feedback decides whether it was appr
 
 Comparing `returned.cents.total` with what the owner pays for KaratOS gives the times-back figure the website's payback estimate promises.
 
+The [year review](year-review.md) reads the same ledger over a year, a quarter or a month, and splits what came back by each result's own source: **measured** (worked out from the store's own data) apart from **reported** (entered by a person), with the estimates (`shown`, `awaiting`) labelled as estimates and never counted as results, by the rule that raised them.
+
 On an instance with [money list results](money-list-results.md), the answer also has a `moneyList` line for the same period: the money list entries marked done in it (`done`), how many settled and converted within `MONEY_RESULT_DAYS` (`resultDays`), and what they brought in, measured (`collectedCents` and `bookedCents`), with its `text`. It is kept apart from `returned`, because one sale can be both a recommendation's result and a money list entry's. The ledger has no record of what the store pays, so no times-back figure is worked out: the text says to divide by the cost. When nothing the money list reads is connected, the figures are `null` and the text says what is not connected.
 
 ## Storage

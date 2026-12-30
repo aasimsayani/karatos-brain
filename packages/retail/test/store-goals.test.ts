@@ -7,6 +7,7 @@ import {
   budgetRangeFloorCents,
   buildDailyBrief,
   buildStoreGoals,
+  feedCoverage,
   goalGapItems,
   parseStoreGoals,
   qualityOfLead,
@@ -14,6 +15,7 @@ import {
   statedBudgetCents,
   storeGoalsFacts,
   storeGoalsSettings,
+  storeGoalsOverPeriod,
   storeGoalsSummary,
   zonedInstant,
   STORE_GOAL_METRIC_IDS,
@@ -702,5 +704,47 @@ describe("store goals: the brief, ask and the agents", () => {
     expect(text).toContain("- Online revenue a month ($25,000.00 a month): $500.00 on 2026-12-16, this month so far $1,500.00; not on pace ($22,000.00 short at this pace).");
     expect(text).not.toContain("form_customer");
     expect(storeGoalsSummary(buildStoreGoals(input({ goals: [] })))).toContain("No store goals are set");
+  });
+});
+
+describe("store goals over a period, for the year review", () => {
+  const over = (goals: string, salesFrom: string, from = "2026-11-01", to = "2026-12-16", extra: Partial<StoreGoalsInput> = {}) => storeGoalsOverPeriod(input({ goals: parseStoreGoals(goals), salesFrom, ...extra }), from, to);
+
+  it("counts the whole periods met, from when the sales on record start, and the longest run", () => {
+    // Weeks run Monday to Sunday; 11-17 is a Tuesday, so its week is before the sales on record start. Store sales on
+    // 11-20 (that week), 12-10 (the week of 12-07) and 12-14 (the week of 12-14, not over at noon on 12-16).
+    const [week] = over("store_sales_per_week=1", at("2026-11-17", 0));
+    expect(week).toMatchObject({ metric: "store_sales_per_week", status: "ok", periods: 3, met: 1, metShare: 0.3333, longestStreak: 1, longestStreakEnds: "week of 2026-12-07", since: "week of 2026-11-23" });
+    expect(week!.text).toBe("Store sales a week (goal 1 order a week): met 1 of 3 weeks from the week of 2026-11-23, when the sales on record start; the longest run met was 1 week (to week of 2026-12-07).");
+    // Online sales on 12-02, 12-10 and 12-15 (12-16 isn't over): 3 of the 29 days from 11-17.
+    const [day] = over("web_sales_per_day=1", at("2026-11-17", 0));
+    // Three runs of one day: the first of the longest is named.
+    expect(day).toMatchObject({ periods: 29, met: 3, longestStreak: 1, longestStreakEnds: "2026-12-02" });
+    // From before the sales read start: every day is judged.
+    const [all] = over("web_sales_per_day=1", at("2026-01-01", 0));
+    expect(all).toMatchObject({ periods: 45, met: 3, since: null });
+  });
+
+  it("finds a run of periods met in a row", () => {
+    const [day] = over("web_sales_per_day=1", at("2026-01-01", 0), "2026-12-01", "2026-12-16", { sales: { events: [sale("a", at("2026-12-03", 12), "online", 1), sale("b", at("2026-12-04", 12), "online", 1), sale("c", at("2026-12-05", 12), "online", 1), sale("d", at("2026-12-09", 12), "online", 1)], truncated: false } });
+    expect(day).toMatchObject({ periods: 15, met: 4, metShare: 0.2667, longestStreak: 3, longestStreakEnds: "2026-12-05" });
+  });
+
+  it("judges only whole months in the span", () => {
+    const [month] = over("online_revenue_per_month=1", at("2026-01-01", 0), "2026-10-15", "2026-12-16");
+    // October starts before the span and December isn't over: only November is whole.
+    expect(month).toMatchObject({ periods: 1, met: 0, metShare: 0, longestStreak: 0, longestStreakEnds: null });
+  });
+
+  it("gives a goal nothing feeds no figure, not 0", () => {
+    const leadsDown = feedCoverage("leads", { now: NOW, enabled: [], scheduled: [], skipped: [], webhooks: [], runs: [], imported: {} });
+    const [g] = over("quality_custom_leads_per_week=1", at("2026-01-01", 0), "2026-11-01", "2026-12-16", { coverage: { leads: leadsDown } });
+    expect(g).toMatchObject({ status: "not_connected", periods: null, met: null, metShare: null, longestStreak: null });
+    expect(g!.notConnected).toContain("not connected");
+  });
+
+  it("throws on a span it can't read", () => {
+    expect(() => storeGoalsOverPeriod(input(), "2026-12-16", "2026-12-01")).toThrow(RangeError);
+    expect(() => storeGoalsOverPeriod(input({ timeZone: "Nowhere/Here" }), "2026-12-01", "2026-12-16")).toThrow(RangeError);
   });
 });

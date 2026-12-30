@@ -17,6 +17,7 @@ import { SEASON_AD_TYPES, SEASON_CATALOG_TYPES, SEASON_EMAIL_TYPES, SEASON_SALE_
 import { OTB_CATALOG_TYPES, OTB_ORDER_TYPES, OTB_SALE_TYPES, OTB_SUPPLIER_TYPES } from "./open-to-buy.js";
 import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./returns-desk.js";
 import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
+import { YEAR_REVIEW_EVENT_TYPES } from "./year-review.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -257,6 +258,7 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...RETURN_PRODUCT_TYPES,
     ...GIFT_CARD_SALE_TYPES,
     ...GIFT_CARD_ORDER_TYPES,
+    ...YEAR_REVIEW_EVENT_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

@@ -82,6 +82,7 @@ The response is `{ "results": { ... }, "coverage": { ... } }`:
 - **The weekly brief.** On the store's first open day of the week, the [daily brief](daily-brief.md) has a **What the money list brought in** section for the entries marked done over the last 7 days: settled, converted and dollars, with the best result. It is shown only when there is a result.
 - **Ask.** "What did the money list bring in?", "Is KaratOS working?", "Is the money list working?" and the like get the last 30 days: marked done, converted and collected. See [ask](ask.md).
 - **Slack.** A request that asks the same gets the results beside it, through the [agent runtime](agent-runtime.md).
+- **The year review.** [`GET /v1/review`](year-review.md) has the money list over the year, a quarter or a month: actions first shown, marked done, settled and converted, collected and booked, the median days to an outcome and the lift against the baseline of entries shown in the period and never marked done, by source. It sits beside the recommendations' results and is never added to them. Ask's "what did KaratOS bring in this year?" goes there; with no year or quarter named it stays here.
 - **Threshold calibration.** [Threshold suggestions](thresholds.md) suggest `MONEY_RESULT_DAYS` from the store's own days from mark to outcome.
 
 ## Not connected

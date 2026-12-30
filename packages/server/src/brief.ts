@@ -28,6 +28,7 @@ import {
   type BriefPairings,
   type BriefSiteFunnel,
   type BriefStoreGoals,
+  type BriefYearReview,
   type BriefPriceCheck,
   type BriefReturns,
   type BriefGiftCards,
@@ -135,6 +136,11 @@ export interface BriefSources {
    */
   goals?: (day: string) => Promise<BriefStoreGoals | null>;
   /**
+   * The year review's mention for the day the brief covers, read the morning after: on the first open day of January and
+   * of each quarter. Null on other days. Absent: no mention. One that fails leaves it out and is logged.
+   */
+  yearReview?: (day: string) => Promise<BriefYearReview | null>;
+  /**
    * The price check's section: a metal move in the day, or a piece flagged now that wasn't a day earlier. Null otherwise.
    * Absent: no section. One that fails leaves it out and is logged.
    */
@@ -185,7 +191,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, siteFunnel, goals, priceCheck, moneyResults, returns, giftCards, openToBuy, coverage] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, siteFunnel, goals, priceCheck, moneyResults, returns, giftCards, openToBuy, yearReview, coverage] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -311,6 +317,12 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    sources.yearReview
+      ? sources.yearReview(date).catch((error: unknown) => {
+          console.error(`brief ${date}: the year review couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so its mention is left out`);
+          return null;
+        })
+      : null,
     sources.coverage
       ? sources.coverage().catch((error: unknown) => {
           console.error(`brief ${date}: coverage couldn't be read (${error instanceof Error ? error.name : "unknown error"}), so sections are shown as worked out`);
@@ -349,6 +361,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(returns ? { returns } : {}),
     ...(giftCards ? { giftCards } : {}),
     ...(openToBuy ? { openToBuy } : {}),
+    ...(yearReview ? { yearReview } : {}),
     ...(coverage ? { coverage } : {}),
   });
 }

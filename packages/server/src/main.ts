@@ -41,6 +41,7 @@ import { createOpenToBuy, openToBuyContext } from "./open-to-buy.js";
 import { createPairings, pairingsContext } from "./pairings.js";
 import { createSiteFunnel, siteFunnelContext } from "./site-funnel.js";
 import { createStoreGoals, storeGoalsContext } from "./store-goals.js";
+import { createYearReview, yearReviewContext } from "./year-review.js";
 import { createPriceCheck, priceCheckContext } from "./price-check.js";
 import { createReturnsDesk, returnsDeskContext } from "./returns-desk.js";
 import { createGiftCardDesk, giftCardsContext } from "./gift-cards.js";
@@ -436,6 +437,23 @@ const storeGoals = createStoreGoals({
   coverage,
 });
 
+// The year review: a year, quarter or month against the period before, sales, customers, leads and custom work,
+// marketing, service, goals, what KaratOS brought in (measured, reported and estimated kept apart) and next year's focus
+// points. Worked out each time it is read; nothing kept or sent. See docs/year-review.md.
+const yearReview = createYearReview({
+  memory,
+  organizationId: config.ORGANIZATION_ID,
+  timeZone: config.STORE_TIME_ZONE,
+  calendar: seasonPlan.calendar,
+  storeHours,
+  leads: () => leadDesk.refresh(),
+  deals: () => customFunnel.deals(),
+  goals: (fromDay, toDay) => storeGoals.overPeriod(fromDay, toDay),
+  moneyResults,
+  openToBuy: () => openToBuy.report(),
+  coverage,
+});
+
 // What the daily brief knows about syncing: which connectors run, how each last went, which are turned on but not
 // syncing, and when reasoning last refreshed the findings.
 const briefSync = () => ({ scheduled: connectors.map((c) => c.id), statuses: sync.latest(), skipped, reasoning: reasoning.status() });
@@ -512,6 +530,8 @@ const agentRuntime =
           coveredContext("funnel", coverage, siteFunnelContext(siteFunnel, coverage)),
           // Each goal says itself when nothing feeds it, so the goals' context isn't withheld as a whole.
           storeGoalsContext(storeGoals),
+          // "How was our year?" and "what did KaratOS bring in this year?": each section says itself when nothing feeds it.
+          yearReviewContext(yearReview),
           coveredContext("prices", coverage, priceCheckContext(priceCheck, coverage)),
           coveredContext("returns", coverage, returnsDeskContext(() => returnsDesk.report())),
           coveredContext("gift_cards", coverage, giftCardsContext(() => giftCardDesk.report())),
@@ -620,6 +640,9 @@ const server = createServer(
     siteFunnel,
     // GET /v1/goals, the brief's Goals section and "are we on track?". Instance key only; sends nothing.
     storeGoals,
+    // GET /v1/review, the brief's mention on the first open day of January and of each quarter and "how was our year?".
+    // Instance key only; sends nothing.
+    yearReview,
     // GET /v1/prices, the brief's Price check section, the money list's price_fix entries and "are any pieces underpriced?". Instance key only; changes no price.
     priceCheck,
     // GET /v1/returns, the brief's Returns section and "how are returns?". Instance key only; refunds and sends nothing.
@@ -727,7 +750,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), season: (day) => seasonPlan.brief(day), openToBuy: (day) => openToBuy.brief(day), pairings: (day) => pairings.brief(day), siteFunnel: (day) => siteFunnel.brief(day), goals: (day) => storeGoals.brief(day), priceCheck: () => priceCheck.brief(), returns: () => returnsDesk.brief(), giftCards: () => giftCardDesk.brief(), coverage }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), season: (day) => seasonPlan.brief(day), openToBuy: (day) => openToBuy.brief(day), pairings: (day) => pairings.brief(day), siteFunnel: (day) => siteFunnel.brief(day), goals: (day) => storeGoals.brief(day), yearReview: (day) => yearReview.brief(day), priceCheck: () => priceCheck.brief(), returns: () => returnsDesk.brief(), giftCards: () => giftCardDesk.brief(), coverage }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

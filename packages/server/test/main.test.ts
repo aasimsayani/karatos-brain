@@ -221,6 +221,13 @@ describe("main: the running instance", () => {
     expect(otb.coverage.state).toBe("not_connected");
     expect((await fetch(`http://127.0.0.1:${port}/v1/open-to-buy`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
     expect((await fetch(`http://127.0.0.1:${port}/v1/thresholds/suggestions`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
+    // The year review runs; with nothing connected each section says so, with no figure, and it is the instance key's alone.
+    const review = (await (await fetch(`http://127.0.0.1:${port}/v1/review?period=2025`, { headers: instance })).json()) as { review: { period: { id: string; timeZone?: string }; timeZone: string; sales: { status: string; current: { revenueCents: number | null } }; service: { reviews: { status: string } } } };
+    expect(review.review).toMatchObject({ period: { id: "2025" }, timeZone: "America/Phoenix", sales: { status: "not_connected", current: { revenueCents: null } }, service: { reviews: { status: "not_connected" } } });
+    const printed = await fetch(`http://127.0.0.1:${port}/v1/review?period=2025&format=md`, { headers: instance });
+    expect(printed.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(await printed.text()).toContain("# Review of 2025");
+    expect((await fetch(`http://127.0.0.1:${port}/v1/review`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
     // Sales pace reads the store's calendar; with no store or point of sale connected it says so, with no figure, and it
     // is the instance key's alone.
     const pace = (await (await fetch(`http://127.0.0.1:${port}/v1/sales/pace`, { headers: instance })).json()) as { pace: { status: string; timeZone: string; settings: { alertShare: number }; text: string }; coverage: { state: string } };

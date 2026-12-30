@@ -945,6 +945,18 @@ function period(records: readonly MoneyResultRecord[], from: number, to: number)
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), ...tally(records, from, to), bySource };
 }
 
+/**
+ * Money list results over any period [from, to): entries marked done in it and what they brought in, by source, against
+ * the baseline of entries shown in it and never marked done, the same tally the report's 30 and 90 days use. For the
+ * year review. Pure.
+ */
+export function moneyResultPeriod(records: readonly MoneyResultRecord[], from: string, to: string): MoneyResultPeriod {
+  const f = Date.parse(from);
+  const t = Date.parse(to);
+  if (Number.isNaN(f) || Number.isNaN(t) || f >= t) throw new RangeError("a money list results period needs a start before its end");
+  return period(records, f, t);
+}
+
 /** What the price check's fixes kept: the listings raised to the price suggested, and the later sales at the new price. */
 export interface PriceFixResults {
   /** Price fixes marked done. */

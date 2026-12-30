@@ -38,6 +38,7 @@ import { coverOpenToBuy, type OpenToBuyService } from "./open-to-buy.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
 import { coverSiteFunnel, type SiteFunnelService } from "./site-funnel.js";
 import type { StoreGoalsService } from "./store-goals.js";
+import type { YearReviewService } from "./year-review.js";
 import { coverPriceCheck, type PriceCheckService } from "./price-check.js";
 import { MAX_SUPPORT_EVENT_DAYS, SUPPORT_EVENT_DAYS, supportLabel, supportStatus, type SupportStatusOptions } from "./support.js";
 
@@ -217,6 +218,13 @@ export interface BrainAppOptions {
    * key only; nothing is sent. Without it the route answers 503. See docs/store-goals.md.
    */
   storeGoals?: StoreGoalsService;
+  /**
+   * The year review at GET /v1/review?period=2026|2026-Q4|2026-12 (and ?format=md): sales, customers, leads and custom
+   * work, marketing, service, goals, what KaratOS brought in and next year's focus points; the brief's mention on the
+   * first open day of January and of each quarter, and "how was our year?" in /v1/ask. Instance key only; nothing is
+   * sent. Without it the route answers 503. See docs/year-review.md.
+   */
+  yearReview?: YearReviewService;
   /**
    * The price check at GET /v1/prices: each piece for sale against its metal value at spot, its known cost and the price
    * at PRICE_TARGET_MARGIN_PERCENT, the pieces to reprice with what it is worth, those that sell well with margin room and
@@ -778,6 +786,9 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/funnel$/, async () => [200, await ops.siteFunnel()]],
     // Instance key only: it is worked out from the store's own sales, leads and deals.
     ["GET", /^\/v1\/goals$/, async () => [200, await ops.storeGoals()]],
+    // Instance key only: it is worked out from the store's own sales, leads, deals, reviews, returns, gift cards, ad spend,
+    // money list results and value ledger. ?format=md prints the same figures as Markdown.
+    ["GET", /^\/v1\/review$/, async (_req, _params, url) => [200, await ops.yearReview(url.searchParams.get("period"), url.searchParams.get("format"))]],
     // Instance key only: it is worked out from the store's own catalog, costs, sales and metal prices.
     ["GET", /^\/v1\/prices$/, async () => [200, await ops.prices()]],
     ["POST", /^\/v1\/reviews\/asks\/([^/]+)\/done$/, (req, [id]) => markReviewAsked(options, req, idFrom(id!), limit)],
@@ -935,6 +946,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.pairings ? { pairingsReport: (question: string) => options.pairings!.forQuestion(question) } : {}),
     ...(options.siteFunnel ? { siteFunnelReport: () => options.siteFunnel!.report() } : {}),
     ...(options.storeGoals ? { storeGoalsReport: () => options.storeGoals!.report() } : {}),
+    ...(options.yearReview ? { yearReviewReport: (question: string) => options.yearReview!.forQuestion(question) } : {}),
     ...(options.priceCheck ? { priceCheckReport: () => options.priceCheck!.report() } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
     ...(options.giftCards ? { giftCardsReport: () => options.giftCards!.report() } : {}),
@@ -1007,6 +1019,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.siteFunnel ? { siteFunnel: (day: string) => options.siteFunnel!.brief(day) } : {}),
           ...(options.storeGoals ? { goals: (day: string) => options.storeGoals!.brief(day) } : {}),
+          ...(options.yearReview ? { yearReview: (day: string) => options.yearReview!.brief(day) } : {}),
           ...(options.priceCheck ? { priceCheck: () => options.priceCheck!.brief() } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
           ...(options.giftCards ? { giftCards: () => options.giftCards!.brief() } : {}),
@@ -1167,6 +1180,16 @@ export function brainOperations(options: BrainAppOptions) {
     async storeGoals() {
       if (!options.storeGoals) throw new HttpError(503, "store goals aren't set up on this instance");
       return { goals: await options.storeGoals.report() };
+    },
+    /**
+     * The year review for ?period (a year, a quarter or a month; absent, the last full year, or the year to date in
+     * December): JSON by default, ?format=md the same figures as Markdown. A period it can't read is a 400. Read-only.
+     */
+    async yearReview(period: string | null, format: string | null) {
+      if (!options.yearReview) throw new HttpError(503, "the year review isn't set up on this instance");
+      if (format !== null && format !== "md" && format !== "json") throw new HttpError(400, "format must be json (the default) or md");
+      if (format === "md") return new RawReply("text/markdown; charset=utf-8", await options.yearReview.markdown(period));
+      return { review: await options.yearReview.report(period) };
     },
     async siteFunnel() {
       if (!options.siteFunnel) throw new HttpError(503, "the website funnel isn't set up on this instance");

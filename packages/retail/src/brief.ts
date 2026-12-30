@@ -14,6 +14,7 @@ import type { BriefSiteFunnel } from "./site-funnel.js";
 import type { BriefStoreGoals } from "./store-goals.js";
 import type { BriefPriceCheck } from "./price-check.js";
 import type { BriefOpenToBuy } from "./open-to-buy.js";
+import type { BriefYearReview } from "./year-review.js";
 import type { BriefMoneyResults } from "./money-results.js";
 import type { LeadDeskSummary } from "./lead-desk.js";
 import type { BriefMoneyList } from "./money-list.js";
@@ -248,6 +249,8 @@ export interface DailyBriefInput {
   priceCheck?: BriefPriceCheck;
   /** Open to buy: monthly on the first open day of the month, and on other days when a category went overbought this month (see open-to-buy.ts); absent otherwise. */
   openToBuy?: BriefOpenToBuy;
+  /** On the first open day of January and of each quarter, "Your 2026 review is ready" with its top three lines (see year-review.ts); absent otherwise. */
+  yearReview?: BriefYearReview;
   /** Money list results' weekly "What the money list brought in" (see money-results.ts); absent when it isn't the week's first open day or nothing came of the week. */
   moneyResults?: BriefMoneyResults;
   /** The returns desk's Returns section (see returns-desk.ts); absent when there is no open return and no hotspot. */
@@ -418,6 +421,8 @@ export interface DailyBrief {
   priceCheck?: BriefPriceCheck | null;
   /** The month's open to buy by category on its first open day, or a category newly overbought. Null when sales aren't connected. */
   openToBuy?: BriefOpenToBuy | null;
+  /** On the first open day of January and of each quarter: the review of the year or quarter just ended is ready, with its top three lines. Each line says itself when nothing feeds it. */
+  yearReview?: BriefYearReview;
   /**
    * What is in the case but not on the website, and what the website lists wrongly. Shown only when both a website store
    * and a point of sale or inventory system are connected and synced: it is a comparison of the two, so with one
@@ -741,6 +746,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
     if (sync.length) lines.push("", "Sync", ...sync.map(syncLine));
     return lines.join("\n");
   }
+  // The review of the year or quarter just ended, on the first open day after it, before anything else.
+  if (brief.yearReview) lines.push("", "Your review", brief.yearReview.text);
   // The goals come first: what the owner set out to reach, every morning.
   if (brief.goals) lines.push("", "Goals", brief.goals.text);
   /** A section whose figures are withheld: its heading and the coverage line, in place of a 0. */
@@ -835,7 +842,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     input.appointments === undefined || (cov?.appointments ? cov.appointments.state === "not_connected" : input.appointments.status === "no_data") ? undefined : cov?.appointments && !cov.appointments.shown ? null : input.appointments;
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null) || (input.openToBuy !== undefined && input.openToBuy !== null) || input.returns !== undefined || input.giftCards !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null) || (input.openToBuy !== undefined && input.openToBuy !== null) || input.returns !== undefined || input.giftCards !== undefined || input.yearReview !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -850,6 +857,8 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     // Pace is shown only beside sales figures: with no sales there is no normal to compare with.
     ...(input.pace && !("note" in sales) && input.pace.report.status !== "no_data" ? { pace: input.pace } : {}),
     ...(input.goals ? { goals: input.goals } : {}),
+    // Each of its lines says itself when nothing feeds it, so it isn't withheld as a whole.
+    ...(input.yearReview ? { yearReview: input.yearReview } : {}),
     ...(leadsIn !== undefined ? { leads: leadsIn } : {}),
     ...withSection("leadScorecard", gate("leads", input.leadScorecard)),
     ...withSection("moneyList", gate("money_list", input.moneyList)),
