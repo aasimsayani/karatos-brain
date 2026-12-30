@@ -22,7 +22,7 @@ A result keeps the kind of its estimate: money a recommendation said it would sa
 | `returned` | Recommendations with a result, and the cents that came back by kind |
 | `awaiting` | Approved with no result yet: what is still to come back |
 
-Each recommendation counts once. The latest feedback decides whether it was approved, and the latest result decides what came back, so a result measured again at 60 or 90 days replaces the earlier one rather than adding to it. A result counts even without an Accept, since an owner may act without pressing the button. Anything recorded after the period's end waits for the next report.
+Each recommendation counts once. The latest feedback decides whether it was approved, and the latest result decides what came back, so a result measured again at 60 or 90 days replaces the earlier one rather than adding to it. A measuring run that catches up records every checkpoint now due at the same instant; among those the longest checkpoint stands, whatever order the store lists them in. A result counts even without an Accept, since an owner may act without pressing the button. Anything recorded after the period's end waits for the next report.
 
 Comparing `returned.cents.total` with what the owner pays for KaratOS gives the times-back figure the website's payback estimate promises.
 

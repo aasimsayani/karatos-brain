@@ -704,6 +704,13 @@ describe("karatosRecommendations", () => {
     expect(after.raised).toBe(1);
   });
 
+  it("lets the longest checkpoint stand among results measured at the same instant, as the ledger does", () => {
+    const m = (cents: number, measuredDays: 30 | 60 | 90): ValueResult => ({ ...res("rec3", "makes", cents, "measured", "2025-12-15"), measuredDays });
+    const k = karatosRecommendations({ organizationId: ORG, from: at("2025-01-01", 0), to: at("2026-01-01", 0), recommendations: RECS, feedback: FEEDBACK, results: [...RESULTS, m(9_000, 90), m(9_000, 60), m(0, 30)] });
+    expect(k.measured.cents.makes).toBe(39_000);
+    expect(k.byRule.find((x) => x.rule === "lapsed_customers")!.measuredCents).toBe(39_000);
+  });
+
   it("reads no other store's records", () => {
     const other = { ...RECS[1]!, id: "rec_x", organizationId: "another-store" };
     const k = karatosRecommendations({ organizationId: ORG, from: at("2025-01-01", 0), to: at("2026-01-01", 0), recommendations: [...RECS, other], feedback: FEEDBACK, results: [...RESULTS, { ...RESULTS[1]!, recommendationId: "rec_x", organizationId: "another-store" }] });

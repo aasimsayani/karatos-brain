@@ -17,3 +17,6 @@
   review as context, and the durable history test checks it reads the same after retention.
 - Store goals can be read over any span of days (`storeGoalsOverPeriod`), and money list results over any period
   (`moneyResultPeriod`), for the review.
+- The value ledger: when one measuring run records the 30, 60 and 90-day results of a recommendation at the same
+  instant, the 90-day result now stands. Before, whichever the store listed last stood, so Postgres could report the
+  30-day figure.

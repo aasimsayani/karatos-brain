@@ -1,4 +1,4 @@
-import { valueReport, valueResultProblem, type CustomDeal, type CustomDealStep, type Feedback, type Lead, type MoneyResultRecord, type Recommendation, type Signal, type StoredEvent, type ValueResult, type ValueTotals, durableEvent, payloadGone } from "@karatos/core";
+import { supersedes, valueReport, valueResultProblem, type CustomDeal, type CustomDealStep, type Feedback, type Lead, type MoneyResultRecord, type Recommendation, type Signal, type StoredEvent, type ValueResult, type ValueTotals, durableEvent, payloadGone } from "@karatos/core";
 import { addDays, dayBounds, isDay, isTimeZone, localDay, type Citation } from "./brief.js";
 import { catalogStanding, CATALOG_TYPES } from "./catalog-gaps.js";
 import { withheldStatus, withhold, type FeedCoverage, type FeedId, type Withheld } from "./coverage.js";
@@ -1199,7 +1199,7 @@ export function karatosRecommendations(input: { organizationId: string; from: st
     // As the ledger reads them: a result it can't store or show (a bad checkpoint, an amount out of range) is left out.
     if (r.organizationId !== input.organizationId || !ids.has(r.recommendationId) || !(Date.parse(r.recordedAt) < to) || valueResultProblem(r)) continue;
     const seen = latest.get(r.recommendationId);
-    if (!seen || Date.parse(r.recordedAt) >= Date.parse(seen.recordedAt)) latest.set(r.recommendationId, r);
+    if (!seen || supersedes(r, seen)) latest.set(r.recommendationId, r);
   }
   const measured = { count: 0, cents: zero() };
   const reported = { count: 0, cents: zero() };
