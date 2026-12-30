@@ -231,8 +231,10 @@ describe("main: the running instance", () => {
     expect((await fetch(`http://127.0.0.1:${port}/v1/open-to-buy`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
     expect((await fetch(`http://127.0.0.1:${port}/v1/thresholds/suggestions`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
     // The year review runs; with nothing connected each section says so, with no figure, and it is the instance key's alone.
-    const review = (await (await fetch(`http://127.0.0.1:${port}/v1/review?period=2025`, { headers: instance })).json()) as { review: { period: { id: string; timeZone?: string }; timeZone: string; sales: { status: string; current: { revenueCents: number | null } }; service: { reviews: { status: string } } } };
+    const review = (await (await fetch(`http://127.0.0.1:${port}/v1/review?period=2025`, { headers: instance })).json()) as { review: { period: { id: string; timeZone?: string }; timeZone: string; sales: { status: string; current: { revenueCents: number | null } }; service: { reviews: { status: string } }; customers: { status: string; customerValue: { route: string; text: string } | null } } };
     expect(review.review).toMatchObject({ period: { id: "2025" }, timeZone: "America/Phoenix", sales: { status: "not_connected", current: { revenueCents: null } }, service: { reviews: { status: "not_connected" } } });
+    // Its customers section links the customer value report, which the instance serves, without repeating its figures.
+    expect(review.review.customers.customerValue).toEqual({ route: "GET /v1/customers/value", text: "Each customer's value, by channel and segment, is in GET /v1/customers/value; it isn't repeated here." });
     const printed = await fetch(`http://127.0.0.1:${port}/v1/review?period=2025&format=md`, { headers: instance });
     expect(printed.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
     expect(await printed.text()).toContain("# Review of 2025");

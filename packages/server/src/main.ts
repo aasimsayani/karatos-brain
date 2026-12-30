@@ -455,7 +455,8 @@ const storeGoals = createStoreGoals({
 
 // The year review: a year, quarter or month against the period before, sales, customers, leads and custom work,
 // marketing, service, goals, what KaratOS brought in (measured, reported and estimated kept apart) and next year's focus
-// points. Worked out each time it is read; nothing kept or sent. See docs/year-review.md.
+// points; its customers section links customer value (GET /v1/customers/value) instead of repeating it. Worked out each
+// time it is read; nothing kept or sent. See docs/year-review.md.
 const yearReview = createYearReview({
   memory,
   organizationId: config.ORGANIZATION_ID,
@@ -467,6 +468,8 @@ const yearReview = createYearReview({
   goals: (fromDay, toDay) => storeGoals.overPeriod(fromDay, toDay),
   moneyResults,
   openToBuy: () => openToBuy.report(),
+  // The customers section links customer value's report rather than repeating its figures.
+  customerValueRoute: "GET /v1/customers/value",
   coverage,
 });
 

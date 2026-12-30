@@ -20,3 +20,5 @@
 - The value ledger: when one measuring run records the 30, 60 and 90-day results of a recommendation at the same
   instant, the 90-day result now stands. Before, whichever the store listed last stood, so Postgres could report the
   30-day figure.
+- The review's customers section links customer value (`customers.customerValue`, `GET /v1/customers/value`) on a
+  running instance (with its figures, in the text and the Markdown too) and doesn't repeat customer value's figures.

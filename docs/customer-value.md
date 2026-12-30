@@ -96,6 +96,7 @@ The report reads the `customer_value` [coverage](coverage.md) feed (the store an
 
 - **The [daily brief](daily-brief.md)** has a "Customer value for YYYY-MM" section on the first day of the month the store is open (`STORE_HOURS`, `STORE_CLOSED_DATES`), for the month just ended: its new customers by channel, their projected 365-day value with its formula, the channel that pays back best, the money list's suggestion when there is one, and the tiers. It is worked out as of now, so only the briefs for today and yesterday have it.
 - **[Ask](ask.md)**: "Which channel brings the best customers?", "What's a customer worth?", "What's our repeat rate?" and "What's our customer acquisition cost?" answer from the report, with the customers, their revenue, each judged channel's 365-day value and the projection as cited facts.
+- **The [year review](year-review.md)**'s customers section counts new, returning and repeat customers for its period and links this report (`customers.customerValue.route`, `GET /v1/customers/value`) for each customer's value by channel and segment, which it doesn't repeat.
 - **Slack agents** get the report's text as context when a request asks what customers are worth or which channel brings the best ones, or the not-connected line. Counts and dollars only.
 - **[Threshold calibration](thresholds.md)** suggests `CUSTOMER_VALUE_MIN_COHORT` from the spread of the store's own customers' 365-day value.
 
