@@ -13,7 +13,7 @@ It is worked out from what the instance already ingests: the sales departments' 
 The response is `{ "audiences": { ... }, "exports": [ ... ] }`. `audiences` has:
 
 - **`segments`**, biggest value first. Each has its `id`, `name`, `description`, `size`, `baseCents`, `rate`, `rateLabel`, `rateFrom`, `valueCents` and `formula`, the `campaign` (`{ theme }`, a short theme only: KaratOS writes no copy), the `sendWindow` (`{ when, why, from }`), `excluded` (how many met the rule but were kept out, by reason), `members` (at most 500 shown, each with the customer's keyed reference, a reason code, why in words, its base and value, and its consent), `results` (below), `readFrom`, a `citation` and `text`.
-- **`customers`** (in at least one segment), **`totalValueCents`** (a customer in two segments counts in both), **`sends`**, **`rates`**, **`settings`** (`cooldownDays`, `resultDays`), **`notes`** and **`text`**.
+- **`customers`** (in at least one segment), **`consentKnown`** (of those, the customers whose consent to email or text marketing is on record, for [report readiness](report-readiness.md)), **`totalValueCents`** (a customer in two segments counts in both), **`sends`**, **`rates`**, **`settings`** (`cooldownDays`, `resultDays`), **`notes`** and **`text`**.
 
 `exports` lists the latest 10 exports: segment, rows, rows left out for no contact on file, who and when.
 

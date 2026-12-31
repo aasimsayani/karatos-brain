@@ -119,6 +119,40 @@ describe("readiness report", () => {
     expect(renderReadiness(report({ verdict: "ready_with_warnings" }))).toContain(": ready to go live, with warnings (");
   });
 
+  it("prints the reports in their own section: known share, money value, why and the next step", () => {
+    const base = report();
+    const out = renderReadiness({
+      ...base,
+      checks: [...base.checks, { id: "reports", status: "warn", reason: "1 of 2 reports have everything they need", nextStep: "see GET /v1/readiness/reports" }, { id: "report.price_check", status: "warn", reason: "Price check: short", nextStep: "record karat" }],
+      reports: {
+        summary: { pass: 1, warn: 1, fail: 0, not_applicable: 1 },
+        knownShare: 0.817,
+        reports: [
+          { id: "price_check", name: "Price check", status: "warn", knownShare: 0.817, valueCents: 1_234_500, reason: "2 of 6 inputs short; karat: known for 7 of 10", nextStep: "record each gold piece's karat" },
+          { id: "lead_desk", name: "Lead desk", status: "pass", knownShare: 1, valueCents: null, reason: "has what it needs: 1 of 1 inputs known", nextStep: null },
+          { id: "money_list", name: "Money list", status: "not_applicable", knownShare: null, valueCents: null, reason: "Money list isn't set up on this instance", nextStep: null },
+        ],
+      },
+    });
+    expect(out).not.toContain("WARN report.price_check");
+    expect(out).not.toContain("WARN reports:");
+    expect(out.endsWith(
+      [
+        "n/a  verify: none of the systems turned on can be verified yet",
+        "",
+        "Reports: 1 ready, 1 missing data, 0 with a setting to fix; 82% of their inputs known (GET /v1/readiness/reports for every input)",
+        "WARN Price check (82% known, worth $12,345.00): 2 of 6 inputs short; karat: known for 7 of 10",
+        "     next: record each gold piece's karat",
+        "ok   Lead desk (100% known): has what it needs: 1 of 1 inputs known",
+        "n/a  1 more not set up or with nothing to count yet",
+        "",
+      ].join("\n"),
+    )).toBe(true);
+    const none = renderReadiness({ ...base, reports: { summary: { pass: 0, warn: 0, fail: 0, not_applicable: 0 }, knownShare: null, reports: [] } });
+    expect(none).toContain("Reports: 0 ready, 0 missing data, 0 with a setting to fix; n/a of their inputs known");
+    expect(none).not.toContain("more not set up");
+  });
+
   it("exits 1 only when the instance isn't ready", () => {
     expect(readinessExitCode(report())).toBe(1);
     expect(readinessExitCode(report({ verdict: "ready_with_warnings" }))).toBe(0);

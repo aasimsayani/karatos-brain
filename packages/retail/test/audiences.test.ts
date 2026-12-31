@@ -201,6 +201,9 @@ describe("audiences: who is kept out", () => {
     expect(who(r, "second_purchase").sort()).toEqual(["c:b", "c:c", "c:d", "c:f", "c:g", "c:h"]);
     expect(seg(r, "second_purchase").excluded).toMatchObject({ no_consent: 2 });
     expect(seg(r, "second_purchase").members.find((m) => m.customer === "c:d")!.consent).toEqual({ email: false, sms: true });
+    // On record for c:b, c:c and c:d (a consent record or profile says yes or no); c:e and c:a are kept out for no
+    // consent, and c:f (push only), c:g (an unknown word) and c:h (nothing) have none on record.
+    expect([r.customers, r.consentKnown]).toEqual([6, 3]);
   });
 
   it("orders consent changes by when they changed, not when they were read, and ignores a statement dated after now", () => {

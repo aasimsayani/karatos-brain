@@ -293,6 +293,12 @@ export interface PriceCheck {
      * no Shopify store is connected and synced (the server's coverage), never 0.
      */
     madeKnown: { metal: number; karat: number; weight: number; metalValue: number } | null;
+    /**
+     * Pieces for sale whose latest Shopify record was read with its detail metafields (read), and of those the pieces
+     * with at least one mapped metafield found (SHOPIFY_DETAIL_METAFIELDS): how well the mapping fits the store's
+     * products. Null when no Shopify store is connected and synced, never 0.
+     */
+    details: { read: number; found: number } | null;
   };
   /** Every flagged piece's value, summed, with how it is worked out. */
   value: { valueCents: number; formula: string };
@@ -613,6 +619,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
 
   const pieces: PricePiece[] = [];
   const madeKnown = { metal: 0, karat: 0, weight: 0, metalValue: 0 };
+  const details = { read: 0, found: 0 };
   const unsold: { piece: PricePiece; metal: Metal | null; karat: number | null; key: string }[] = [];
   const similarSales = new Map<string, { cents: number; key: string; eventId: string }[]>();
   const groupOf = (category: string, metal: Metal | null, karat: number | null) => `${category}\u0000${metal ?? ""}\u0000${metal === "gold" ? (karat ?? "") : ""}`;
@@ -658,6 +665,11 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
       karat: f.karat !== null ? "pos_receipt" : web?.karat != null ? "shopify_metafield" : null,
       weight: f.weightGrams !== null ? "pos_receipt" : web?.weightGrams != null ? "shopify_metafield" : shippingUsed ? "shipping_weight" : null,
     };
+    // Readiness: of the pieces whose latest Shopify record was read with its details, those with any mapped detail found.
+    if (web) {
+      details.read++;
+      if (web.metal !== null || web.karat !== null || web.weightGrams !== null || web.stone !== null || web.stoneCarat !== null || web.size !== null || web.finish !== null) details.found++;
+    }
     const notKnown: PriceUnknown[] = [];
     if (!metal) notKnown.push("metal");
     if (weightGrams === null) notKnown.push("weight");
@@ -871,6 +883,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
       metalRose: flagged.filter((p) => p.flags.some((x) => x.kind === "metal_rose")).length,
       notKnown: { metal: count("metal"), weight: count("weight"), karat: count("karat"), spot: count("spot"), cost: count("cost"), price_history: count("price_history") },
       madeKnown,
+      details,
     },
     value: {
       valueCents,

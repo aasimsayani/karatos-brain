@@ -21,7 +21,7 @@ import { PINGS_NOT_TAKEN } from "./pings.js";
 
 export type ReadinessStatus = "pass" | "warn" | "fail" | "not_applicable";
 export type ReadinessVerdict = "ready" | "ready_with_warnings" | "not_ready";
-export type ReadinessArea = "settings" | "connector" | "dead_letters" | "department" | "reasoning" | "verify" | "thresholds" | "backups" | "retention" | "monitoring";
+export type ReadinessArea = "settings" | "connector" | "dead_letters" | "department" | "reasoning" | "verify" | "thresholds" | "backups" | "retention" | "monitoring" | "reports";
 
 export interface ReadinessCheck {
   /** Stable id, such as settings, connector.shopify.import or department.inventory. */
@@ -40,6 +40,10 @@ export interface ReadinessCheck {
   ageHours?: number;
   /** Which of a check's reasons this is, where one status has several, such as a webhook check's quiet or rejected. */
   code?: string;
+  /** A report check's share of its inputs known, 0 to 1. */
+  knownShare?: number;
+  /** A report check's money value now, in cents, where it has one. */
+  valueCents?: number;
 }
 
 export interface ReadinessReport {
@@ -51,6 +55,20 @@ export interface ReadinessReport {
   /** Steps left off nextSteps for length; each is still on its check. */
   moreSteps: number;
   checks: ReadinessCheck[];
+  /**
+   * The sales reports: how many are ready, their mean share of inputs known, and the next steps worth the most first.
+   * Absent when no report is set up here. Each report's own check is in checks (area reports); GET /v1/readiness/reports
+   * has every input.
+   */
+  reports?: ReadinessReportsSection;
+}
+
+/** The reports section of the readiness report. */
+export interface ReadinessReportsSection {
+  summary: Record<ReadinessStatus, number>;
+  knownShare: number | null;
+  nextSteps: { report: string; name: string; step: string; valueCents: number | null }[];
+  reports: { id: string; name: string; status: ReadinessStatus; knownShare: number | null; valueCents: number | null; reason: string; nextStep: string | null }[];
 }
 
 /** One setting from the secrets manifest, by name and status only: never its value. */
@@ -128,6 +146,8 @@ export interface ReadinessSources extends ReadinessOptions {
   thresholds?: ThresholdSettings;
   /** SUPPORT_API_KEY is set, so the instance monitor can watch the instance. */
   supportKey: boolean;
+  /** The reports' checks (report-readiness.ts) and their section. Absent: no report is set up, and none is checked. */
+  reports?: { checks: readonly ReadinessCheck[]; section: ReadinessReportsSection };
 }
 
 /** What a delivery turned away for, in a sentence, and what usually fixes it. */
@@ -694,7 +714,10 @@ export async function readReadiness(sources: ReadinessSources): Promise<Readines
   checks.push(deadLetterCheck("dead_letters", null, enabled.length ? "other sources" : "any source", deadLetters.filter((d) => d.source === null || !enabled.includes(d.source))));
   checks.push(...departmentChecks(departments, sources));
   checks.push(reasoningCheck(sources.reasoning, now), verifyCheck(verifyRun, sources), thresholds, backupsCheck(backupRun, sources), retentionCheck(sources), monitoringCheck(sources));
-  return summarizeReadiness(checks, now.toISOString());
+  // The reports only ever warn, unless one of their own settings isn't in its expected form.
+  if (sources.reports?.checks.length) checks.push(...sources.reports.checks);
+  const report = summarizeReadiness(checks, now.toISOString());
+  return sources.reports?.checks.length ? { ...report, reports: sources.reports.section } : report;
 }
 
 /**
@@ -751,6 +774,8 @@ export const SUPPORT_READINESS_PHRASES: Readonly<Record<string, Phrases>> = {
   },
   retention: { pass: "raw vendor data is cleared on schedule" },
   monitoring: { pass: "a support key is set", warn: "no support key is set" },
+  reports: { pass: "every report set up has the data it needs", warn: "some reports are missing data they need", fail: "a report's own setting isn't in the expected form" },
+  "report.*": { pass: "has the data it needs", warn: "is missing some of the data it needs", fail: "one of its own settings isn't in the expected form", not_applicable: "isn't set up or has nothing to count yet" },
 };
 
 const GENERIC_PHRASES: Record<ReadinessStatus, string> = { pass: "passes", warn: "needs a look", fail: "fails", not_applicable: "doesn't apply" };

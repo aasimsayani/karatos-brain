@@ -65,6 +65,13 @@ describe("the price check with the website's details", () => {
     expect(piece(r, "WATCH-1").detailSources).toEqual({ metal: null, karat: null, weight: null });
   });
 
+  it("counts the Shopify products read with their details, and those where any mapped metafield is found", () => {
+    const metalOnly = shopify("2026-12-01", "shopify:product:5", [{ variantId: "shopify:variant:51", sku: "WEB-AG", priceCents: 9_000, inventoryQuantity: 1, metal: "silver" }]);
+    const bare = shopify("2026-12-01", "shopify:product:6", [{ variantId: "shopify:variant:61", sku: "WEB-NONE", priceCents: 9_000, inventoryQuantity: 1 }]);
+    expect(build([metalOnly, bare]).counts.details).toEqual({ read: 2, found: 1 });
+    expect(build([]).counts.details).toEqual({ read: 0, found: 0 });
+  });
+
   it("counts the pieces the website's details made known", () => {
     const before = build([]);
     const r = build(details());

@@ -83,7 +83,7 @@ The suggestion is to **review** the price toward the similar median, **never und
     "settings": { "targetMarginPercent": 50, "useShippingWeight": false, "metalFactor": 1.25, "metalRisePercent": 5, "paceDays": 28, "forecastDays": 90, "staleDays": 90, "highFactor": 1.5, "similarMin": 3, "strongUnits": 3, "roomPoints": 10 },
     "spot": [{ "metal": "gold", "spotPerTroyOunceCents": 222600, "day": "2027-02-01", "current": true, "previousPerTroyOunceCents": 205000, "movePercent": 8.6 }],
     "metalsKnown": true,
-    "counts": { "pieces": 7, "checked": 7, "flagged": 4, "belowMetal": 1, "belowTargetMargin": 2, "metalRose": 1, "notKnown": { "metal": 1, "weight": 2, "karat": 1, "spot": 0, "cost": 1, "price_history": 6 }, "madeKnown": { "metal": 1, "karat": 1, "weight": 2, "metalValue": 1 } },
+    "counts": { "pieces": 7, "checked": 7, "flagged": 4, "belowMetal": 1, "belowTargetMargin": 2, "metalRose": 1, "notKnown": { "metal": 1, "weight": 2, "karat": 1, "spot": 0, "cost": 1, "price_history": 6 }, "madeKnown": { "metal": 1, "karat": 1, "weight": 2, "metalValue": 1 }, "details": { "read": 2, "found": 2 } },
     "value": { "valueCents": 297100, "formula": "For each flagged piece, … = $2,971.00" },
     "pieces": [ … ], "sellingWell": [ … ], "review": [ … ],
     "missing": [], "notes": [ … ], "text": "Price check: 4 pieces of 7 to reprice …"
@@ -92,7 +92,7 @@ The suggestion is to **review** the price toward the similar median, **never und
 }
 ```
 
-`counts.madeKnown` counts the pieces whose metal, karat, weight and metal value are known only because of the website's details: not known from the receipts alone, known with them. The text says how many metal values they made known.
+`counts.madeKnown` counts the pieces whose metal, karat, weight and metal value are known only because of the website's details: not known from the receipts alone, known with them. The text says how many metal values they made known. `counts.details` (`{ read, found }`) counts the pieces for sale whose latest Shopify record was read with its details, and of those the pieces with at least one mapped metafield found, so [report readiness](report-readiness.md) can say how well `SHOPIFY_DETAIL_METAFIELDS` fits the store; null, like `madeKnown`, when no Shopify store is connected and synced.
 
 Each piece has a stable `id` (`prc_…`, from its SKU), the fields above, its flags with `why`, `correctedPriceCents`, `forecastUnits`, `valueCents`, `formula` and a `citation` of the events behind it. Flagged pieces come first, worth the most first; at most 100 are listed, and the counts cover them all.
 
