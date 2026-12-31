@@ -1,7 +1,7 @@
 import { durableEvent, payloadGone, type CustomDeal, type Lead, type Signal } from "@karatos/core";
 import { addDays, dayBounds, isDay, isTimeZone, localDay, type Citation } from "./brief.js";
 import type { FeedCoverage, FeedId, SourceGroupId } from "./coverage.js";
-import { SOURCE_GROUPS, notConnectedText } from "./coverage.js";
+import { SOURCE_GROUPS, lookbackText, notConnectedText } from "./coverage.js";
 import { dollars, value } from "./department.js";
 import type { LeadInquiry } from "./lead-desk.js";
 import type { MarketingReturn } from "./marketing-return.js";
@@ -825,7 +825,11 @@ function coverageOf(metric: GoalMetricInfo, coverage: StoreGoalsInput["coverage"
   const unnamed = c.connected.some((s) => !Object.values(SOURCE_GROUPS).some((group) => (group.integrations as readonly string[]).includes(s.id)));
   if (unnamed) return null;
   const missing = metric.groups.filter((g) => c.notConnected.some((n) => n.group === g));
-  if (missing.length === metric.groups.length) return `${metric.label}: ${notConnectedText(missing.map((g) => ({ group: g, label: SOURCE_GROUPS[g].label, integrations: [...SOURCE_GROUPS[g].integrations] })))}. No figure is shown, not 0: nothing that would count it is connected.`;
+  if (missing.length === metric.groups.length) {
+    // A system of the goal's kinds that sent records once and none within the lookback is named; else the rule is said.
+    const silent = (c.silent ?? []).filter((s) => metric.groups.some((g) => (SOURCE_GROUPS[g].integrations as readonly string[]).includes(s.id)));
+    return `${metric.label}: ${notConnectedText(missing.map((g) => ({ group: g, label: SOURCE_GROUPS[g].label, integrations: [...SOURCE_GROUPS[g].integrations] })))}. No figure is shown, not 0: nothing that would count it is connected. ${lookbackText({ silent, lookbackDays: c.lookbackDays })}`;
+  }
   return null;
 }
 

@@ -422,7 +422,8 @@ void webhookHealth.load().then((records) => {
 });
 
 // Coverage: which systems feed each report and how their syncs stand, from the settings, the runner's last runs, the
-// import checkpoints and webhook delivery health, so a figure nothing connected could count is "not connected", never 0.
+// import checkpoints, webhook delivery health and every system that has sent each report's records, so a figure nothing
+// connected could count is "not connected", never 0.
 const coverage = createCoverageReader({
   memory,
   organizationId: config.ORGANIZATION_ID,
@@ -433,6 +434,9 @@ const coverage = createCoverageReader({
   syncStatus: () => sync.latest(),
   webhookHealth: webhookHealthStore,
   syncIntervalMinutes: config.SYNC_INTERVAL_MINUTES,
+  // Records sent another way keep their system connected for COVERAGE_LOOKBACK_DAYS: every system seen in that time
+  // counts, not only the latest, and one silent for longer is not connected.
+  lookbackDays: config.COVERAGE_LOOKBACK_DAYS,
 });
 
 // Store goals: each goal in STORE_GOALS (website and store sales, revenue, custom and quality custom leads, custom

@@ -494,7 +494,7 @@ describe("store goals: the figures, by hand", () => {
 });
 
 describe("store goals: coverage", () => {
-  const notShown = (feed: "leads" | "sales" | "custom_deals"): FeedCoverage => ({ feed, label: "Leads", state: "not_connected", shown: false, connected: [], notConnected: [{ group: "forms", label: "lead forms", integrations: ["custom_forms"] }], missing: [], text: "Leads: not connected: lead forms. No figure is shown, not 0: nothing that would count it is connected." });
+  const notShown = (feed: "leads" | "sales" | "custom_deals"): FeedCoverage => ({ feed, label: "Leads", state: "not_connected", shown: false, connected: [], notConnected: [{ group: "forms", label: "lead forms", integrations: ["custom_forms"] }], missing: [], text: "Leads: not connected: lead forms. No figure is shown, not 0: nothing that would count it is connected. A system that has sent nothing for it in the last 90 days counts as not connected." });
   const shownWithout = (groups: ("store" | "pos")[]): FeedCoverage => ({
     feed: "sales",
     label: "Orders and sales",
@@ -516,7 +516,7 @@ describe("store goals: coverage", () => {
     // Sales are fed by the point of sale, but no website store is connected: website goals aren't, store goals are.
     const web = goalOf(r, "web_sales_per_day");
     expect(web.status).toBe("not_connected");
-    expect(web.notConnected).toBe("Website sales a day: not connected: Shopify (Shopify, WooCommerce, BigCommerce, Wix, Squarespace, Etsy, Amazon, eBay, Whatnot, WatchTraderHub).".replace(/ \(Shopify, .*\)\./, ". No figure is shown, not 0: nothing that would count it is connected."));
+    expect(web.notConnected).toBe("Website sales a day: not connected: Shopify (Shopify, WooCommerce, BigCommerce, Wix, Squarespace, Etsy, Amazon, eBay, Whatnot, WatchTraderHub).".replace(/ \(Shopify, .*\)\./, ". No figure is shown, not 0: nothing that would count it is connected. A system that has sent nothing for it in the last 90 days counts as not connected."));
     expect(goalOf(r, "store_sales_per_week").status).toBe("behind");
     expect(goalOf(r, "custom_deals_won_per_month").status).toBe("on_pace");
     const brief = briefStoreGoals(r)!;

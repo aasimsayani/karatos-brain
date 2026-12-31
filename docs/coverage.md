@@ -4,7 +4,7 @@ A count of 0 means a system that would count it is connected, has synced, and no
 
 This matters because a 0 that only means "nothing is connected" reads as a real problem. An instance with no store, lead form or phone connector once reported 0 orders and 0 leads. The Slack agents then went looking for a lead problem, while the store had taken 9 online orders that week. Now that instance says "Orders and sales: not connected: Shopify, point of sale" and "Leads: not connected: lead forms, Quo, booking, messages", and the agents are told that a figure that is not connected is unknown.
 
-Working it out is read-only. It reads the instance's settings, its sync runs, its webhook health and the latest event of each kind. No vendor is called and no scope changes.
+Working it out is read-only. It reads the instance's settings, its sync runs, its webhook health and every system that has sent records of each kind, with when its newest one occurred. No vendor is called and no scope changes.
 
 ## What feeds what
 
@@ -34,13 +34,25 @@ Each connector that feeds a figure is in one of these states. A feed takes the b
 
 | State | Means | Shown as |
 | --- | --- | --- |
-| `not_connected` | Nothing that feeds it is turned on in `ENABLED_INTEGRATIONS` and syncing or taking webhooks, and no record of its kind has come in another way (such as `POST /v1/events`). | "not connected: …". No figure, not 0. |
+| `not_connected` | Nothing that feeds it is turned on in `ENABLED_INTEGRATIONS` and syncing or taking webhooks, and no record of its kind has come in another way (such as `POST /v1/events`) within `COVERAGE_LOOKBACK_DAYS`. | "not connected: …", then the lookback ("A system that has sent nothing for it in the last 90 days counts as not connected.", or the silent system by name). No figure, not 0. |
 | `not_synced` | A connector is connected, but it hasn't finished a sync, or no webhook delivery from it has been accepted. | "connected, not synced yet: …". No figure, not 0. |
 | `sync_failed` | The connector's last sync failed. | "connected, last sync failed: …". The figures are shown if it has synced before, with that said. Otherwise none. |
 | `stale` | The connector's last sync finished more than 24 hours ago, or twice the sync interval if that is longer. For a webhook connector, no delivery has been accepted in 7 days. These are the same rules as [readiness](deployment/instances.md#going-live). | "connected, sync stale: …". The figures are shown, with that said. |
 | `synced` | It synced recently. | "connected and synced (Shopify), so a 0 is a real 0." |
 
 A connector that finished its first sync before a restart still counts as synced, because the instance keeps its import checkpoint. Kinds that are still not connected are named too ("Also not connected: point of sale."), so a 0 from the store alone is not read as 0 in-store sales.
+
+## Records sent another way
+
+Records can come in without a connector: sent to `POST /v1/events`, or from an import. Each system that sent records of a feed's kinds counts as connected for that feed. Every such system counts, not only the one that sent the latest record. So a store that sells on both Shopify and Square has its website figures and website goals connected even when its last sale came from Square.
+
+A system counts for `COVERAGE_LOOKBACK_DAYS` (default 90, 7 to 730) after its newest record of the feed's kinds. A system that has sent none of them in that time counts as not connected. Where its kind isn't otherwise connected, the line names it: "Also not connected: point of sale. Square's newest records are from 2026-08-19, more than 90 days back (COVERAGE_LOOKBACK_DAYS), so it counts as not connected." A feed nothing feeds says the rule: "A system that has sent nothing for it in the last 90 days counts as not connected." The same words go in `missing`. Each feed's coverage carries `silent` (the systems named, each with its newest record's time) and `lookbackDays`.
+
+The lookback counts by when records occurred, up to the end of the day under way. A record dated later than that isn't counted.
+
+`ENABLED_INTEGRATIONS` still decides for a connector that syncs or takes webhooks here. It is judged by its syncs and deliveries, never by its records, so a turned-on connector whose first sync failed stays "not synced" whatever came in another way. A system that isn't turned on can still count through its records, within the lookback.
+
+How it is read: one read per coverage check, `eventSources` on the memory store. For every event type a feed reads, it gives each system that sent events of that type and the newest one's time. On Postgres that is a skip scan over the index `events_org_type_source_idx` (`organization_id, type, source, occurred_at desc`, migration `20261231000003_coverage_sources.sql`). It costs one index probe per type and system, never a pass over the events, however many a store has. It reads only names, types and times, which raw-data retention never clears, so a system still counts after its records' payloads are gone. The [durable history test](../packages/server/test/durable-history.test.ts) works coverage out before and after retention and checks it is the same. At most `COVERAGE_MAX_SOURCES` (2,000) type-and-system pairs are read, so a flood of made-up sources can't make coverage slow.
 
 ## How each report shows it
 
@@ -72,4 +84,4 @@ If coverage can't be read, each report is served as it was before, with no cover
 ## Code
 
 - `packages/retail/src/coverage.ts`: the groups, feeds and states, `instanceCoverage`, `coverageSnapshot`, `coverageMissing` and `withhold`.
-- `packages/server/src/coverage.ts`: `createCoverageReader` (settings, sync runs, checkpoints, webhook health and latest events), `coverReport`, `coverMoneySources`, `coverMoneyResultSources`, and the agent context.
+- `packages/server/src/coverage.ts`: `createCoverageReader` (settings, sync runs, checkpoints, webhook health and every system each feed's records came from, within `COVERAGE_LOOKBACK_DAYS`), `coverReport`, `coverMoneySources`, `coverMoneyResultSources`, and the agent context.
