@@ -100,6 +100,7 @@ describe("main: the running instance", () => {
       OTB_MONTHS: "4",
       OTB_STOCK_TO_SALES: "2.5",
       CUSTOMER_VALUE_MIN_COHORT: "12",
+      COVERAGE_LOOKBACK_DAYS: "120",
       FILE_SEARCH_EXCLUDE: "dropbox, google_workspace:HR",
       BACKUP_MAX_AGE_HOURS: "48",
       // The store's own detail metafields, and shipping weights let in: the support status says so.
@@ -220,6 +221,9 @@ describe("main: the running instance", () => {
     const cv = (await (await fetch(`http://127.0.0.1:${port}/v1/customers/value`, { headers: instance })).json()) as { customerValue: { status: string; settings: { minCohort: number } }; coverage: { state: string } };
     expect(cv.customerValue).toMatchObject({ status: "not_connected", settings: { minCohort: 12 } });
     expect(cv.coverage.state).toBe("not_connected");
+    // Coverage runs with COVERAGE_LOOKBACK_DAYS, and the not-connected line says it.
+    expect((cv.coverage as unknown as { lookbackDays: number; text: string }).lookbackDays).toBe(120);
+    expect((cv.coverage as unknown as { text: string }).text).toContain("A system that has sent nothing for it in the last 120 days counts as not connected.");
     expect((await fetch(`http://127.0.0.1:${port}/v1/customers/value`, { headers: { authorization: `Bearer ${supportKey}` } })).status).toBe(403);
     expect((await fetch(`http://127.0.0.1:${port}/v1/customers/value`)).status).toBe(401);
     expect((await fetch(`http://127.0.0.1:${port}/v1/customers/value`, { method: "POST", headers: instance })).status).toBe(405);
@@ -354,6 +358,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       OTB_MONTHS: tuned(4, 3),
       OTB_STOCK_TO_SALES: tuned(2.5, 3),
       CUSTOMER_VALUE_MIN_COHORT: tuned(12, 10),
+      COVERAGE_LOOKBACK_DAYS: tuned(120, 90),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),

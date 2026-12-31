@@ -87,6 +87,8 @@ import {
   CUSTOMER_VALUE_MIN_COHORT_RANGE,
   MONEY_RESULT_DAYS,
   MONEY_RESULT_DAYS_RANGE,
+  COVERAGE_LOOKBACK_DAYS,
+  COVERAGE_LOOKBACK_DAYS_RANGE,
   LEAD_REPLY_TARGET_HOURS,
   REVIEW_ASK_DAYS,
   REVIEW_ASK_DAYS_RANGE,
@@ -363,6 +365,11 @@ export const InstanceConfigSchema = z
   CUSTOMER_VALUE_MIN_COHORT: z.coerce.number().int().min(CUSTOMER_VALUE_MIN_COHORT_RANGE.min).max(CUSTOMER_VALUE_MIN_COHORT_RANGE.max).default(CUSTOMER_VALUE_MIN_COHORT),
   /** Days, 1 to 60, after a money list entry is marked done within which its outcome (a sale, a payment, an accepted quote, a booking) is credited to it. See docs/money-list-results.md. */
   MONEY_RESULT_DAYS: z.coerce.number().int().min(MONEY_RESULT_DAYS_RANGE.min).max(MONEY_RESULT_DAYS_RANGE.max).default(MONEY_RESULT_DAYS),
+  /**
+   * Days, 7 to 730, a record sent another way (POST /v1/events, an import) keeps its system connected for each report
+   * it feeds; a system that has sent none of a report's records in that time counts as not connected. See docs/coverage.md.
+   */
+  COVERAGE_LOOKBACK_DAYS: z.coerce.number().int().min(COVERAGE_LOOKBACK_DAYS_RANGE.min).max(COVERAGE_LOOKBACK_DAYS_RANGE.max).default(COVERAGE_LOOKBACK_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
   SALES_PACE_ALERT_PERCENT: z.coerce.number().int().min(10).max(90).default(PACE_ALERT_SHARE * 100),
   /**
@@ -669,6 +676,7 @@ export type TunableSetting =
   | "OTB_MONTHS"
   | "OTB_STOCK_TO_SALES"
   | "CUSTOMER_VALUE_MIN_COHORT"
+  | "COVERAGE_LOOKBACK_DAYS"
   | RetailLimitSetting;
 
 /** STORE_GOALS for the support status: each goal's target (and a range's top under metric.high), in its unit. Settings only. */
@@ -732,6 +740,7 @@ export function instanceLimits(
     OTB_MONTHS: plain(config.OTB_MONTHS, OTB_MONTHS),
     OTB_STOCK_TO_SALES: plain(config.OTB_STOCK_TO_SALES, OTB_STOCK_TO_SALES),
     CUSTOMER_VALUE_MIN_COHORT: plain(config.CUSTOMER_VALUE_MIN_COHORT, CUSTOMER_VALUE_MIN_COHORT),
+    COVERAGE_LOOKBACK_DAYS: plain(config.COVERAGE_LOOKBACK_DAYS, COVERAGE_LOOKBACK_DAYS),
     ...retail,
   };
 }

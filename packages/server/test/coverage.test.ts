@@ -197,7 +197,7 @@ describe("every report, not connected: null, with what isn't connected, never 0"
     expect(r.leads.coverage).toMatchObject({ feed: "leads", state: "not_connected", shown: false });
     expect(r.leads.summary.counts).toEqual({ waiting: null, replied: null, gone_quiet: null, won: null, closed: null });
     expect(r.leads.summary.pastDueCount).toBeNull();
-    expect(r.leads.summary.text).toBe("Leads: not connected: lead forms, Quo, booking, messages. No figure is shown, not 0: nothing that would count it is connected.");
+    expect(r.leads.summary.text).toBe("Leads: not connected: lead forms, Quo, booking, messages. No figure is shown, not 0: nothing that would count it is connected. A system that has sent nothing for it in the last 90 days counts as not connected.");
     expect(r.leads.summary.replyTargetHours).toBe(2);
     expect(r.scorecard.scorecard.trailing.current.overall.leads).toBeNull();
     expect(r.scorecard.scorecard.weeks.every((w: any) => w.overall.leads === null)).toBe(true);
@@ -218,7 +218,7 @@ describe("every report, not connected: null, with what isn't connected, never 0"
     expect(r.products.products.text).toContain("Online products: not connected: Google Analytics, Shopify");
     expect(r.reviews.reviews).toMatchObject({ status: "not_connected" });
     expect(r.reviews.coverage.state).toBe("not_connected");
-    expect(r.reviews.reviews.text).toBe("Reviews: not connected: review sites. No figure is shown, not 0: nothing that would count it is connected.");
+    expect(r.reviews.reviews.text).toBe("Reviews: not connected: review sites. No figure is shown, not 0: nothing that would count it is connected. A system that has sent nothing for it in the last 90 days counts as not connected.");
     expect(r.brief.sales.status).toBe("not_connected");
     expect(r.brief.leads).toBeNull();
     expect(r.brief.coverage.leads.state).toBe("not_connected");

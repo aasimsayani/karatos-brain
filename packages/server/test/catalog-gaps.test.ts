@@ -128,7 +128,7 @@ describe("GET /v1/catalog/gaps", () => {
     expect(r.catalog.status).toBe("not_connected");
     expect(r.catalog.totals.pieces).toBeNull();
     expect(r.catalog.gaps.unlisted.count).toBeNull();
-    expect(r.catalog.text).toBe("Catalog gaps: not connected: point of sale or inventory. No figure is shown, not 0: it compares one kind of system with another, and Shopify alone can't say.");
+    expect(r.catalog.text).toBe("Catalog gaps: not connected: point of sale or inventory. No figure is shown, not 0: it compares one kind of system with another, and Shopify alone can't say. A system that has sent nothing for it in the last 90 days counts as not connected.");
     expect(r.catalog.settings.minCents).toBe(50_000);
     // Only the POS: the website isn't connected.
     const pos = await start({ coverage: covered(["inventory_pos"]) });
@@ -136,7 +136,7 @@ describe("GET /v1/catalog/gaps", () => {
     expect(text).toContain("not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace)");
     // Neither.
     expect((await (await start({ coverage: covered([]) })).call("GET", "/v1/catalog/gaps")).body.catalog.text).toBe(
-      "Catalog gaps: not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace), point of sale or inventory. No figure is shown, not 0: nothing that would count it is connected.",
+      "Catalog gaps: not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace), point of sale or inventory. No figure is shown, not 0: nothing that would count it is connected. A system that has sent nothing for it in the last 90 days counts as not connected.",
     );
     // Both, synced: the figures stand.
     const both = await start({ coverage: covered(["shopify", "inventory_pos"]) });
@@ -237,7 +237,7 @@ describe("catalog gaps in ask, the brief, the money list and the agents' context
     expect(text).toContain("KaratOS never creates or edits a listing");
     expect(text).toContain("Catalog gaps: 4 in stock but not online, 1 sold out online but in the case");
     const missing = coveredContext("catalog", covered(["shopify"]), ctx);
-    expect(await missing("What's not on the website?")).toBe("Catalog gaps: not connected: point of sale or inventory. No figure is shown, not 0: it compares one kind of system with another, and Shopify alone can't say.");
+    expect(await missing("What's not on the website?")).toBe("Catalog gaps: not connected: point of sale or inventory. No figure is shown, not 0: it compares one kind of system with another, and Shopify alone can't say. A system that has sent nothing for it in the last 90 days counts as not connected.");
   });
 });
 

@@ -6,6 +6,13 @@ import type { Signal } from "./signals.js";
 import type { DocumentationState, Feedback, ReasoningRun, Recommendation, ReasoningContext } from "./reasoning.js";
 import type { ValueResult } from "./value.js";
 
+/** A system that has sent events of a type, and when the newest of them occurred. */
+export interface EventSource {
+  type: string;
+  source: string;
+  lastAt: string;
+}
+
 /** Layer 2. Turns one event into zero or more canonical entities. */
 export interface Normalizer {
   readonly name: string;
@@ -31,6 +38,12 @@ export interface MemoryStore {
   eventsBetween(organizationId: string, types: readonly string[], from: string, to: string, limit: number): Promise<StoredEvent[]>;
   /** The latest event of these types that occurred before `before`, or null when there is none. */
   latestEventBefore(organizationId: string, types: readonly string[], before: string): Promise<StoredEvent | null>;
+  /**
+   * Every system that has sent events of these types that occurred before `before`, one row per type and system with
+   * the newest such event's time, ordered by type then system, at most `limit` rows. Names and times only, never a
+   * payload, so retention changes nothing here. Coverage reads it to know every system that feeds a report.
+   */
+  eventSources(organizationId: string, types: readonly string[], before: string, limit: number): Promise<EventSource[]>;
   appendDeadLetter(deadLetter: DeadLetter): Promise<void>;
   upsertEntities(entities: NormalizedEntity[]): Promise<void>;
   getEntity(organizationId: string, kind: EntityKind, id: string): Promise<NormalizedEntity | null>;

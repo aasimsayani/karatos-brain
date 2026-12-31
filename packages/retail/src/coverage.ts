@@ -23,8 +23,10 @@ import { INTEGRATIONS } from "@karatos/core";
  * Worked out from what the instance already knows: ENABLED_INTEGRATIONS, the
  * connectors the sync runner schedules and skips, their last runs and
  * historical-import checkpoints, the webhook route and its delivery health,
- * and, for data sent another way (POST /v1/events), the latest event a figure
- * reads. Pure: the server gathers the facts. Read-only. See docs/coverage.md.
+ * and, for data sent another way (POST /v1/events), every system that has sent
+ * the events a figure reads within COVERAGE_LOOKBACK_DAYS, not only the one
+ * that sent the latest. Pure: the server gathers the facts. Read-only. See
+ * docs/coverage.md.
  */
 
 // ---------------------------------------------------------------------------
@@ -167,6 +169,13 @@ export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
 export const COVERAGE_STALE_HOURS = 24;
 /** Days without an accepted webhook before a webhook-only source has gone quiet: the readiness report's quiet rule. */
 export const COVERAGE_WEBHOOK_QUIET_DAYS = 7;
+/**
+ * COVERAGE_LOOKBACK_DAYS: how far back a record sent another way (POST /v1/events, an import) keeps its system
+ * connected. A system whose newest record of a feed's kinds is older than this counts as not connected for that feed,
+ * and the not-connected words say so.
+ */
+export const COVERAGE_LOOKBACK_DAYS = 90;
+export const COVERAGE_LOOKBACK_DAYS_RANGE = { min: 7, max: 730 } as const;
 
 // ---------------------------------------------------------------------------
 // Facts and states
@@ -194,8 +203,23 @@ export interface CoverageFacts {
   webhookHealth?: readonly { integration: string; lastAcceptedAt: string | null }[] | null;
   /** SYNC_INTERVAL_MINUTES: a sync older than twice this (and COVERAGE_STALE_HOURS) is stale. */
   syncIntervalMinutes?: number;
-  /** The latest event each feed reads, for data that came in without a connector. */
+  /**
+   * Every system that has sent the events each feed reads, with its newest one's time, for data that came in without
+   * a connector. Each one whose newest is within the lookback counts as connected, however many there are.
+   */
+  seen?: Partial<Record<FeedId, readonly { source: string; lastAt: string }[]>>;
+  /** COVERAGE_LOOKBACK_DAYS. Absent: COVERAGE_LOOKBACK_DAYS. */
+  lookbackDays?: number;
+  /** The latest event a feed reads, as earlier readers gave it: counted the same way as one more `seen` system. */
   latest?: Partial<Record<FeedId, { source: string; occurredAt: string } | null>>;
+}
+
+/** A system that once sent a feed's records another way, and has sent none within the lookback: not connected. */
+export interface SilentSource {
+  id: string;
+  name: string;
+  /** When its newest record of the feed's kinds occurred. */
+  lastAt: string;
 }
 
 /** One system a figure reads from, connected some way. */
@@ -243,6 +267,10 @@ export interface FeedCoverage {
   missing: string[];
   /** In words, the way the brief, ask and the agents say it. */
   text: string;
+  /** Systems that sent its records another way but none within the lookback, so they count as not connected. */
+  silent?: SilentSource[];
+  /** The lookback, in days, a record sent another way keeps its system connected for. */
+  lookbackDays?: number;
 }
 
 export interface InstanceCoverage {
@@ -253,6 +281,7 @@ export interface InstanceCoverage {
 }
 
 const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
 const nameOf = (id: string) => INTEGRATIONS.find((i) => i.id === id)?.name ?? id;
 const list = (items: readonly string[]) => items.join(", ");
 
@@ -306,6 +335,20 @@ export function sourceStatus(id: string, facts: CoverageFacts): CoverageSource |
 /** Best first: the state a set of figures takes from the systems that feed it. */
 const RANK: Record<CoverageSource["state"], number> = { synced: 0, stale: 1, sync_failed: 2, not_synced: 3 };
 
+/**
+ * Every system that has sent a feed's records another way, each once with its newest time: the reader's `seen` list
+ * and an earlier reader's `latest`.
+ */
+function sentAnotherWay(feedId: FeedId, facts: CoverageFacts): { source: string; lastAt: string }[] {
+  const newest = new Map<string, string>();
+  const latest = facts.latest?.[feedId];
+  for (const s of [...(facts.seen?.[feedId] ?? []), ...(latest ? [{ source: latest.source, lastAt: latest.occurredAt }] : [])]) {
+    const at = newest.get(s.source);
+    if (at === undefined || Date.parse(s.lastAt) > Date.parse(at)) newest.set(s.source, s.lastAt);
+  }
+  return [...newest].map(([source, lastAt]) => ({ source, lastAt })).sort((a, b) => a.source.localeCompare(b.source));
+}
+
 /** How one set of figures is covered by the instance's systems. */
 export function feedCoverage(feedId: FeedId, facts: CoverageFacts): FeedCoverage {
   const feed = FEEDS[feedId];
@@ -315,11 +358,19 @@ export function feedCoverage(feedId: FeedId, facts: CoverageFacts): FeedCoverage
     return s ? [s] : [];
   });
   const has = new Set(connected.map((s) => s.id));
-  // Data that came in another way (POST /v1/events, an import) from a system no connector here syncs.
-  const latest = facts.latest?.[feedId];
-  if (latest && !has.has(latest.source)) {
-    connected.push({ id: latest.source, name: nameOf(latest.source), state: "synced", via: "events", everSynced: true, lastAt: latest.occurredAt, detail: `records from ${nameOf(latest.source)} have come into the instance` });
-    has.add(latest.source);
+  // Data that came in another way (POST /v1/events, an import) from systems no connector here syncs: every one that
+  // sent within the lookback counts, not only the latest. A connector that syncs here is judged by its syncs.
+  const lookbackDays = facts.lookbackDays ?? COVERAGE_LOOKBACK_DAYS;
+  const cutoff = Date.parse(facts.now) - lookbackDays * DAY_MS;
+  const silent: SilentSource[] = [];
+  for (const s of sentAnotherWay(feedId, facts)) {
+    if (has.has(s.source)) continue;
+    if (Date.parse(s.lastAt) < cutoff) {
+      silent.push({ id: s.source, name: nameOf(s.source), lastAt: s.lastAt });
+      continue;
+    }
+    connected.push({ id: s.source, name: nameOf(s.source), state: "synced", via: "events", everSynced: true, lastAt: s.lastAt, detail: `records from ${nameOf(s.source)} have come into the instance` });
+    has.add(s.source);
   }
   const notConnected: NotConnected[] = feed.groups
     .filter((g) => !SOURCE_GROUPS[g].integrations.some((id) => has.has(id)))
@@ -330,7 +381,31 @@ export function feedCoverage(feedId: FeedId, facts: CoverageFacts): FeedCoverage
   const lacking = feed.needsEvery === true && notConnected.length > 0;
   const state: SourceState = best && !lacking ? best.state : "not_connected";
   const shown = !lacking && connected.some((s) => s.everSynced);
-  return { feed: feedId, label: feed.label, state, shown, connected, notConnected, missing: coverageMissing({ connected, notConnected }), text: lacking && connected.length ? lackingText(feed.label, connected, notConnected) : coverageText(feed.label, state, connected, notConnected) };
+  // The silent systems worth naming: those of a kind that isn't connected, or of no kind this feed names when nothing is.
+  const named = silent.filter((s) => {
+    const groups = feed.groups.filter((g) => (SOURCE_GROUPS[g].integrations as readonly string[]).includes(s.id));
+    return groups.length ? groups.some((g) => notConnected.some((n) => n.group === g)) : state === "not_connected";
+  });
+  const quiet = { silent: named, lookbackDays };
+  const text = lacking && connected.length ? lackingText(feed.label, connected, notConnected, quiet) : coverageText(feed.label, state, connected, notConnected, quiet);
+  return { feed: feedId, label: feed.label, state, shown, connected, notConnected, missing: coverageMissing({ connected, notConnected, silent: named, lookbackDays }), text, silent: named, lookbackDays };
+}
+
+interface Quiet {
+  silent: readonly SilentSource[];
+  lookbackDays: number;
+}
+
+/**
+ * The lookback in words, for a not-connected line: each system that has gone silent by name, or the rule when none
+ * has (and `always`). "Square's newest records are from 2026-08-31, more than 90 days back (COVERAGE_LOOKBACK_DAYS), so
+ * it counts as not connected."
+ */
+export function lookbackText(quiet: { silent?: readonly SilentSource[] | undefined; lookbackDays?: number | undefined }, always = true): string {
+  const days = quiet.lookbackDays ?? COVERAGE_LOOKBACK_DAYS;
+  const silent = quiet.silent ?? [];
+  if (silent.length) return silent.map((s) => `${s.name}${s.name.endsWith("s") ? "'" : "'s"} newest records are from ${s.lastAt.slice(0, 10)}, more than ${days} days back (COVERAGE_LOOKBACK_DAYS), so it counts as not connected.`).join(" ");
+  return always ? `A system that has sent nothing for it in the last ${days} days counts as not connected.` : "";
 }
 
 /** "not connected: Shopify, point of sale": the systems that would feed a figure. */
@@ -339,15 +414,16 @@ export function notConnectedText(notConnected: readonly NotConnected[]): string 
 }
 
 /** A comparison with one side connected and the other not: which is missing, and that the connected side alone can't say. */
-function lackingText(label: string, connected: readonly CoverageSource[], notConnected: readonly NotConnected[]): string {
+function lackingText(label: string, connected: readonly CoverageSource[], notConnected: readonly NotConnected[], quiet: Quiet): string {
   const names = connected.map((s) => s.name);
   const who = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? "");
-  return `${label}: ${notConnectedText(notConnected)}. No figure is shown, not 0: it compares one kind of system with another, and ${who} alone can't say.`;
+  return `${label}: ${notConnectedText(notConnected)}. No figure is shown, not 0: it compares one kind of system with another, and ${who} alone can't say. ${lookbackText(quiet)}`;
 }
 
-function coverageText(label: string, state: SourceState, connected: readonly CoverageSource[], notConnected: readonly NotConnected[]): string {
-  if (state === "not_connected") return `${label}: ${notConnectedText(notConnected)}. No figure is shown, not 0: nothing that would count it is connected.`;
-  const also = notConnected.length ? ` Also ${notConnectedText(notConnected)}.` : "";
+function coverageText(label: string, state: SourceState, connected: readonly CoverageSource[], notConnected: readonly NotConnected[], quiet: Quiet): string {
+  if (state === "not_connected") return `${label}: ${notConnectedText(notConnected)}. No figure is shown, not 0: nothing that would count it is connected. ${lookbackText(quiet)}`;
+  const silent = lookbackText(quiet, false);
+  const also = notConnected.length ? ` Also ${notConnectedText(notConnected)}.${silent ? ` ${silent}` : ""}` : "";
   const synced = connected.filter((s) => s.state === "synced");
   const problems = connected.filter((s) => s.state !== "synced").map((s) => s.detail);
   if (state === "synced") {
@@ -381,9 +457,10 @@ export function coverageSnapshot(feeds: Readonly<Record<FeedId, FeedCoverage>>):
  * The sentences a report's `missing` list carries for its coverage: the kinds of system not connected, and any
  * connected one not synced, failed or stale. The same pattern marketing return and product performance already use.
  */
-export function coverageMissing(coverage: Pick<FeedCoverage, "connected" | "notConnected">): string[] {
+export function coverageMissing(coverage: Pick<FeedCoverage, "connected" | "notConnected" | "silent" | "lookbackDays">): string[] {
   const out: string[] = [];
-  if (coverage.notConnected.length) out.push(`${capital(notConnectedText(coverage.notConnected))}: connect one to see its figures here; until then they are unknown, not 0.`);
+  const silent = lookbackText(coverage, false);
+  if (coverage.notConnected.length) out.push(`${capital(notConnectedText(coverage.notConnected))}: connect one to see its figures here; until then they are unknown, not 0.${silent ? ` ${silent}` : ""}`);
   for (const s of coverage.connected) if (s.state !== "synced") out.push(`${capital(s.detail)}.`);
   return out;
 }
