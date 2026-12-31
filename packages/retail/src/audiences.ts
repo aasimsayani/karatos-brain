@@ -391,6 +391,8 @@ export interface Audiences {
   segments: AudienceSegment[];
   /** Customers in at least one segment. */
   customers: number;
+  /** Of those, the customers whose consent to email or text marketing is on record (a consent record says yes or no). */
+  consentKnown: number;
   /** The sum of the segments' values: a customer in two segments counts in both. */
   totalValueCents: number;
   sends: AudienceSends;
@@ -1029,6 +1031,8 @@ export function buildAudiences(input: AudienceInput): Audiences {
 
   const now = criteria(d, nowMs);
   const all = new Set<string>();
+  // Of them, those whose consent to email or text marketing is on record, for readiness: how far consent is tracked.
+  const consentKnown = new Set<string>();
   const segments: AudienceSegment[] = AUDIENCE_SEGMENT_IDS.map((id) => {
     const spec = AUDIENCE_SEGMENTS[id];
     const r = rates[spec.rateName];
@@ -1052,7 +1056,10 @@ export function buildAudiences(input: AudienceInput): Audiences {
       members.push({ customer: draft.customer, reason: draft.reason, why: draft.why, baseCents: draft.baseCents, valueCents: Math.round(draft.baseCents * (draft.rate ?? r.rate)), consent, eventIds: draft.eventIds, signalIds: draft.signalIds, ...(draft.next ? { next: draft.next } : {}) });
     }
     members.sort((a, b) => b.valueCents - a.valueCents || a.customer.localeCompare(b.customer));
-    for (const m of members) all.add(m.customer);
+    for (const m of members) {
+      all.add(m.customer);
+      if (m.consent.email !== null || m.consent.sms !== null) consentKnown.add(m.customer);
+    }
     const baseCents = members.reduce((n, m) => n + m.baseCents, 0);
     const valueCents = members.reduce((n, m) => n + m.valueCents, 0);
     const window = sendWindow(spec, d.sales, nowMs, d.tz);
@@ -1103,6 +1110,7 @@ export function buildAudiences(input: AudienceInput): Audiences {
     settings: { ...settings, resultDays: AUDIENCE_RESULT_DAYS },
     segments,
     customers: all.size,
+    consentKnown: consentKnown.size,
     totalValueCents: segments.reduce((n, s) => n + s.valueCents, 0),
     sends: { campaigns: sends.length, recentlyReached: recentlyReached.size, systems: sendSystems, withoutRecipients: withoutRecipients.length },
     rates,

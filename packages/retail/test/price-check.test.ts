@@ -59,7 +59,7 @@ describe("the price check, worked by hand", () => {
       ["COIN-24", [["below_metal", 134_200]], 134_200, 1, 1, 44_200],
       ["RING-14", [["metal_rose", 94_300]], 94_300, 2, 3, 12_900],
     ]);
-    expect(r.counts).toEqual({ pieces: 7, checked: 7, flagged: 4, belowMetal: 1, belowTargetMargin: 2, metalRose: 1, notKnown: { metal: 1, weight: 2, karat: 1, spot: 0, cost: 1, price_history: 6 }, madeKnown: { metal: 0, karat: 0, weight: 0, metalValue: 0 } });
+    expect(r.counts).toEqual({ pieces: 7, checked: 7, flagged: 4, belowMetal: 1, belowTargetMargin: 2, metalRose: 1, notKnown: { metal: 1, weight: 2, karat: 1, spot: 0, cost: 1, price_history: 6 }, madeKnown: { metal: 0, karat: 0, weight: 0, metalValue: 0 }, details: { read: 0, found: 0 } });
     expect(r.value.valueCents).toBe(297_100);
     expect(r.value.formula).toContain("$1,600.00 + $800.00 + $442.00 + $129.00 = $2,971.00");
     expect(piece(r, "RING-14").formula).toBe("2 sold in the last 28 days ÷ 28 × 90 days = 6.4 units, no more than the 3 on hand: 3 × ($943.00 − $900.00) = $129.00");

@@ -34,6 +34,13 @@ import {
   readThresholdSuggestions,
   StaticDocumentationSource,
   type ThresholdSettings,
+  audiencesProbe,
+  customerValueProbe,
+  openToBuyProbe,
+  priceCheckProbe,
+  productDetailsProbe,
+  returnsProbe,
+  siteFunnelProbe,
 } from "../src/index.js";
 import { freshDatabase } from "../../store-postgres/test/helpers.js";
 import { NOW, ORG, storeHistory, TZ } from "../../retail/test/durable-history-fixture.js";
@@ -341,6 +348,22 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
   group("product performance", async (d) => ({ "product performance": json(await readProductPerformance(d.sources, { calloutsShown: 1000 })) })),
   group("catalog gaps", async (d) => ({ "catalog gaps": json(await readCatalogGaps(d.sources, { shown: 1000 })) })),
   group("thresholds", async (_d, memory) => ({ thresholds: json(await readThresholdSuggestions(memory, ORG, SETTINGS, NOW, 90)) })),
+  // Report readiness: each report's inputs and known shares, from the reports' own counts (the price check's details
+  // found and not known, audiences' consent on record, open to buy's costs and on order, customer value's linking, the
+  // website funnel's steps and the returns desk's reasons), with no coverage reader, as on an instance without one.
+  group("report readiness", async (d) => {
+    const [prices, audiences, otb, cv, funnel, returns] = await Promise.all([d.prices(), d.audiences.report(), d.openToBuy.report(null), d.customerValue.report(), d.funnelReport(), d.returnsDesk.report()]);
+    const probes = {
+      price_check: priceCheckProbe(prices, undefined, undefined),
+      product_details: productDetailsProbe(prices, undefined),
+      audiences: audiencesProbe(audiences, undefined, undefined),
+      open_to_buy: openToBuyProbe(otb, undefined),
+      customer_value: customerValueProbe(cv, undefined, undefined),
+      website_funnel: siteFunnelProbe(funnel, undefined),
+      returns_desk: returnsProbe(returns, undefined),
+    };
+    return { "report readiness": json(Object.entries(probes).map(([id, p]) => [id, p.valueCents, p.inputs.map((i) => [i.id, i.status, i.knownShare])])) };
+  }),
   ...BRIEF_DAYS.map((day) => group(`brief ${day}`, async (d) => ({ [`brief ${day}`]: json(await readDailyBrief({ ...d.sources, returns: () => d.returnsDesk.brief(), giftCards: () => d.giftCards.brief() }, day)) }))),
   ...QUESTIONS.map((q) =>
     group(`ask ${q}`, async (d) => ({
@@ -477,6 +500,12 @@ describe("durable history: reports give the same answer after retention clears p
       expect(piece("PD-A")).toMatchObject({ metalValueCents: 12_941, detailSources: { metal: "shopify_metafield", karat: "shopify_metafield", weight: "shopify_metafield" }, shippingWeightGrams: 20, shippingWeightUsed: false, stone: "Diamond", stoneCarat: 0.1, size: "7", finish: "Polished", category: "ring" });
       expect(piece("PD-B").metalValueCents).toBe(11_092);
       expect((JSON.parse(before["price check"]!) as { counts: { madeKnown: unknown } }).counts.madeKnown).toEqual({ metal: 2, karat: 2, weight: 2, metalValue: 2 });
+      // Report readiness has something to lose: shares known that come from the details, consent and costs retention must keep.
+      const ready = JSON.parse(before["report readiness"]!) as [string, number | null, [string, string, number | null][]][];
+      const share = (report: string, input: string) => ready.find(([id]) => id === report)![2].find(([i]) => i === input)![2];
+      expect(share("product_details", "metafields")).toBeGreaterThan(0);
+      expect(share("price_check", "metal")).toBeGreaterThan(0);
+      expect(share("customer_value", "linking")).toBeGreaterThan(0);
       expect(before["money list"]).toContain('"source":"price_fix"');
       expect(before["ask Are any pieces underpriced?"]).toContain('"intent":"price_check"');
       // The returns desk too: the open return, the counter return its refund says why, and the store credit that saved it.

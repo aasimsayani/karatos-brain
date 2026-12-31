@@ -105,7 +105,7 @@ export function coverPriceCheck(report: PriceCheck, metals: FeedCoverage | undef
 function coverDetails(report: PriceCheck, details: FeedCoverage | undefined): ServedPriceCheck {
   if (!details || details.shown) return report;
   const words = `Website product details: ${details.notConnected.length ? notConnectedText(details.notConnected) : details.text}. Metal, karat and weight come from the point of sale's receipts only, and how many pieces the website's details made known is unknown, not 0.`;
-  return { ...report, counts: { ...report.counts, madeKnown: null }, detailsCoverage: words, missing: [...report.missing, words], text: `${report.text}\n${words}` };
+  return { ...report, counts: { ...report.counts, madeKnown: null, details: null }, detailsCoverage: words, missing: [...report.missing, words], text: `${report.text}\n${words}` };
 }
 
 /**

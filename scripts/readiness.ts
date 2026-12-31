@@ -66,6 +66,12 @@ export interface ReadinessCliReport {
   nextSteps: string[];
   moreSteps: number;
   checks: Check[];
+  /** The sales reports: absent when the instance sets none up (or predates report readiness). */
+  reports?: {
+    summary: Record<Check["status"], number>;
+    knownShare: number | null;
+    reports: { id: string; name: string; status: Check["status"]; knownShare: number | null; valueCents: number | null; reason: string; nextStep: string | null }[];
+  };
 }
 
 /** Calls the instance once. Follows no redirect, so the key never reaches another host. */
@@ -104,10 +110,29 @@ export function renderReadiness(report: ReadinessCliReport): string {
     lines.push("");
   }
   const order: Check["status"][] = ["fail", "warn", "pass", "not_applicable"];
+  // The reports have their own section below.
   for (const status of order) {
-    for (const c of report.checks.filter((c) => c.status === status)) lines.push(`${MARK[c.status] ?? c.status} ${c.id}: ${c.reason}`);
+    for (const c of report.checks.filter((c) => c.status === status && !(report.reports && (c.id === "reports" || c.id.startsWith("report."))))) lines.push(`${MARK[c.status] ?? c.status} ${c.id}: ${c.reason}`);
   }
+  if (report.reports) lines.push("", ...renderReports(report.reports));
   return `${lines.join("\n")}\n`;
+}
+
+const percent = (share: number | null) => (share === null ? "n/a" : `${Math.round(share * 100)}%`);
+const usd = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** The reports section: each report set up with its known share, its money value where it has one, why and what next. */
+function renderReports(section: NonNullable<ReadinessCliReport["reports"]>): string[] {
+  const set = section.reports.filter((r) => r.status !== "not_applicable");
+  const { pass, warn, fail } = section.summary;
+  const lines = [`Reports: ${pass} ready, ${warn} missing data, ${fail} with a setting to fix; ${percent(section.knownShare)} of their inputs known (GET /v1/readiness/reports for every input)`];
+  for (const r of set) {
+    lines.push(`${MARK[r.status] ?? r.status} ${r.name} (${percent(r.knownShare)} known${r.valueCents !== null ? `, worth ${usd(r.valueCents)}` : ""}): ${r.reason}`);
+    if (r.nextStep) lines.push(`     next: ${r.nextStep}`);
+  }
+  const off = section.reports.length - set.length;
+  if (off) lines.push(`n/a  ${off} more not set up or with nothing to count yet`);
+  return lines;
 }
 
 /** 0 when the instance is ready, with or without warnings; 1 when it isn't. */

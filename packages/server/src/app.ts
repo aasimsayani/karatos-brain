@@ -1,7 +1,7 @@
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { z } from "zod";
 import { COLLAB_CONVERSATION_STATUSES, collabStepView, LEAD_CLOSE_NOTE_MAX, MONEY_LIST_NOTE_MAX, LEAD_STATUSES, type LeadStatus, type CollabConversationStatus, type CollabStore, DeadLetteredError, DEFAULT_FEEDBACK_POLICY, DOC_SEARCH_MAX_QUERY_CHARS, DOC_SEARCH_MAX_RESULTS, INTEGRATIONS, monthOf, readFeedbackSummary, readValueReport, type BrainPipeline, type IntegrationStatus, type MemoryStore } from "@karatos/core";
-import { addDays, dollars, withhold, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type InstanceCoverage, type PaceSettings, type StoreHours } from "@karatos/retail";
+import { addDays, dollars, withhold, ASK_MAX_QUESTION_CHARS, MONEY_LIST_DEFAULT_LIMIT, MONEY_LIST_MAX_LIMIT, DEFAULT_BRIEF_TIME_ZONE, isDay, localDay, SCORECARD_DEFAULT_WEEKS, SCORECARD_MAX_WEEKS, VERIFY_MAX_DAYS, verifyPeriod, type BriefSyncInput, type FeedCoverage, type FeedId, type InstanceCoverage, type PaceSettings, type StoreHours } from "@karatos/retail";
 import { readAnswer, type AskSources } from "./ask.js";
 import type { DocSearch } from "./doc-search.js";
 import type { FileSearch } from "./file-search.js";
@@ -22,6 +22,8 @@ import { slackCommandHandler, type BrainSlackOptions } from "./slack-commands.js
 import { SLACK_AGENT_API_PREFIX, SLACK_EVENTS_PATH, slackAgentHandlers, type BrainSlackAgentsOptions } from "./slack-events.js";
 import { dashboardRoutes, type BrainDashboardOptions } from "./dashboards.js";
 import { readThresholdSuggestions, THRESHOLD_DEFAULT_DAYS, THRESHOLD_MAX_DAYS, THRESHOLD_MIN_DAYS, type ThresholdSettings } from "./thresholds.js";
+import { readReportReadiness, readinessSection, reportChecks, type ReportsReadiness } from "./report-readiness.js";
+import { reportProbes, type ReportOps } from "./report-probes.js";
 import { readReadiness, supportReadiness, type ReadinessOptions, type SupportReadiness } from "./readiness.js";
 import { sendWebhookReply, WEBHOOK_PATH_PREFIX, webhookHandler, type BrainWebhookSettings } from "./webhooks.js";
 import { LeadDeskError, type LeadDesk } from "./lead-desk.js";
@@ -669,6 +671,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
       /^\/v1\/readiness$/,
       async () => [200, await ops.readiness()],
     ],
+    // Instance key only, as readiness is: each report's checks name its counts, settings and next steps.
+    ["GET", /^\/v1\/readiness\/reports$/, async () => [200, await ops.readinessReports()]],
     ["GET", /^\/v1\/integrations$/, async () => [200, { integrations: options.integrations ?? [] }], "support"],
     [
       "GET",
@@ -977,6 +981,17 @@ export function brainOperations(options: BrainAppOptions) {
   });
   /** Each report's coverage, or undefined without a reader. */
   const feed = (id: Parameters<typeof feedOf>[1]) => feedOf(options.coverage, id);
+  /**
+   * Report readiness: each report as its route serves it, with its coverage, read through operations over one coverage
+   * read (memoized for this view), and probed for what it is missing. Only reports set up here are probed.
+   */
+  const reportsView = async (): Promise<ReportsReadiness> => {
+    let snapshot: Promise<InstanceCoverage> | undefined;
+    const coverage = options.coverage ? () => (snapshot ??= options.coverage!()) : undefined;
+    const ops: ReportOps = brainOperations({ ...options, ...(coverage ? { coverage } : {}) });
+    const feeds = async (): Promise<Partial<Record<FeedId, FeedCoverage>>> => (coverage ? ((await coverage().catch(() => null))?.feeds ?? {}) : {});
+    return readReportReadiness(reportProbes(options, ops, feeds), options.readiness?.setup.settings ?? null, now());
+  };
   return {
     async reason(): Promise<Required<ReasonPass>> {
       const pass = () => reasonNow(options.pipeline, options.memory, options.organizationId);
@@ -1328,6 +1343,8 @@ export function brainOperations(options: BrainAppOptions) {
     async readiness() {
       const support = options.support;
       if (!support || !options.readiness) throw new HttpError(503, "the readiness report isn't set up on this instance");
+      // A report that can't be worked out is its own warning; the view as a whole failing leaves the reports out.
+      const reports = await reportsView().catch(() => null);
       return {
         readiness: await readReadiness({
           ...options.readiness,
@@ -1345,8 +1362,14 @@ export function brainOperations(options: BrainAppOptions) {
           retentionDays: support.retentionDays,
           ...(options.thresholds ? { thresholds: options.thresholds } : {}),
           supportKey: Boolean(options.supportApiKey),
+          ...(reports ? { reports: { checks: reportChecks(reports), section: readinessSection(reports) } } : {}),
         }),
       };
+    },
+    /** What each sales report is missing: its checks, the share of its inputs known and its next step. Read-only; no vendor call. */
+    async readinessReports() {
+      if (!options.support || !options.readiness) throw new HttpError(503, "the readiness report isn't set up on this instance");
+      return { reports: await reportsView() };
     },
     async verify({ system, from, to, toleranceCents }: z.infer<typeof VerifyBody>) {
       if (!options.verify) throw new HttpError(503, "sync verification isn't set up on this instance");

@@ -135,6 +135,7 @@ describe("GET /v1/prices and GET /v1/pairings with the website's details", () =>
     const t = await start({}, ["inventory_pos", "metals_api"]);
     const p = (await t.get("/v1/prices")).prices;
     expect(p.counts.madeKnown).toBeNull();
+    expect(p.counts.details).toBeNull();
     expect(p.detailsCoverage).toBe(
       "Website product details: not connected: Shopify (its product detail and pairing metafields). Metal, karat and weight come from the point of sale's receipts only, and how many pieces the website's details made known is unknown, not 0.",
     );
