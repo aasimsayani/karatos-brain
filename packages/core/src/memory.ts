@@ -4,7 +4,7 @@ import { IdentityCollisionError, type IdentityLink } from "./identity.js";
 import type { Signal } from "./signals.js";
 import type { Feedback, ReasoningRun, Recommendation } from "./reasoning.js";
 import { valueResultProblem, type ValueResult } from "./value.js";
-import type { MemoryStore } from "./layers.js";
+import type { EventSource, MemoryStore } from "./layers.js";
 import type { BriefStore, SavedBrief } from "./briefs.js";
 import {
   clearedPayload,
@@ -76,6 +76,21 @@ export class InMemoryStore implements MemoryStore, RawDataRetention, BriefStore 
   async latestEventBefore(organizationId: string, types: readonly string[], before: string): Promise<StoredEvent | null> {
     const end = Date.parse(before);
     return this.storedOfType(organizationId, types).filter((e) => Date.parse(e.occurredAt) < end).at(-1) ?? null;
+  }
+
+  async eventSources(organizationId: string, types: readonly string[], before: string, limit: number): Promise<EventSource[]> {
+    const end = Date.parse(before);
+    const newest = new Map<string, EventSource>();
+    for (const e of this.events) {
+      if (e.organizationId !== organizationId || !types.includes(e.type) || !(Date.parse(e.occurredAt) < end)) continue;
+      const key = `${e.type}\u0000${e.source}`;
+      const seen = newest.get(key);
+      const at = new Date(e.occurredAt).toISOString();
+      if (!seen || Date.parse(at) > Date.parse(seen.lastAt)) newest.set(key, { type: e.type, source: e.source, lastAt: at });
+    }
+    return [...newest.values()]
+      .sort((a, b) => (a.type < b.type ? -1 : a.type > b.type ? 1 : a.source < b.source ? -1 : a.source > b.source ? 1 : 0))
+      .slice(0, Math.max(0, Math.floor(limit)));
   }
 
   /** Stored events of these types, oldest first, ties by id, as Postgres orders them. */

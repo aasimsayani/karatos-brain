@@ -1,16 +1,16 @@
 import type { MemoryStore, WebhookHealthStore } from "@karatos/core";
-import { FEED_IDS, FEEDS, instanceCoverage, MONEY_SOURCE_GROUPS, MONEY_SOURCE_NEEDS_EVERY, SOURCE_GROUPS, withheldStatus, withhold, type CoverageFacts, type FeedCoverage, type FeedId, type InstanceCoverage, type Withheld } from "@karatos/retail";
+import { COVERAGE_LOOKBACK_DAYS, FEED_IDS, FEEDS, instanceCoverage, MONEY_SOURCE_GROUPS, MONEY_SOURCE_NEEDS_EVERY, SOURCE_GROUPS, withheldStatus, withhold, type CoverageFacts, type FeedCoverage, type FeedId, type InstanceCoverage, type Withheld } from "@karatos/retail";
 import { HISTORICAL_COMPLETE, type SkippedIntegration, type SyncStatus } from "./sync.js";
 
 /**
  * Coverage on a running instance: gathers which systems are connected and how their syncs stand, from what the
  * instance already keeps (its settings, the sync runner's last runs, the historical-import checkpoints, the webhook
- * route and its delivery health, and the latest event each report reads), so every report can tell "not connected"
+ * route and its delivery health, and every system that has sent the events each report reads), so every report can tell "not connected"
  * from "connected and nothing happened". Read-only: no vendor is called. See docs/coverage.md.
  */
 
 export interface CoverageReaderOptions {
-  memory: Pick<MemoryStore, "getCheckpoint" | "latestEventBefore">;
+  memory: Pick<MemoryStore, "getCheckpoint" | "eventSources">;
   organizationId: string;
   /** ENABLED_INTEGRATIONS. */
   enabled: readonly string[];
@@ -25,8 +25,19 @@ export interface CoverageReaderOptions {
   /** Webhook delivery health, for webhook-only sources such as custom forms. */
   webhookHealth?: Pick<WebhookHealthStore, "readWebhookHealth">;
   syncIntervalMinutes?: number;
+  /** COVERAGE_LOOKBACK_DAYS: a system whose newest record of a feed's kinds is older counts as not connected for it. */
+  lookbackDays?: number;
   now?: () => Date;
 }
+
+/**
+ * At most this many systems by event type are read: far more than any store has (a few systems send each kind), so
+ * a flood of made-up sources can't make coverage slow.
+ */
+export const COVERAGE_MAX_SOURCES = 2000;
+
+/** Every event type a feed reads, once each. */
+const FEED_TYPES = [...new Set(FEED_IDS.flatMap((f) => FEEDS[f].eventTypes))].sort();
 
 /** Reads every feed's coverage now. One that can't be read throws, and the caller shows its report as before. */
 export function createCoverageReader(options: CoverageReaderOptions): () => Promise<InstanceCoverage> {
@@ -37,17 +48,27 @@ export function createCoverageReader(options: CoverageReaderOptions): () => Prom
     // Anything dated up to the end of the day under way counts as having come in.
     const end = new Date(at.getTime() + 86_400_000).toISOString();
     const scheduled = [...new Set(options.scheduled)];
-    const [imports, health, latest] = await Promise.all([
+    const [imports, health, sources] = await Promise.all([
       Promise.all(scheduled.map(async (id) => [id, await memory.getCheckpoint(organizationId, id, HISTORICAL_COMPLETE)] as const)),
       options.webhookHealth ? options.webhookHealth.readWebhookHealth(organizationId, at).catch(() => null) : Promise.resolve(undefined),
-      Promise.all(
-        FEED_IDS.map(async (feed) => {
-          // A feed read only by its connector (no event type) isn't fed by records sent another way.
-          const event = FEEDS[feed].eventTypes.length ? await memory.latestEventBefore(organizationId, FEEDS[feed].eventTypes, end) : null;
-          return [feed, event ? { source: event.source, occurredAt: event.occurredAt } : null] as const;
-        }),
-      ),
+      // Every system that has sent each kind, with its newest one's time: one read for every feed. Only names and times,
+      // which retention never clears.
+      memory.eventSources(organizationId, FEED_TYPES, end, COVERAGE_MAX_SOURCES),
     ]);
+    // Each feed's systems, with the newest of their records of its kinds. A feed read only by its connector (no event
+    // type) isn't fed by records sent another way.
+    const seen = Object.fromEntries(
+      FEED_IDS.map((feed) => {
+        const types = new Set(FEEDS[feed].eventTypes);
+        const newest = new Map<string, string>();
+        for (const s of sources) {
+          if (!types.has(s.type)) continue;
+          const was = newest.get(s.source);
+          if (was === undefined || Date.parse(s.lastAt) > Date.parse(was)) newest.set(s.source, s.lastAt);
+        }
+        return [feed, [...newest].map(([source, lastAt]) => ({ source, lastAt }))] as const;
+      }),
+    ) as NonNullable<CoverageFacts["seen"]>;
     const facts: CoverageFacts = {
       now: at.toISOString(),
       enabled: [...new Set(options.enabled)],
@@ -58,7 +79,8 @@ export function createCoverageReader(options: CoverageReaderOptions): () => Prom
       imported: Object.fromEntries(imports),
       ...(health === undefined ? {} : { webhookHealth: health === null ? null : health.map((h) => ({ integration: h.integration, lastAcceptedAt: h.lastAcceptedAt })) }),
       ...(options.syncIntervalMinutes !== undefined ? { syncIntervalMinutes: options.syncIntervalMinutes } : {}),
-      latest: Object.fromEntries(latest) as NonNullable<CoverageFacts["latest"]>,
+      seen,
+      lookbackDays: options.lookbackDays ?? COVERAGE_LOOKBACK_DAYS,
     };
     return instanceCoverage(facts);
   };

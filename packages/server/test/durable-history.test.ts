@@ -15,6 +15,7 @@ import {
   createSeasonPlan,
   createOpenToBuy,
   createCustomerValue,
+  createCoverageReader,
   createSiteFunnel,
   createLeadDesk,
   createStoreGoals,
@@ -272,6 +273,13 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       "customer value calibration": json(await d.customerValue.cohortSizes("2026-01-01", "2026-12-18")),
       "ask Which channel brings the best customers?": json(await readAnswer({ ...d.sources, customerValueReport: () => d.customerValue.report() }, "Which channel brings the best customers?")),
     };
+  }),
+  // Coverage: every system that has sent each feed's records, from their names and times alone (eventSources), which
+  // retention never clears; and store goals read through it, so a goal on a system with only old records still stands.
+  group("coverage", async (d, memory) => {
+    const coverage = createCoverageReader({ memory, organizationId: ORG, enabled: [], scheduled: [], now: d.now });
+    const goals = createStoreGoals({ ...d.sources, goals: parseStoreGoals("web_sales_per_day=1; store_sales_per_week=2; revenue_per_month=20000"), coverage, log: () => undefined });
+    return { coverage: json(await coverage()), "store goals covered": json(await goals.report()) };
   }),
   group("returns desk", async (d) => ({ "returns desk": json(await d.returnsDesk.report()), "returns brief": json(await d.returnsDesk.brief()) })),
   group("money list", async (d, memory) => ({
@@ -567,6 +575,13 @@ describe("durable history: reports give the same answer after retention clears p
         goals: { status: string; goals: { status: string; periods: number | null }[] };
         focus: { points: { rule: string }[] };
       };
+      // Coverage has something to lose: the store's several sales systems, each counted, not only the latest.
+      const cov = JSON.parse(before.coverage!) as { feeds: Record<string, { state: string; connected: { id: string; via: string }[]; notConnected: { group: string }[] }> };
+      expect(cov.feeds.sales!.connected.map((c) => c.id)).toEqual(expect.arrayContaining(["shopify", "square", "inventory_pos"]));
+      expect(cov.feeds.sales!.notConnected).toEqual([]);
+      expect(Object.values(cov.feeds).filter((f) => f.connected.length > 1).length).toBeGreaterThan(5);
+      const covered = JSON.parse(before["store goals covered"]!) as { goals: { metric: string; status: string }[] };
+      expect(covered.goals.map((g) => g.status)).not.toContain("not_connected");
       expect(review.sales.status).toBe("ok");
       expect(review.sales.current.online.orders).toBeGreaterThan(0);
       expect(review.sales.current.store.orders).toBeGreaterThan(0);
@@ -648,7 +663,7 @@ describe("durable history: reports give the same answer after retention clears p
     await ingest(memory);
     await purge(memory, 30, DURABLE_FIELDS);
     const inMemory = await reports(memory);
-    for (const key of ["pace 2026-12-18", "money list", "custom funnel", "marketing return", "brief 2026-10-15", "review desk", "appointment desk"]) expect(inMemory[key], key).toBe(after[key]);
+    for (const key of ["coverage", "store goals covered", "pace 2026-12-18", "money list", "custom funnel", "marketing return", "brief 2026-10-15", "review desk", "appointment desk"]) expect(inMemory[key], key).toBe(after[key]);
   }, 120_000);
 
   it("without the policy, the reports shrink: the bug this fixes", async () => {
@@ -702,11 +717,11 @@ interface Reads {
 const EVENT_READS = new Set(["eventsBetween", "latestEventBefore", "getEvent"]);
 /**
  * MemoryStore methods that never return an event or anything else retention changes (it changes only events' payloads
- * and kept fields): reads of everything else, and writes. Some reports write signals; each group runs on its own copy
+ * and kept fields; eventSources gives a system's name, an event type and a time, never either): reads of everything else, and writes. Some reports write signals; each group runs on its own copy
  * of the store, so what one group writes never reaches another.
  */
 const EVENT_FREE = new Set([
-  ...["getEntity", "resolveIdentity", "recentSignals", "listRecommendations", "getRecommendation", "latestReasoningRun", "recommendationsBetween", "listFeedback", "listValueResults", "getCheckpoint", "getBrief"],
+  ...["eventSources", "getEntity", "resolveIdentity", "recentSignals", "listRecommendations", "getRecommendation", "latestReasoningRun", "recommendationsBetween", "listFeedback", "listValueResults", "getCheckpoint", "getBrief"],
   ...["appendEvent", "appendDeadLetter", "upsertEntities", "linkIdentity", "appendSignals", "saveRecommendations", "recordReasoningRun", "recordFeedback", "recordValueResult", "saveCheckpoint", "saveBrief"],
 ]);
 
@@ -823,6 +838,8 @@ describe("durable history keeps only what the reports read", () => {
     const sale = (await store.getEvent(ORG, withLines.id))!;
     await store.latestEventBefore(ORG, ["product.updated"], NOW);
     await store.recentSignals(ORG, 1);
+    // Which systems sent what reads no event and no kept field.
+    expect((await store.eventSources(ORG, ["sale.completed"], NOW, 100)).length).toBeGreaterThan(0);
     const fetched = purged.events.find((e) => e.type === "checkout.abandoned")!;
     expect(await store.getEvent(ORG, fetched.id)).toMatchObject({ id: fetched.id });
     expect(await store.getEvent(ORG, "evt_none")).toBeNull();

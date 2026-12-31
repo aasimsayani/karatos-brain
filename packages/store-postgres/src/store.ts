@@ -9,6 +9,7 @@ import {
   type EntityKind,
   type EntityRef,
   type EventEnvelope,
+  type EventSource,
   type Feedback,
   type IdentityLink,
   type MemoryStore,
@@ -171,6 +172,39 @@ export class PostgresMemoryStore implements MemoryStore, RawDataRetention, Brief
       [organizationId, [...types], before],
     );
     return rows[0] ? toStoredEvent(rows[0]) : null;
+  }
+
+  /**
+   * Every system that has sent events of these types before `before`, with the newest one's time. A skip scan over
+   * events_org_type_source_idx (organization_id, type, source, occurred_at desc): for each type, the next system after
+   * the last one found, then the newest event of each type and system, so it costs one index probe per type and system,
+   * never a pass over the events themselves, however many a store has.
+   */
+  async eventSources(organizationId: string, types: readonly string[], before: string, limit: number): Promise<EventSource[]> {
+    const wanted = [...new Set(types)];
+    const max = Math.max(0, Math.floor(limit));
+    if (wanted.length === 0 || max === 0) return [];
+    const { rows } = await this.db.query<{ type: string; source: string; last_at: Date | string }>(
+      `with recursive seen (type, source) as (
+         select t.type, (select min(e.source) from events e where e.organization_id = $1 and e.type = t.type)
+         from unnest($2::text[]) as t (type)
+         union all
+         select s.type, (select min(e.source) from events e where e.organization_id = $1 and e.type = s.type and e.source > s.source)
+         from seen s where s.source is not null
+       )
+       select type, source, last_at from (
+         select s.type, s.source,
+                (select e.occurred_at from events e
+                 where e.organization_id = $1 and e.type = s.type and e.source = s.source and e.occurred_at < $3::timestamptz
+                 order by e.occurred_at desc limit 1) as last_at
+         from seen s where s.source is not null
+       ) found
+       where last_at is not null
+       order by type, source
+       limit $4`,
+      [organizationId, wanted, before, max],
+    );
+    return rows.map((r) => ({ type: r.type, source: r.source, lastAt: iso(r.last_at) }));
   }
 
   /**

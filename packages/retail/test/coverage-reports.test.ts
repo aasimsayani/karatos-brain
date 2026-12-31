@@ -173,7 +173,7 @@ describe("ask by coverage", () => {
       expect(a.text, q).not.toMatch(/(?<!not )\b0\b/);
       expect(a.coverage?.feed, q).toBe(feed);
     }
-    expect(ask("what leads are waiting?", "leads", "not_connected", reports).text).toBe("Leads: not connected: lead forms, Quo, booking, messages. No figure is shown, not 0: nothing that would count it is connected.");
+    expect(ask("what leads are waiting?", "leads", "not_connected", reports).text).toBe("Leads: not connected: lead forms, Quo, booking, messages. No figure is shown, not 0: nothing that would count it is connected. A system that has sent nothing for it in the last 90 days counts as not connected.");
     expect(ask("what sold this week?", "sales", "not_connected", reports).period?.label).toBeDefined();
   });
 

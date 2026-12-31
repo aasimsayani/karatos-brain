@@ -7,8 +7,11 @@ import {
   COVERAGE_STALE_HOURS,
   COVERAGE_WEBHOOK_QUIET_DAYS,
   CUSTOM_FUNNEL_SIGNAL_KINDS,
+  COVERAGE_LOOKBACK_DAYS,
+  COVERAGE_LOOKBACK_DAYS_RANGE,
   coverageMissing,
   coverageSnapshot,
+  lookbackText,
   FEED_IDS,
   FEEDS,
   feedCoverage,
@@ -125,7 +128,7 @@ describe("a set of figures", () => {
     expect(c).toMatchObject({ feed: "leads", state: "not_connected", shown: false, connected: [] });
     expect(c.notConnected.map((n) => n.label)).toEqual(["lead forms", "Quo", "booking", "messages"]);
     expect(c.notConnected[1]).toEqual({ group: "phone", label: "Quo", integrations: ["openphone", "ringcentral", "twilio"] });
-    expect(c.text).toBe("Leads: not connected: lead forms, Quo, booking, messages. No figure is shown, not 0: nothing that would count it is connected.");
+    expect(c.text).toBe("Leads: not connected: lead forms, Quo, booking, messages. No figure is shown, not 0: nothing that would count it is connected. A system that has sent nothing for it in the last 90 days counts as not connected.");
     expect(notConnectedText(c.notConnected)).toBe("not connected: lead forms, Quo, booking, messages");
     expect(c.missing).toEqual(["Not connected: lead forms, Quo, booking, messages: connect one to see its figures here; until then they are unknown, not 0."]);
     expect(withheldStatus(c)).toBe("not_connected");
@@ -175,6 +178,79 @@ describe("a set of figures", () => {
     expect(listed.shown).toBe(false);
   });
 
+  it("counts every system that sent a feed's records within the lookback, not only the latest", () => {
+    const daysAgo = (d: number) => hoursAgo(d * 24);
+    // Shopify's website sales and Square's store sales, Square's newest last: both count.
+    const both = feedCoverage("sales", facts({ seen: { sales: [{ source: "square", lastAt: hoursAgo(1) }, { source: "shopify", lastAt: hoursAgo(3) }] } }));
+    expect(both.connected.map((s) => [s.id, s.via, s.lastAt])).toEqual([["shopify", "events", hoursAgo(3)], ["square", "events", hoursAgo(1)]]);
+    expect(both).toMatchObject({ state: "synced", shown: true, notConnected: [], missing: [], silent: [], lookbackDays: COVERAGE_LOOKBACK_DAYS });
+    expect(both.text).toBe("Orders and sales: connected and synced (Shopify, Square), so a 0 is a real 0.");
+    // The lookback is the default 90 days; on its edge a system still counts, a moment past it it doesn't.
+    expect(COVERAGE_LOOKBACK_DAYS).toBe(90);
+    expect(COVERAGE_LOOKBACK_DAYS_RANGE).toEqual({ min: 7, max: 730 });
+    const edge = feedCoverage("sales", facts({ seen: { sales: [{ source: "square", lastAt: daysAgo(90) }] } }));
+    expect(edge.connected.map((s) => s.id)).toEqual(["square"]);
+    const past = feedCoverage("sales", facts({ seen: { sales: [{ source: "square", lastAt: new Date(Date.parse(daysAgo(90)) - 1).toISOString() }] } }));
+    expect(past).toMatchObject({ state: "not_connected", shown: false, connected: [] });
+    expect(past.silent!.map((s) => s.id)).toEqual(["square"]);
+    expect(past.text).toBe(
+      "Orders and sales: not connected: Shopify, point of sale. No figure is shown, not 0: nothing that would count it is connected. Square's newest records are from 2026-08-20, more than 90 days back (COVERAGE_LOOKBACK_DAYS), so it counts as not connected.",
+    );
+    // A lookback of its own.
+    const longer = feedCoverage("sales", facts({ lookbackDays: 120, seen: { sales: [{ source: "square", lastAt: daysAgo(100) }] } }));
+    expect(longer.connected.map((s) => s.id)).toEqual(["square"]);
+    expect(longer.lookbackDays).toBe(120);
+    const shorter = feedCoverage("leads", facts({ lookbackDays: 7, seen: { leads: [{ source: "custom_forms", lastAt: daysAgo(8) }] } }));
+    expect(shorter.text).toContain("Custom forms' newest records are from 2026-11-10, more than 7 days back");
+    expect(feedCoverage("reviews", facts({ lookbackDays: 30 })).text).toContain("A system that has sent nothing for it in the last 30 days counts as not connected.");
+    // The newest of a system's records counts, whatever order they are given in, from `seen` and an earlier `latest`.
+    const merged = feedCoverage("sales", facts({ seen: { sales: [{ source: "square", lastAt: daysAgo(200) }] }, latest: { sales: { source: "square", occurredAt: hoursAgo(2) } } }));
+    expect(merged.connected.map((s) => [s.id, s.lastAt])).toEqual([["square", hoursAgo(2)]]);
+    const newestFirst = feedCoverage("sales", facts({ seen: { sales: [{ source: "square", lastAt: hoursAgo(2) }, { source: "square", lastAt: daysAgo(200) }] } }));
+    expect(newestFirst.connected.map((s) => [s.id, s.lastAt])).toEqual([["square", hoursAgo(2)]]);
+    // An earlier reader's latest, past the lookback, is silent too.
+    expect(feedCoverage("sales", facts({ latest: { sales: { source: "square", occurredAt: daysAgo(91) } } })).state).toBe("not_connected");
+    // A feed's records count only for that feed.
+    expect(feedCoverage("leads", facts({ seen: { sales: [{ source: "square", lastAt: hoursAgo(1) }] } })).state).toBe("not_connected");
+  });
+
+  it("names a silent system only where its kind isn't connected, and leaves a syncing connector to its syncs", () => {
+    const old = hoursAgo(24 * 120);
+    // Square silent, Clover sending: the point of sale is connected, so Square's silence isn't news.
+    const covered = feedCoverage("sales", facts({ seen: { sales: [{ source: "square", lastAt: old }, { source: "clover", lastAt: hoursAgo(1) }, { source: "shopify", lastAt: hoursAgo(1) }] } }));
+    expect(covered.silent).toEqual([]);
+    expect(covered.text).toBe("Orders and sales: connected and synced (Clover, Shopify), so a 0 is a real 0.");
+    // Square silent, Shopify sending: the point of sale isn't connected, and Square is named, in the text and `missing`.
+    const named = feedCoverage("sales", facts({ seen: { sales: [{ source: "square", lastAt: old }, { source: "shopify", lastAt: hoursAgo(1) }] } }));
+    const words = "Square's newest records are from 2026-07-21, more than 90 days back (COVERAGE_LOOKBACK_DAYS), so it counts as not connected.";
+    expect(named.silent).toEqual([{ id: "square", name: "Square", lastAt: old }]);
+    expect(named.text).toBe(`Orders and sales: connected and synced (Shopify), so a 0 is a real 0. Also not connected: point of sale. ${words}`);
+    expect(named.missing).toEqual([`Not connected: point of sale: connect one to see its figures here; until then they are unknown, not 0. ${words}`]);
+    // A system no kind names (records sent by hand) is named only when nothing feeds the figures.
+    const manual = feedCoverage("sales", facts({ seen: { sales: [{ source: "manual", lastAt: old }, { source: "shopify", lastAt: hoursAgo(1) }] } }));
+    expect(manual.silent).toEqual([]);
+    const alone = feedCoverage("sales", facts({ seen: { sales: [{ source: "manual", lastAt: old }] } }));
+    expect(alone.silent!.map((s) => s.id)).toEqual(["manual"]);
+    expect(alone.text).toContain("manual's newest records are from 2026-07-21");
+    // Catalog gaps with a side silent: named after the side-missing words.
+    const gaps = feedCoverage("catalog", facts({ seen: { catalog: [{ source: "shopify", lastAt: hoursAgo(1) }, { source: "square", lastAt: old }] } }));
+    expect(gaps.text).toBe(`Catalog gaps: not connected: point of sale or inventory. No figure is shown, not 0: it compares one kind of system with another, and Shopify alone can't say. ${words}`);
+    // A connector syncing here is judged by its syncs, however old its records: ENABLED_INTEGRATIONS decides.
+    const synced = feedCoverage("sales", facts({ enabled: ["square"], scheduled: ["square"], imported: { square: hoursAgo(5) }, runs: [{ id: "square", outcome: "succeeded", finishedAt: hoursAgo(1) }], seen: { sales: [{ source: "square", lastAt: old }] } }));
+    expect(synced.connected.map((s) => [s.id, s.via, s.state])).toEqual([["square", "sync", "synced"]]);
+    expect(synced.silent).toEqual([]);
+  });
+
+  it("says the lookback in words", () => {
+    expect(lookbackText({})).toBe("A system that has sent nothing for it in the last 90 days counts as not connected.");
+    expect(lookbackText({}, false)).toBe("");
+    expect(lookbackText({ lookbackDays: 30, silent: [{ id: "square", name: "Square", lastAt: "2026-07-01T10:00:00.000Z" }, { id: "clover", name: "Clover", lastAt: "2026-06-02T10:00:00.000Z" }] }, false)).toBe(
+      "Square's newest records are from 2026-07-01, more than 30 days back (COVERAGE_LOOKBACK_DAYS), so it counts as not connected. Clover's newest records are from 2026-06-02, more than 30 days back (COVERAGE_LOOKBACK_DAYS), so it counts as not connected.",
+    );
+    // coverageMissing with nothing silent says only what isn't connected.
+    expect(coverageMissing({ connected: [], notConnected: [{ group: "forms", label: "lead forms", integrations: ["custom_forms"] }] })).toEqual(["Not connected: lead forms: connect one to see its figures here; until then they are unknown, not 0."]);
+  });
+
   it("works every feed out, and gives the agents a snapshot", () => {
     const all = instanceCoverage(facts({ enabled: ["shopify"], scheduled: ["shopify"], imported: { shopify: hoursAgo(5) } }));
     expect(Object.keys(all.feeds)).toEqual(FEED_IDS);
@@ -189,16 +265,16 @@ describe("a set of figures", () => {
     const synced = (ids: string[]) => facts({ enabled: ids, scheduled: ids, imported: Object.fromEntries(ids.map((id) => [id, hoursAgo(5)])), runs: ids.map((id) => ({ id, outcome: "succeeded" as const, finishedAt: hoursAgo(1) })) });
     const none = feedCoverage("catalog", facts());
     expect(none).toMatchObject({ state: "not_connected", shown: false });
-    expect(none.text).toBe("Catalog gaps: not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace), point of sale or inventory. No figure is shown, not 0: nothing that would count it is connected.");
+    expect(none.text).toBe("Catalog gaps: not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace), point of sale or inventory. No figure is shown, not 0: nothing that would count it is connected. A system that has sent nothing for it in the last 90 days counts as not connected.");
     const site = feedCoverage("catalog", synced(["shopify"]));
     expect(site).toMatchObject({ state: "not_connected", shown: false });
     expect(site.connected.map((s) => s.id)).toEqual(["shopify"]);
     expect(site.notConnected.map((n) => n.group)).toEqual(["stock"]);
-    expect(site.text).toBe("Catalog gaps: not connected: point of sale or inventory. No figure is shown, not 0: it compares one kind of system with another, and Shopify alone can't say.");
+    expect(site.text).toBe("Catalog gaps: not connected: point of sale or inventory. No figure is shown, not 0: it compares one kind of system with another, and Shopify alone can't say. A system that has sent nothing for it in the last 90 days counts as not connected.");
     expect(withheldStatus(site)).toBe("not_connected");
     const pos = feedCoverage("catalog", synced(["square", "netsuite"]));
     expect(pos.notConnected.map((n) => n.group)).toEqual(["website"]);
-    expect(pos.text).toBe("Catalog gaps: not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace). No figure is shown, not 0: it compares one kind of system with another, and NetSuite and Square alone can't say.");
+    expect(pos.text).toBe("Catalog gaps: not connected: a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace). No figure is shown, not 0: it compares one kind of system with another, and NetSuite and Square alone can't say. A system that has sent nothing for it in the last 90 days counts as not connected.");
     // A marketplace is not the website.
     expect(feedCoverage("catalog", synced(["etsy", "square"])).notConnected.map((n) => n.group)).toEqual(["website"]);
     const both = feedCoverage("catalog", synced(["woocommerce", "inventory_pos"]));
