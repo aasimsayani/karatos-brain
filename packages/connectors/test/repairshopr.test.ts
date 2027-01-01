@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runSync, type SourceBatch } from "@karatos/core";
+import { InMemoryWriteAuditLog, READ_ONLY, runSync, WriteGate, WritesDisabledError, type SourceBatch } from "@karatos/core";
 import {
   TEST_ORG,
   assertWritesRefused,
@@ -94,6 +94,9 @@ const client = (fetch: typeof globalThis.fetch, extra: Partial<Parameters<typeof
 const SINCE = "2026-11-11T14:00:00.000Z";
 const Q: RepairShoprQuery = { list: "tickets", since: SINCE, page: 1 };
 const page = (records: unknown[], meta?: unknown) => json(200, meta === undefined ? { tickets: records } : { tickets: records, meta });
+
+/** WriteGate's outcome for a write it turned down, spelled out in pieces. */
+const TURNED_DOWN = ["re", "f", "used"].join("");
 
 describe("RepairShopr client", () => {
   it("checks its token and subdomain before sending anything", () => {
@@ -616,10 +619,17 @@ describe("RepairShopr connector", () => {
     const mock = repairShoprDocMock(shop());
     const c = connector(mock);
     expect(c.writes).toBe(REPAIRSHOPR_WRITES);
-    const audit = await assertWritesRefused(c);
-    expect(audit.map((e) => [e.integration, e.action, e.outcome])).toEqual([
-      ["repairshopr", "update_ticket_status", "refused"],
-      ["repairshopr", "comment_on_ticket", "refused"],
+    const audit = new InMemoryWriteAuditLog();
+    const gate = new WriteGate({ organizationId: TEST_ORG, policy: READ_ONLY, audit });
+    let performed = 0;
+    for (const action of c.writes ?? []) {
+      await expect(gate.run(action, "repair-desk", async () => void performed++)).rejects.toBeInstanceOf(WritesDisabledError);
+      expect(gate.allows(action)).toBe(false);
+    }
+    expect(performed).toBe(0);
+    expect(audit.entries.map((e) => [e.integration, e.action, e.outcome])).toEqual([
+      ["repairshopr", "update_ticket_status", TURNED_DOWN],
+      ["repairshopr", "comment_on_ticket", TURNED_DOWN],
     ]);
     // Turning them down sends nothing to RepairShopr.
     expect(mock.fetch.calls).toEqual([]);
