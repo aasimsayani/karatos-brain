@@ -19,6 +19,7 @@ import { RETURN_EVENT_TYPES, RETURN_PRODUCT_TYPES, RETURN_SALE_TYPES } from "./r
 import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
 import { YEAR_REVIEW_EVENT_TYPES } from "./year-review.js";
 import { CV_AD_TYPES, CV_SALE_TYPES } from "./customer-value.js";
+import { REPAIR_EVENT_TYPES, REPAIR_SALE_TYPES } from "./repair-desk.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -43,7 +44,8 @@ import { CV_AD_TYPES, CV_SALE_TYPES } from "./customer-value.js";
  * invoice lines (SKU or item number, units and cost only), sales and a year and a week of metal prices,
  * the season plan last year's window around the next peak and its 56-day baseline (sales with their lines and
  * channel, the catalog and stock to place and check each top mover, ad rows and email campaigns), customer value four years of
- * sales (each with its keyed customer reference, channel, total and where its visit came from) and ad rows, and money list results the orders, deals, reviews, bookings and listings an
+ * sales (each with its keyed customer reference, channel, total and where its visit came from) and ad rows, the repair desk
+ * two years of repair tickets (point-of-sale, forms and RepairShopr's tickets and invoices) and sales, and money list results the orders, deals, reviews, bookings and listings an
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
  * won, reviews written and answered, new bookings, listings live and stock).
  *
@@ -172,9 +174,14 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "analytics.traffic_reported": ["propertyId", "day", "channel", "source", "medium", "sessions", "purchases", "revenueCents", "thresholded"],
   "campaign.sent": ["campaignId", "name"],
   "marketing.campaign_metrics_reported": ["campaignId", "messageId", "channel", "year", "from", "conversions", "revenueCents"],
-  // Views.
-  "repair.received": ["ticketId", "estimateCents"],
+  // Views, and the repair desk: a ticket's keyed customer reference, its job type (the type the system reports and the
+  // type-of-work field, never the item's description), its promised day and estimate, and each status it reached.
+  "repair.received": ["ticketId", "estimateCents", "customerId", "work", "workType", "promisedBy"],
   "repair.status_changed": ["ticketId", "status"],
+  // The repair desk: RepairShopr's tickets (number, status, keyed customer, when opened, due day and problem type) and
+  // invoices (the ticket, amounts and whether paid). Never a subject, comment, note or customer detail.
+  "repair.ticket_updated": ["ticketId", "number", "status", "customerId", "openedAt", "dueDate", "problemType"],
+  "repair.invoice_updated": ["ticketId", "subtotalCents", "totalCents", "paid", "verifiedPaid", "techMarkedPaid"],
   "bench_job.opened": ["jobId", "metal"],
   "bench_job.stage_recorded": ["stage", "laborMinutes", "jeweler", "qcResult", "failedStage"],
   "payout.updated": ["payoutId", "amountCents", "status"],
@@ -264,6 +271,8 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...YEAR_REVIEW_EVENT_TYPES,
     ...CV_SALE_TYPES,
     ...CV_AD_TYPES,
+    ...REPAIR_EVENT_TYPES,
+    ...REPAIR_SALE_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

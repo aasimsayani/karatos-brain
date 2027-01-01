@@ -33,6 +33,7 @@ import type { ReviewDeskService } from "./review-desk.js";
 import type { AppointmentDeskService } from "./appointment-desk.js";
 import { AudienceExportLimitError, coverAudienceSegments, type AudiencesService } from "./audiences.js";
 import type { ReturnsDeskService } from "./returns-desk.js";
+import type { RepairDeskService } from "./repair-desk.js";
 import type { GiftCardDeskService } from "./gift-cards.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
@@ -252,6 +253,14 @@ export interface BrainAppOptions {
    * docs/returns-desk.md.
    */
   returns?: ReturnsDeskService;
+  /**
+   * The repair desk at GET /v1/repairs: open jobs by stage with their age, promised date and late flag, turnaround by job
+   * type over 30 and 90 days with the on-time rate, pickups waiting with the balance due (linking the follow-up rule's
+   * recommendations), repair revenue and repair to sale; a Repairs section in the daily brief when jobs are late or
+   * pickups wait, the money list's repair_pickup and repair_late entries and "how are repairs?" in /v1/ask. Instance key
+   * only; no ticket is changed and nothing is sent. Without it the route answers 503. See docs/repair-desk.md.
+   */
+  repairs?: RepairDeskService;
   /**
    * The gift card desk at GET /v1/gift-cards, a Gift cards section in the daily brief (when holiday cards are unredeemed
    * past GIFT_CARD_NUDGE_DAYS), the money list's gift_card_nudge entries, the "gift card holders yet to visit" audience
@@ -785,6 +794,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/appointments$/, async () => [200, await ops.appointments()]],
     // Instance key only: it is worked out from the store's own returns, refunds, sales and repairs.
     ["GET", /^\/v1\/returns$/, async () => [200, await ops.returns()]],
+    // Instance key only: it is worked out from the store's own repair tickets and sales. Counts, days and dollars.
+    ["GET", /^\/v1\/repairs$/, async () => [200, await ops.repairs()]],
     // Instance key only: it is worked out from the store's own sales, gift card lines and redemptions.
     ["GET", /^\/v1\/gift-cards$/, async () => [200, await ops.giftCards()]],
     // Instance key only, never the support key: an export carries customers' contact details. Each export is audited.
@@ -973,6 +984,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.yearReview ? { yearReviewReport: (question: string) => options.yearReview!.forQuestion(question) } : {}),
     ...(options.priceCheck ? { priceCheckReport: () => options.priceCheck!.report() } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
+    ...(options.repairs ? { repairsReport: () => options.repairs!.report() } : {}),
     ...(options.giftCards ? { giftCardsReport: () => options.giftCards!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
@@ -1058,6 +1070,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.yearReview ? { yearReview: (day: string) => options.yearReview!.brief(day) } : {}),
           ...(options.priceCheck ? { priceCheck: () => options.priceCheck!.brief() } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
+          ...(options.repairs ? { repairs: () => options.repairs!.brief() } : {}),
           ...(options.giftCards ? { giftCards: () => options.giftCards!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
@@ -1165,6 +1178,15 @@ export function brainOperations(options: BrainAppOptions) {
      * reason over the last 30 and 90 days against the period before, the hotspots, and what came of the returns.
      * Read-only: nothing is refunded, exchanged or sent.
      */
+    /**
+     * The repair desk: open jobs, late jobs, turnaround, pickups waiting, repair revenue and repair to sale. Withheld, never
+     * 0, when nothing that sends repair tickets is connected. Read-only.
+     */
+    async repairs() {
+      if (!options.repairs) throw new HttpError(503, "the repair desk isn't set up on this instance");
+      const [repairs, coverage] = await Promise.all([options.repairs.report(), feed("repairs")]);
+      return { repairs: coverReport(repairs, coverage, COVERAGE_ZERO_TEXT.repairs), ...(coverage ? { coverage } : {}) };
+    },
     async returns() {
       if (!options.returns) throw new HttpError(503, "the returns desk isn't set up on this instance");
       const [returns, coverage] = await Promise.all([options.returns.report(), feed("returns")]);

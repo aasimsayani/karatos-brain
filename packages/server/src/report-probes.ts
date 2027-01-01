@@ -15,6 +15,7 @@ import {
   productDetailsProbe,
   productPerformanceProbe,
   returnsProbe,
+  repairDeskProbe,
   salesPaceProbe,
   seasonPlanProbe,
   siteFunnelProbe,
@@ -33,6 +34,7 @@ import {
   type ProbedPriceCheck,
   type ProbedProductPerformance,
   type ProbedReturns,
+  type ProbedRepairDesk,
   type ProbedSalesPace,
   type ProbedSeasonPlan,
   type ProbedSiteFunnel,
@@ -50,6 +52,7 @@ export interface ReportOps {
   moneyResults(): Served<"results", ProbedMoneyResults>;
   audiences(): Served<"audiences", ProbedAudiences>;
   returns(): Served<"returns", ProbedReturns>;
+  repairs(): Served<"repairs", ProbedRepairDesk>;
   season(event: string | null): Served<"season", ProbedSeasonPlan>;
   giftCards(): Served<"giftCards", ProbedGiftCards>;
   pairings(): Served<"pairings", ProbedPairings>;
@@ -103,6 +106,12 @@ export function reportProbes(options: BrainAppOptions, ops: ReportOps, feeds: Fe
     probes.returns_desk = async () => {
       const r = await ops.returns();
       return returnsProbe(r.returns, r.coverage);
+    };
+  }
+  if (options.repairs) {
+    probes.repair_desk = async () => {
+      const r = await ops.repairs();
+      return repairDeskProbe(r.repairs, r.coverage);
     };
   }
   if (options.season) {

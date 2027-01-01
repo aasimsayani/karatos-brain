@@ -15,6 +15,7 @@ export const REPORT_IDS = [
   "money_results",
   "audiences",
   "returns_desk",
+  "repair_desk",
   "season_plan",
   "gift_cards",
   "pairings",
@@ -99,6 +100,7 @@ export const REPORTS: Readonly<Record<ReportId, { name: string; route: string; d
   money_list: { name: "Money list", route: "GET /v1/money-list", doc: "docs/money-list.md", settings: ["OCCASION_LEAD_DAYS", "APPRAISAL_UPDATE_YEARS", "REPAIR_PICKUP_REMINDER_DAYS"] },
   money_results: { name: "Money list results", route: "GET /v1/money-list/results", doc: "docs/money-list-results.md", settings: ["MONEY_RESULT_DAYS"] },
   audiences: { name: "Audiences", route: "GET /v1/audiences", doc: "docs/audiences.md", settings: ["AUDIENCE_COOLDOWN_DAYS"] },
+  repair_desk: { name: "Repair desk", route: "GET /v1/repairs", doc: "docs/repair-desk.md", settings: ["REPAIR_LATE_GRACE_DAYS", "REPAIR_PICKUP_REMINDER_DAYS", "REPAIR_UNCLAIMED_DAYS"] },
   returns_desk: { name: "Returns desk", route: "GET /v1/returns", doc: "docs/returns-desk.md", settings: ["RETURN_RATE_ALERT_PERCENT"] },
   season_plan: { name: "Season plan", route: "GET /v1/season", doc: "docs/season-plan.md", settings: ["SEASON_EVENTS", "SEASON_LEAD_DAYS", "SEASON_SHIP_DAYS"] },
   gift_cards: { name: "Gift cards", route: "GET /v1/gift-cards", doc: "docs/gift-cards.md", settings: ["GIFT_CARD_NUDGE_DAYS"] },
@@ -266,6 +268,42 @@ export function returnsProbe(report: ProbedReturns, coverage: FeedCoverage | und
       }),
     ],
     valueCents: report.open.valueCents,
+  };
+}
+
+export interface ProbedRepairDesk {
+  open: { byStage: readonly { jobs: readonly { promisedDay: string | null; valueCents: N; type: string }[] }[] };
+  pickups: { valueWaitingCents: N; items: readonly { balanceDueCents: N; type: string }[] };
+}
+export function repairDeskProbe(report: ProbedRepairDesk, coverage: FeedCoverage | undefined): ProbeResult {
+  const open = report.open.byStage.flatMap((s) => s.jobs);
+  const promised = open.filter((j) => j.promisedDay !== null).length;
+  const jobs = [...open, ...report.pickups.items];
+  const valued = open.filter((j) => j.valueCents !== null).length + report.pickups.items.filter((p) => p.balanceDueCents !== null).length;
+  const typed = jobs.filter((j) => j.type !== "other").length;
+  return {
+    inputs: [
+      feedInput("coverage", "the systems that send repair tickets", coverage),
+      input("promised_dates", "open jobs with a promised date", shareOf(promised, open.length), REPORT_READY_SHARE, {
+        pass: `${promised} of ${open.length} open repairs have a promised date`,
+        warn: `only ${promised} of ${open.length} open repairs have a promised date, so the rest can't be late`,
+        none: "no repair is open now",
+        step: "record a promised date on each ticket (RepairShopr's due date, or the export's Promised column)",
+      }),
+      input("values", "jobs with an estimate or invoice", shareOf(valued, jobs.length), REPORT_READY_SHARE, {
+        pass: `${valued} of ${jobs.length} open and waiting repairs have an estimate or invoice`,
+        warn: `only ${valued} of ${jobs.length} open and waiting repairs have an estimate or invoice, so the rest aren't in the late value or the balance waiting`,
+        none: "no repair is open or waiting now",
+        step: "record an estimate on each ticket, or invoice it in RepairShopr",
+      }),
+      input("job_types", "jobs with a known type", shareOf(typed, jobs.length), REPORT_READY_SHARE, {
+        pass: `${typed} of ${jobs.length} open and waiting repairs have a job type`,
+        warn: `only ${typed} of ${jobs.length} open and waiting repairs have a job type the desk knows, so the rest count as other`,
+        none: "no repair is open or waiting now",
+        step: "pick a problem type on each RepairShopr ticket, or export a Repair Type column from the point of sale",
+      }),
+    ],
+    valueCents: report.pickups.valueWaitingCents,
   };
 }
 

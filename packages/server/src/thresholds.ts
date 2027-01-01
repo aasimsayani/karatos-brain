@@ -79,6 +79,8 @@ import {
   returnRateExcessSample,
   daysToFirstRedemption,
   GIFT_CARD_NUDGE_DAYS,
+  REPAIR_LATE_GRACE_DAYS,
+  REPAIR_LATE_GRACE_DAYS_RANGE,
   GIFT_CARD_NUDGE_DAYS_RANGE,
   OTB_MONTHS,
   OTB_MONTHS_RANGE,
@@ -151,6 +153,7 @@ export const CALIBRATED_SETTINGS = [
   "OTB_STOCK_TO_SALES",
   "OTB_MONTHS",
   "CUSTOMER_VALUE_MIN_COHORT",
+  "REPAIR_LATE_GRACE_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -243,6 +246,10 @@ export interface ThresholdSettings {
   returnRateAlertPercent?: number;
   /** GIFT_CARD_NUDGE_DAYS. Absent: 30. */
   giftCardNudgeDays?: number;
+  /** REPAIR_LATE_GRACE_DAYS. Absent: 0. */
+  repairLateGraceDays?: number;
+  /** Days past its promised day each repair finished late in [from, to) came in (see repair-desk.ts repairLatenessSample). Absent: none. */
+  repairLateness?: (from: string, to: string) => Promise<readonly number[]>;
   /** Days from each money list mark in [from, to) to its first outcome (see money-results.ts). Absent: none. */
   moneyResultLags?: (from: string, to: string) => Promise<readonly number[]>;
   /** OTB_STOCK_TO_SALES. Absent: 3. */
@@ -844,6 +851,8 @@ export interface ThresholdInput {
   costEvents?: readonly StoredEvent[];
   /** Days from sale to first redemption of each gift card sold in the period and matched to its redemption, for GIFT_CARD_NUDGE_DAYS. Absent: none. */
   giftCardDays?: readonly number[];
+  /** Days past its promised day each repair finished late in the period came in, for REPAIR_LATE_GRACE_DAYS. Absent: none. */
+  repairLateness?: readonly number[];
   /** The store's weekly stock-to-sales in its best-selling months of the period, for OTB_STOCK_TO_SALES. Absent: none. */
   otbRatios?: readonly number[];
   /** Days from each purchase order created in the period to its receipt, for OTB_MONTHS. Absent: none. */
@@ -1466,6 +1475,26 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // The repair desk's grace: how late the store's late repairs run. A grace as long as most of them hides the lateness
+  // customers feel, so the suggestion sits under the short tail: nine in ten late repairs are still flagged.
+  const lateness = [...(input.repairLateness ?? [])];
+  suggestions.push(
+    suggestion({
+      setting: "REPAIR_LATE_GRACE_DAYS",
+      unit: "days",
+      current: settings.repairLateGraceDays ?? REPAIR_LATE_GRACE_DAYS,
+      sample: lateness,
+      judged: lateness,
+      tail: "low",
+      raises: (days, grace) => days > grace,
+      suggest: (p10) => clamp(Math.max(0, Math.floor(p10) - 1), REPAIR_LATE_GRACE_DAYS_RANGE),
+      shown: (n) => Math.round(n * 10) / 10,
+      what: "repairs finished late that the desk would flag as late",
+      basis: `Whole days past its promised day each repair finished late in the period came in; a suggestion is one day under the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, rounded down, from ${REPAIR_LATE_GRACE_DAYS_RANGE.min} to ${REPAIR_LATE_GRACE_DAYS_RANGE.max} days, so at least nine in ten late repairs are still flagged.`,
+      tooFew: "repairs finished after their promised day",
+    }),
+  );
+
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
     period,
@@ -1538,6 +1567,7 @@ export async function readThresholdSuggestions(
     campaignEvents: campaigns.filter((e) => e.organizationId === organizationId),
     returnEvents: returns.filter((e) => e.organizationId === organizationId),
     costEvents: costs.filter((e) => e.organizationId === organizationId),
+    repairLateness: settings.repairLateness ? await settings.repairLateness(period.from, period.to) : [],
     giftCardDays: daysToFirstRedemption(giftCardSales.filter((e) => e.organizationId === organizationId), own(giftCardSignals), period.from, new Date(Date.parse(period.to) + 1).toISOString(), now, timeZone),
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
     otbRatios: settings.otbStockToSalesRatios ? await settings.otbStockToSalesRatios(period.startDay, period.endDay, period.from, period.to) : [],

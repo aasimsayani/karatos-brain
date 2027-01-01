@@ -351,12 +351,14 @@ export function posRepairEvents(rows: CsvRow[], get: Getter, ctx: RowContext): P
     if (tooOld(ctx, receivedAt)) continue;
     const customer = get(row, "customerId");
     const declared = get(row, "declaredValue");
+    const workType = get(row, "workType");
     events.push(
       event(ctx, `repair:${ticketId}`, "repair.received", receivedAt, {
         ticketId,
         customerId: present(customer) ? ref(ctx, "customer", customer) : "",
         itemDescription: get(row, "item")?.trim() ?? "",
         work: get(row, "work")?.trim() ?? "",
+        ...(present(workType) ? { workType: workType.trim().slice(0, 60) } : {}),
         promisedBy: storeDay(ctx, get(row, "promisedDate")),
         estimateCents: parseMoney(get(row, "estimate")),
         ...(present(declared) ? { declaredValueCents: parseMoney(declared) } : {}),

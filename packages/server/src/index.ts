@@ -51,6 +51,7 @@ export * from "./price-check.js";
 export * from "./open-to-buy.js";
 export * from "./customer-value.js";
 export * from "./returns-desk.js";
+export * from "./repair-desk.js";
 export * from "./gift-cards.js";
 export * from "./agent-checkins.js";
 export * from "./coverage.js";

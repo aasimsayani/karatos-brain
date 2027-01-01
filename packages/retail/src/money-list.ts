@@ -1,6 +1,6 @@
 import type { Lead, MoneyListAction, Signal, StoredEvent } from "@karatos/core";
 import { actionHides, durableEvent, payloadGone } from "@karatos/core";
-import { cite, dayBounds, localDay, type Citation } from "./brief.js";
+import { addDays as addDaysTo, cite, dayBounds, localDay, type Citation } from "./brief.js";
 import { ASSUMPTIONS, dollars, latestBySubject, value } from "./department.js";
 import { APPRAISAL_UPDATE_YEARS } from "./departments/appraisals.js";
 import { OCCASION_LEAD_DAYS, VIP_LAPSED_DAYS, VIP_LIFETIME_CENTS } from "./departments/clienteling.js";
@@ -14,6 +14,7 @@ import { APPOINTMENT_RATES, type AppointmentAction, type AppointmentRate } from 
 import type { AudienceForMoneyList } from "./audiences.js";
 import type { SeasonForMoneyList } from "./season-plan.js";
 import { agedRecordId, type OtbForMoneyList } from "./open-to-buy.js";
+import { REPAIR_JOB_TYPE_WORDS, REPAIR_STAGE_WORDS, repairLateRecordId, type RepairsForMoneyList } from "./repair-desk.js";
 import type { CustomerValueForMoneyList } from "./customer-value.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
 import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
@@ -154,6 +155,7 @@ export type MoneyRateName =
   | "otbReorder"
   | "agedStock"
   | "channelValue"
+  | "repairLate"
   | ReturnRateName
   | GiftCardRateName
   | CustomRateName
@@ -195,6 +197,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   agedStock: { rate: 0.25, label: "of the cash tied up in aged stock is brought back by a markdown or a move", from: "default" },
   // Customer value: the base is already the measured difference in 365-day value-to-cost × the amount moved, kept whole.
   channelValue: { rate: 1, label: "of the measured 365-day difference on the amount moved, taken in full", from: "store" },
+  // The repair desk: a late job's customer called with a new date mostly waits for it rather than taking the piece back.
+  repairLate: { rate: 0.3, label: "of a late repair's value is kept by calling the customer with a new date before they ask", from: "default" },
   ...RETURN_RATES,
   ...GIFT_CARD_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
@@ -246,6 +250,8 @@ export const MONEY_SOURCES = [
   "return_save",
   "return_hotspot",
   "gift_card_nudge",
+  "repair_pickup",
+  "repair_late",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -460,6 +466,12 @@ export interface MoneyListInput {
    * returns-desk.ts), or null (or absent) when no sale or return has come in.
    */
   returns?: ReturnsForMoneyList | null;
+  /**
+   * The repair desk's largest balances waiting for pickup that the follow-up rule hasn't raised, and its late jobs past
+   * REPAIR_LATE_GRACE_DAYS (see repair-desk.ts), or null (or absent) when no repair ticket has come in. A pickup
+   * repair_ready already lists (the same ticket) is left to it, so it is listed once.
+   */
+  repairs?: RepairsForMoneyList | null;
   /**
    * The gift card desk's biggest cards unredeemed past GIFT_CARD_NUDGE_DAYS, with the rate they were valued with (see
    * gift-cards.ts), or null (or absent) when no gift card has been sold or spent.
@@ -1521,6 +1533,52 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // The repair desk: each pickup keyed by its ticket, so one marked done stays done; each late job keyed by its ticket and
+  // its promised day, so a new promise is a new entry. Followed by the pickup and by the job being finished (results).
+  if (input.repairs !== undefined) {
+    seen("repair_pickup");
+    seen("repair_late");
+  }
+  if (input.repairs) {
+    const listed = new Set(drafts.filter((d) => d.source === "repair_ready").map((d) => d.record.id));
+    for (const p of input.repairs.pickups) {
+      if (listed.has(p.ticketId) || !p.balanceDueCents) continue;
+      const name = p.number ?? p.ticketId;
+      drafts.push({
+        source: "repair_pickup",
+        key: p.ticketId,
+        record: { kind: "repair_ticket", id: p.ticketId, system: p.system },
+        customerRef: p.customerRef,
+        why: `Repair ${name} (${REPAIR_JOB_TYPE_WORDS[p.type]}) has been ready since ${shownDay(Date.parse(p.finishedAt), tz)} with ${dollars(p.balanceDueCents)} still due.`,
+        nextStep: `Call to say repair ${name} is ready, and collect the ${dollars(p.balanceDueCents)} when they pick it up.`,
+        baseCents: p.balanceDueCents,
+        baseLabel: "the balance due at pickup",
+        rateName: "pickup",
+        dueAt: Date.parse(p.finishedAt) + settings.pickupDueDays * DAY_MS,
+        words: { overdue: "pickup reminder was due", due: "pickup reminder due", open: "" },
+        eventIds: p.eventIds,
+      });
+    }
+    for (const j of input.repairs.late) {
+      const name = j.number ?? j.ticketId;
+      const base = j.valueCents ?? input.repairs.averageCents ?? REPAIR_DEFAULT_CENTS;
+      drafts.push({
+        source: "repair_late",
+        key: repairLateRecordId(j),
+        record: { kind: "repair_ticket", id: j.ticketId, system: j.system },
+        customerRef: j.customerRef,
+        why: `Repair ${name} (${REPAIR_JOB_TYPE_WORDS[j.type]}) was promised by ${j.promisedDay} and is still ${REPAIR_STAGE_WORDS[j.stage]}, ${plural(j.daysPastPromise ?? 0, "day")} late.`,
+        nextStep: `Call the customer with a new date for repair ${name}, then get it finished.`,
+        baseCents: base,
+        baseLabel: j.valueCents !== null ? "the job's value" : input.repairs.averageCents !== null ? "the store's average repair over 90 days" : `a typical repair (${dollars(REPAIR_DEFAULT_CENTS)})`,
+        rateName: "repairLate",
+        dueAt: Date.parse(`${addDaysTo(j.promisedDay!, input.repairs.lateGraceDays + 1)}T00:00:00Z`),
+        words: { overdue: "promised date passed", due: "promised by", open: "" },
+        eventIds: j.eventIds,
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1692,6 +1750,8 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   return_save: "an exchange order, a resize or repair, or store credit spent",
   return_hotspot: "the listing updated",
   gift_card_nudge: "the card redeemed, by the card or its holder",
+  repair_pickup: "the repair picked up",
+  repair_late: "the repair finished",
 };
 
 /** A short phrase for each source, used when one customer has more than one. */
@@ -1732,6 +1792,8 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   return_save: "a return to save",
   return_hotspot: "a piece that keeps coming back",
   gift_card_nudge: "a gift card not yet spent",
+  repair_pickup: "a repair waiting for pickup with a balance due",
+  repair_late: "a repair past its promised date",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1771,6 +1833,8 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   channel_value: "customer value: the paid channel whose customers' 365-day revenue ÷ spend, over months a year old with CUSTOMER_VALUE_MIN_COHORT or more customers and at least $100 of spend, beats every other judged paid channel's by 25% or more while it had 25% or less of the last 90 days' paid spend; one entry a month, valued at 10% of the others' last 90 days' spend × (its ratio − the others' weighted ratio)",
   return_save: "the returns desk: sale.returned from the last 30 days with no exchange, store credit spent or repair from the same customer yet, valued at the refund times the save rate for its reason",
   return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",
+  repair_pickup: "the repair desk: the 5 largest balances on finished repairs waiting for pickup (RepairShopr tickets and invoices, point-of-sale exports and repair forms) that the follow-up rule hasn't raised a recommendation for and repair_ready doesn't already list, valued at the balance due",
+  repair_late: "the repair desk: up to 10 open repairs more than REPAIR_LATE_GRACE_DAYS past their promised date, the most valuable first, valued at the job's value (else the average repair)",
   gift_card_nudge: "the gift card desk: gift cards sold (sale.completed gift card lines, Squarespace GIFT_CARD lines) never redeemed (sale.credit_redeemed) and GIFT_CARD_NUDGE_DAYS or more old, the 10 biggest balances, valued at the balance with the spend over the card times the nudge rate",
 };
 
