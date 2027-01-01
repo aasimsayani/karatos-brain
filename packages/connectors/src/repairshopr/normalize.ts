@@ -6,7 +6,8 @@ import type { RepairShoprList } from "./client.js";
  * quotes and what they billed can be followed from intake to payment.
  *
  * - A ticket, the repair job, becomes `repair.ticket_updated`, with its
- *   number, status and dates.
+ *   number, status, dates and problem type (the kind of job, from the
+ *   shop's own list).
  * - An estimate, the quote for a job, becomes `repair.estimate_updated`.
  * - An invoice becomes `repair.invoice_updated`, with its totals and
  *   whether it is paid.
@@ -91,6 +92,9 @@ function payloadOf(list: RepairShoprList, r: Record<string, unknown>): Record<st
         customerId: refOf("customer", r.customer_id),
         openedAt: repairShoprTime(r.created_at) ?? null,
         dueDate: repairShoprDay(r.due_date),
+        // The kind of job as the shop picked it from its own list (Watch service, Ring sizing): the repair desk reads its
+        // job type from it. A ticket's subject and comments, which are free text, are never kept.
+        problemType: text(r.problem_type),
       };
     case "estimates":
       return {

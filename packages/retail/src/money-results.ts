@@ -7,6 +7,7 @@ import { unpaidState } from "./sales-pace.js";
 import { pairRecordSides } from "./pairings.js";
 import { priceFixRecordSides } from "./price-check.js";
 import { agedRecordSides } from "./open-to-buy.js";
+import { REPAIR_EVENT_TYPES, repairMilestones } from "./repair-desk.js";
 import { memoRecordSides } from "./memo-desk.js";
 import { CV_RESULT_GRACE_DAYS, type ChannelMeasurer } from "./customer-value.js";
 import { categoryOf } from "./product-performance.js";
@@ -74,7 +75,7 @@ export const MONEY_RESULT_SIGNAL_KINDS = [
   "sale.credit_redeemed",
 ] as const;
 /** Events outcomes are read from; each keeps what is read past retention (DURABLE_FIELDS). */
-export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted", "inventory.received", "inventory.adjusted", "memo.settled"] as const;
+export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted", "inventory.received", "inventory.adjusted", "memo.settled", ...REPAIR_EVENT_TYPES] as const;
 
 export const MONEY_OUTCOME_KINDS = [
   "sale",
@@ -98,6 +99,8 @@ export const MONEY_OUTCOME_KINDS = [
   "funnel_step_improved",
   "price_changed",
   "channel_customers_rose",
+  "repair_picked_up",
+  "repair_completed",
   "memo_left",
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
@@ -132,6 +135,10 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   // Customer value's budget shifts: more new customers from the channel after the mark than before. No money is
   // credited: what those customers bring in over the year is theirs, not this entry's alone.
   channel_customers_rose: "none",
+  // The repair desk: a RepairShopr job picked up (its invoice paid), at the job's value; and a late job finished, which
+  // brings in no money itself (its pickup does).
+  repair_picked_up: "collected",
+  repair_completed: "none",
   // The memo desk: a piece leaving memo, bought or sent back. No money is credited: a conversion's margin comes from its
   // later sales, and a return's cash is what isn't spent.
   memo_left: "none",
@@ -198,6 +205,11 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   return_hotspot: { outcomes: ["listing_live"], match: "sku" },
   // A gift card nudged: a visit paid with that card (by its reference, where the system names cards) or by its holder.
   gift_card_nudge: { outcomes: ["gift_card_redeemed"], match: "record_or_customer" },
+  // The repair desk: a pickup waiting is followed by the repair picked up (a point-of-sale ticket marked picked up, or a
+  // finished RepairShopr ticket with its invoice paid); a late job by the job being finished (ready or picked up), by
+  // its ticket.
+  repair_pickup: { outcomes: ["repair_collected", "repair_picked_up"], match: "record" },
+  repair_late: { outcomes: ["repair_completed"], match: "record" },
   // The memo desk: a return or a conversion is followed by the piece leaving memo (its memo settled, the piece received
   // again as the store's own, or sent back to the vendor), by its SKU or its memo number.
   memo_action: { outcomes: ["memo_left"], match: "memo" },
@@ -420,6 +432,14 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
     collected.add(s.subject.id);
     const t = tickets.get(s.subject.id);
     out.push({ kind: "repair_collected", ref: `repair:${s.subject.id}`, at, cents: t?.cents ?? 0, keys: [`repair_ticket:${s.subject.id}`], customers: t?.customer ? [t.customer] : [] });
+  }
+
+  // The repair desk's milestones, from the tickets' own events: each job finished, and each RepairShopr job picked up (a
+  // point-of-sale ticket's pickup is repair_collected above, from its signals).
+  const repairEvents = input.events.filter((e) => (REPAIR_EVENT_TYPES as readonly string[]).includes(e.type));
+  for (const m of repairMilestones(repairEvents)) {
+    if (m.finishedAt !== null) out.push({ kind: "repair_completed", ref: `repair_done:${m.ticketId}`, at: m.finishedAt, cents: 0, keys: [`repair_ticket:${m.ticketId}`], customers: [] });
+    if (m.pickedUpAt !== null && m.system === "RepairShopr") out.push({ kind: "repair_picked_up", ref: `repair:${m.ticketId}`, at: m.pickedUpAt, cents: m.valueCents ?? 0, keys: [`repair_ticket:${m.ticketId}`], customers: [] });
   }
 
   // Store credit spent: the same money as its sale, so it shares the sale's id and is credited once.

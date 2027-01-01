@@ -14,6 +14,8 @@ Each source has one kind of outcome, matched by customer identity, or by the rec
 | `abandoned_checkout`, `lapsed_customer`, `occasion`, `purchase_anniversary` | A sale | The customer | Collected |
 | `unpaid_order` | The order paid (it leaves waiting on payment), or a sale for that order | The order, else the customer | Collected |
 | `repair_ready` | The repair picked up | The repair ticket | Collected: the repair estimate |
+| `repair_pickup` | The repair picked up: a POS status of picked up, or a finished RepairShopr ticket whose invoice is paid | The repair ticket | Collected: the job's value (its estimate, or its invoice before tax) |
+| `repair_late` | The repair finished: its ticket first ready or picked up | The repair ticket | None: the job finishing keeps the customer, and its money counts when it is picked up |
 | `custom_order_ready`, `deposit_due` | A payment on the custom order (or on the quote it was made from) | The custom order or quote | Collected |
 | `invoice_due` | A payment on the invoice: each drop in its balance | The invoice | Collected: the amount paid |
 | `quote_follow_up`, `quote_expiring` | The quote accepted, at its latest amount | The quote | Booked |

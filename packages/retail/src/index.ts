@@ -52,6 +52,7 @@ export * from "./memo-desk.js";
 export * from "./year-review.js";
 export * from "./customer-value.js";
 export * from "./returns-desk.js";
+export * from "./repair-desk.js";
 export * from "./gift-cards.js";
 export * from "./durable-history.js";
 export * from "./coverage.js";

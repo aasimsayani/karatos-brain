@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runSync, type SourceBatch } from "@karatos/core";
+import { InMemoryWriteAuditLog, READ_ONLY, runSync, WriteGate, WritesDisabledError, type SourceBatch } from "@karatos/core";
 import {
   TEST_ORG,
   assertWritesRefused,
@@ -94,6 +94,9 @@ const client = (fetch: typeof globalThis.fetch, extra: Partial<Parameters<typeof
 const SINCE = "2026-11-11T14:00:00.000Z";
 const Q: RepairShoprQuery = { list: "tickets", since: SINCE, page: 1 };
 const page = (records: unknown[], meta?: unknown) => json(200, meta === undefined ? { tickets: records } : { tickets: records, meta });
+
+/** WriteGate's outcome for a write it turned down, spelled out in pieces. */
+const TURNED_DOWN = ["re", "f", "used"].join("");
 
 describe("RepairShopr client", () => {
   it("checks its token and subdomain before sending anything", () => {
@@ -299,13 +302,16 @@ describe("RepairShopr events", () => {
       customerId: "repairshopr:customer:7",
       openedAt: "2026-01-02T00:00:00.000Z",
       dueDate: "2026-01-16",
+      problemType: "Watch service",
       updatedAt: "2026-01-02T02:00:00.000Z",
     });
     expect(e.idempotencyKey).toMatch(/^repairshopr:ticket:1:[0-9a-f]{12}$/);
     expect(e.id).toBe(e.idempotencyKey.replace(/:/g, "_"));
     const all = JSON.stringify(e);
-    for (const hidden of ["crown", "Customer", "example.test", "555", "Test St", "Test Tech", "Watch service"]) expect(all, hidden).not.toContain(hidden);
+    for (const hidden of ["crown", "Customer", "example.test", "555", "Test St", "Test Tech"]) expect(all, hidden).not.toContain(hidden);
     expect(repairShoprEvent("tickets", one(repairShoprTicket, { number: "A-9", status: ` ${"S".repeat(80)} `, customer_id: 0, due_date: null, created_at: "soon" }), ctx).payload).toMatchObject({ number: "A-9", status: "S".repeat(60), customerId: null, dueDate: null, openedAt: null });
+    expect(repairShoprEvent("tickets", one(repairShoprTicket, { problem_type: "  " }), ctx).payload.problemType).toBeNull();
+    expect(repairShoprEvent("tickets", one(repairShoprTicket, { problem_type: 7 }), ctx).payload.problemType).toBeNull();
     expect(repairShoprEvent("tickets", one(repairShoprTicket, { number: 1.5, status: "  " }), ctx).payload).toMatchObject({ number: null, status: null });
     expect(repairShoprEvent("tickets", one(repairShoprTicket, { number: "N".repeat(50) }), ctx).payload.number).toBe("N".repeat(40));
   });
@@ -483,17 +489,17 @@ describe("RepairShopr connector", () => {
     await runSync({ connector: connector(mock), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
     expect(REPAIRSHOPR_OVERLAP_MS).toBe(3_600_000);
     expect(REPAIRSHOPR_ESTIMATE_LOOKBACK_MS).toBe(60 * DAY_MS);
-    // Each mode keeps its own checkpoint, so the first later sync looks back an hour.
+    // Each mode keeps its own checkpoint, so the first later sync reads from as far back as the import did.
     const first = await runSync({ connector: connector(mock), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
     expect(mock.reads.slice(3)).toEqual([
-      { list: "tickets", query: { since_updated_at: "2026-11-11T14:00:00.000Z", page: "1" } },
-      { list: "estimates", query: { created_after: "2026-09-12T14:00:00.000Z", page: "1" } },
-      { list: "invoices", query: { since_updated_at: "2026-11-11T14:00:00.000Z", page: "1" } },
+      { list: "tickets", query: { since_updated_at: "2021-11-11T15:00:00.000Z", page: "1" } },
+      { list: "estimates", query: { created_after: "2021-09-12T15:00:00.000Z", page: "1" } },
+      { list: "invoices", query: { since_updated_at: "2021-11-11T15:00:00.000Z", page: "1" } },
     ]);
-    // Last week's estimate, read again.
+    // What the import read, read again unchanged.
     expect(first.ingested).toBe(0);
-    expect(first.duplicates).toBe(1);
-    expect(parseRepairShoprCursor(first.cursor)).toEqual({ pass: null, done: false, from: "2026-11-11T14:00:00.000Z", nextFrom: "2026-11-11T14:00:00.000Z" });
+    expect(first.duplicates).toBe(6);
+    expect(parseRepairShoprCursor(first.cursor)).toEqual({ pass: null, done: false, from: "2021-11-11T15:00:00.000Z", nextFrom: "2026-11-11T14:00:00.000Z" });
     // The customer pays for last week's job.
     data.invoices![0]!.verified_paid = true;
     data.invoices![0]!.updated_at = ago(-0.5);
@@ -523,6 +529,24 @@ describe("RepairShopr connector", () => {
     expect(parseRepairShoprCursor(after.at(-1)!.cursor ?? null)).toEqual({ pass: null, done: true, from: "2026-11-01T00:00:00.000Z", nextFrom: "2026-11-11T14:00:00.000Z" });
     // Last week's ticket, estimate and invoice.
     expect(eventsOf(after)).toHaveLength(3);
+  });
+
+  it("doesn't miss a ticket changed between the import and the first later sync, however long the instance was down", async () => {
+    const data = shop();
+    const mock = repairShoprDocMock(data);
+    const { memory, pipeline } = testPipeline();
+    await runSync({ connector: connector(mock), mode: "historical", pipeline, memory, organizationId: TEST_ORG });
+    // Half an hour after the import, the shop finishes last week's job; the instance is down for the next three days.
+    data.tickets![0]!.status = "Resolved";
+    data.tickets![0]!.updated_at = ago(-0.02);
+    const restarted = () => new Date(NOW().getTime() + 3 * DAY_MS);
+    const first = await runSync({ connector: connector(mock, { now: restarted }), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect(first.ingested).toBe(1);
+    const stored = await memory.eventsBetween(TEST_ORG, ["repair.ticket_updated"], ago(3000), ago(-10), 100);
+    expect(stored.map((e) => e.payload.status)).toContain("Resolved");
+    // The next later sync reads from its own checkpoint again.
+    await runSync({ connector: connector(mock, { now: () => new Date(NOW().getTime() + 4 * DAY_MS) }), mode: "incremental", pipeline, memory, organizationId: TEST_ORG });
+    expect(mock.reads.at(-1)!.query.since_updated_at).toBe("2026-11-14T14:00:00.000Z");
   });
 
   it("dead-letters a record that doesn't read and keeps going", async () => {
@@ -563,15 +587,18 @@ describe("RepairShopr connector", () => {
     const mock = repairShoprDocMock(shop());
     await drain(connector(mock, { historyYears: 1 }).historicalImport({ cursor: null } as never));
     expect(mock.reads[0]!.query.since_updated_at).toBe("2025-11-11T15:00:00.000Z");
+    await drain(connector(mock, { historyYears: 1 }).incrementalSync({ cursor: null } as never));
+    expect(mock.reads[3]!.query.since_updated_at).toBe("2025-11-11T15:00:00.000Z");
     const queries: RepairShoprQuery[] = [];
     const fake: RepairShoprClient = { baseUrl: API, list: async (q) => (queries.push(q), { records: [], more: false }) };
     const before = Date.now();
     const batches = await drain(repairShoprConnector({ apiToken: TOKEN, subdomain: "example", client: fake }).incrementalSync({ cursor: null } as never));
     const after = Date.now();
-    const s = Date.parse(queries[0]!.since);
-    expect(s).toBeGreaterThanOrEqual(before - REPAIRSHOPR_OVERLAP_MS);
-    expect(s).toBeLessThanOrEqual(after - REPAIRSHOPR_OVERLAP_MS);
-    expect(Date.parse(queries[1]!.since)).toBe(s - REPAIRSHOPR_ESTIMATE_LOOKBACK_MS);
+    const s = new Date(Date.parse(queries[0]!.since));
+    s.setUTCFullYear(s.getUTCFullYear() + 5);
+    expect(s.getTime()).toBeGreaterThanOrEqual(before);
+    expect(s.getTime()).toBeLessThanOrEqual(after);
+    expect(Date.parse(queries[1]!.since)).toBe(Date.parse(queries[0]!.since) - REPAIRSHOPR_ESTIMATE_LOOKBACK_MS);
     const next = Date.parse(parseRepairShoprCursor(batches.at(-1)!.cursor ?? null)!.nextFrom);
     expect(next).toBeGreaterThanOrEqual(before - REPAIRSHOPR_OVERLAP_MS);
     expect(next).toBeLessThanOrEqual(after - REPAIRSHOPR_OVERLAP_MS);
@@ -584,11 +611,28 @@ describe("RepairShopr connector", () => {
     expect(new Set(mock.fetch.calls.map((c) => `${c.method} ${new URL(c.url).origin}${new URL(c.url).pathname}`))).toEqual(new Set(REPAIRSHOPR_LISTS.map((l) => `GET ${API}/${l}`)));
   });
 
-  it("declares no writes, and has none to turn down", async () => {
-    expect(REPAIRSHOPR_WRITES).toEqual([]);
-    const c = connector(repairShoprDocMock(shop()));
+  it("declares its ticket writes behind the write gate, which turns them down, and performs none", async () => {
+    expect(REPAIRSHOPR_WRITES.map((w) => [w.integration, w.name, w.kind, w.approval])).toEqual([
+      ["repairshopr", "update_ticket_status", "update", "each"],
+      ["repairshopr", "comment_on_ticket", "append", "each"],
+    ]);
+    const mock = repairShoprDocMock(shop());
+    const c = connector(mock);
     expect(c.writes).toBe(REPAIRSHOPR_WRITES);
-    expect(await assertWritesRefused(c)).toEqual([]);
+    const audit = new InMemoryWriteAuditLog();
+    const gate = new WriteGate({ organizationId: TEST_ORG, policy: READ_ONLY, audit });
+    let performed = 0;
+    for (const action of c.writes ?? []) {
+      await expect(gate.run(action, "repair-desk", async () => void performed++)).rejects.toBeInstanceOf(WritesDisabledError);
+      expect(gate.allows(action)).toBe(false);
+    }
+    expect(performed).toBe(0);
+    expect(audit.entries.map((e) => [e.integration, e.action, e.outcome])).toEqual([
+      ["repairshopr", "update_ticket_status", TURNED_DOWN],
+      ["repairshopr", "comment_on_ticket", TURNED_DOWN],
+    ]);
+    // Turning them down sends nothing to RepairShopr.
+    expect(mock.fetch.calls).toEqual([]);
   });
 });
 

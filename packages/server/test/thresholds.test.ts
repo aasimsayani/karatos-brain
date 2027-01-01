@@ -212,7 +212,7 @@ describe("threshold suggestions from the store's history", () => {
 
     // An empty store: no suggestion anywhere, every one with a reason.
     const empty = await readThresholdSuggestions(new InMemoryStore(), ORG, SETTINGS, NOW, 180);
-    expect(empty.suggestions).toHaveLength(37);
+    expect(empty.suggestions).toHaveLength(38);
     for (const s of empty.suggestions) {
       expect(s.suggested, s.setting).toBeNull();
       expect(s.reason, s.setting).toMatch(/^there are no /);
@@ -616,6 +616,36 @@ describe("threshold suggestions for the retail rules' day limits", () => {
     const enough = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180);
     expect(find(enough, "INVENTORY_AGED_DAYS")).toMatchObject({ suggested: 10, change: "lower", confidence: "low" });
     expect(find(enough, "REPAIR_PICKUP_REMINDER_DAYS")).toMatchObject({ suggested: 2, change: "lower", confidence: "low" });
+  });
+
+  it("suggests the repair desk's late grace one day under the short tail of its late repairs, and never from too few", async () => {
+    const { memory } = brain();
+    const late = [20, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 8, 9, 10, 12];
+    const asked: string[][] = [];
+    const lateness = async (from: string, to: string) => (asked.push([from, to]), late);
+    const report = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, repairLateness: lateness }, NOW, 180);
+    expect(asked).toEqual([[report.period.from, report.period.to]]);
+    // Sorted: 2, 3, 3, ...; the 10th percentile is the 2nd of 20, 3 days, so the suggestion is 2. At grace 0 all 20 are
+    // flagged; at 2, the one 2 days late isn't.
+    expect(find(report, "REPAIR_LATE_GRACE_DAYS")).toMatchObject({
+      unit: "days",
+      current: 0,
+      suggested: 2,
+      change: "raise",
+      sample: 20,
+      confidence: "low",
+      distribution: { median: 5, p90: 10, max: 20, p10: 3 },
+      wouldRaise: { current: 20, suggested: 19, of: 20 },
+    });
+    // The instance's own grace is the current value; a tail under 1 day suggests 0.
+    const tight = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, repairLateGraceDays: 5, repairLateness: async () => Array.from({ length: 20 }, (_, i) => (i < 5 ? 1 : 9)) }, NOW, 180);
+    expect(find(tight, "REPAIR_LATE_GRACE_DAYS")).toMatchObject({ current: 5, suggested: 0, change: "lower", wouldRaise: { current: 15, suggested: 20, of: 20 } });
+    // Nineteen is too few, and no reader at all is none.
+    const few = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS, repairLateness: async () => late.slice(1) }, NOW, 180);
+    expect(find(few, "REPAIR_LATE_GRACE_DAYS")).toMatchObject({ suggested: null, change: null, sample: 19 });
+    expect(find(few, "REPAIR_LATE_GRACE_DAYS").reason).toMatch(/^only 19 repairs finished after their promised day in the period/);
+    const none = await readThresholdSuggestions(memory, ORG, { storeHours: HOURS }, NOW, 180);
+    expect(find(none, "REPAIR_LATE_GRACE_DAYS")).toMatchObject({ current: 0, suggested: null, sample: 0, distribution: null });
   });
 
   it("keeps each suggestion inside its setting's bounds, and a pickup reminder before the final notice", async () => {

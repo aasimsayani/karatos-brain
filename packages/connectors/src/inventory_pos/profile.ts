@@ -66,6 +66,8 @@ const RepairColumns = z.object({
   customerId: Column,
   item: Column,
   work: Column,
+  /** The kind of job as the POS names it from its own list (Sizing, Watch Battery): the repair desk's job type. */
+  workType: optional,
   promisedDate: Column,
   estimate: Column,
   declaredValue: optional,
@@ -225,6 +227,7 @@ export const GENERIC_POS_PROFILE: PosProfile = parsePosProfile({
       customerId: ["Customer ID", "Customer Number"],
       item: ["Item", "Item Description", "Description"],
       work: ["Work", "Repair", "Work Requested", "Service"],
+      workType: ["Repair Type", "Job Type", "Work Type", "Service Type"],
       promisedDate: ["Promised", "Promise Date", "Due Date", "Due"],
       estimate: ["Estimate", "Price", "Quoted"],
       declaredValue: ["Declared Value", "Value", "Insured Value"],

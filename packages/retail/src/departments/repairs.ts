@@ -11,6 +11,8 @@ const RepairReceived = z.object({
   customerId: z.string().min(1),
   itemDescription: z.string().min(1),
   work: z.string().min(1),
+  /** The kind of job as the system names it from its own list (Sizing, Watch battery), when it reports one. */
+  workType: z.string().min(1).max(60).optional(),
   promisedBy: z.iso.date(),
   estimateCents: z.number().int().nonnegative(),
   declaredValueCents: z.number().int().nonnegative().optional(),

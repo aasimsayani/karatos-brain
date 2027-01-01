@@ -378,6 +378,7 @@ describe("tunable limits for support", () => {
       "MEMO_TERM_DAYS",
       "CUSTOMER_VALUE_MIN_COHORT",
       "COVERAGE_LOOKBACK_DAYS",
+      "REPAIR_LATE_GRACE_DAYS",
       "INVENTORY_AGED_DAYS",
       "REPAIR_PICKUP_REMINDER_DAYS",
       "REPAIR_UNCLAIMED_DAYS",

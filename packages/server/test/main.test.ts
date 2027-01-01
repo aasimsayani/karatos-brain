@@ -102,6 +102,7 @@ describe("main: the running instance", () => {
       MEMO_TERM_DAYS: "45",
       CUSTOMER_VALUE_MIN_COHORT: "12",
       COVERAGE_LOOKBACK_DAYS: "120",
+      REPAIR_LATE_GRACE_DAYS: "2",
       FILE_SEARCH_EXCLUDE: "dropbox, google_workspace:HR",
       BACKUP_MAX_AGE_HOURS: "48",
       // The store's own detail metafields, and shipping weights let in: the support status says so.
@@ -216,7 +217,11 @@ describe("main: the running instance", () => {
     const { thresholds } = (await suggestions.json()) as { thresholds: { period: { timeZone: string; days: number }; suggestions: { setting: string; stage?: string; current: number }[] } };
     expect(thresholds.period).toMatchObject({ timeZone: "America/Phoenix", days: 30 });
     const current = Object.fromEntries(thresholds.suggestions.map((s) => [s.stage ? `${s.setting}:${s.stage}` : s.setting, s.current]));
-    expect(current).toMatchObject({ AWAITING_REPLY_HOURS: 3, "BENCH_STAGE_LIMIT_DAYS:casting": 1, "BENCH_STAGE_LIMIT_DAYS:design": 7, BENCH_METAL_LOSS_PERCENT: 5, OTB_MONTHS: 4, OTB_STOCK_TO_SALES: 2.5, MEMO_TERM_DAYS: 45, CUSTOMER_VALUE_MIN_COHORT: 12 });
+    expect(current).toMatchObject({ AWAITING_REPLY_HOURS: 3, "BENCH_STAGE_LIMIT_DAYS:casting": 1, "BENCH_STAGE_LIMIT_DAYS:design": 7, BENCH_METAL_LOSS_PERCENT: 5, OTB_MONTHS: 4, OTB_STOCK_TO_SALES: 2.5, MEMO_TERM_DAYS: 45, CUSTOMER_VALUE_MIN_COHORT: 12, REPAIR_LATE_GRACE_DAYS: 2 });
+    // The repair desk runs with REPAIR_LATE_GRACE_DAYS; with nothing that sends repair tickets connected it says so.
+    const repairs = (await (await fetch(`http://127.0.0.1:${port}/v1/repairs`, { headers: instance })).json()) as { repairs: { settings: { lateGraceDays: number } }; coverage: { state: string } };
+    expect(repairs.repairs.settings.lateGraceDays).toBe(2);
+    expect(repairs.coverage.state).toBe("not_connected");
     // Customer value runs with CUSTOMER_VALUE_MIN_COHORT; with no store or point of sale connected it says so, with no
     // figure, and it is the instance key's alone.
     const cv = (await (await fetch(`http://127.0.0.1:${port}/v1/customers/value`, { headers: instance })).json()) as { customerValue: { status: string; settings: { minCohort: number } }; coverage: { state: string } };
@@ -361,6 +366,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       MEMO_TERM_DAYS: tuned(45, 60),
       CUSTOMER_VALUE_MIN_COHORT: tuned(12, 10),
       COVERAGE_LOOKBACK_DAYS: tuned(120, 90),
+      REPAIR_LATE_GRACE_DAYS: tuned(2, 0),
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),

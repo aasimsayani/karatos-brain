@@ -33,6 +33,7 @@ Each report's first input is its feed's coverage: not shown (nothing connected, 
 | Money list results | entries shown on the money list; sources that can be measured (not listed under `notConnected`) |
 | Audiences | consent tracked: customers in a segment whose consent is on record (`consentKnown` over `customers`); campaign sends that say who they reached |
 | Returns desk | returns in the last 90 days with a reason code |
+| Repair desk | open jobs with a promised date (without one a job can't be late); open and waiting jobs with an estimate or invoice; open and waiting jobs with a known job type. Its value is the balance waiting on pickups |
 | Season plan | a year of history (`no_history` warns), stock on hand, website listings, ad spend |
 | Gift cards | connected sales systems that say when a card is sold or spent, against those that don't (`coverage.blind`) |
 | Pairings | partner stock; what each Shopify page already shows |

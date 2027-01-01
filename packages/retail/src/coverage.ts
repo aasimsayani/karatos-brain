@@ -90,7 +90,7 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   memo: { id: "memo", label: "a point-of-sale or inventory export that marks memo pieces, or supplier memo exports", integrations: ["inventory_pos", "sftp_exports", "supplier_invoices"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details" | "open_to_buy" | "stock" | "on_order" | "customer_value" | "ad_spend" | "memo";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details" | "open_to_buy" | "stock" | "on_order" | "customer_value" | "ad_spend" | "repairs" | "memo";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -120,7 +120,7 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
     id: "money_list",
     label: "Money list",
     groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics", "reviews", "gift_cards", "ads", "memo"],
-    eventTypes: [...SALE_TYPES, ...LEAD_TYPES, ...CUSTOM_TYPES, "accounting.invoice_updated", "crm.deal_updated", "repair.received", "order.updated", "checkout.abandoned", "review.updated", "memo.received"],
+    eventTypes: [...SALE_TYPES, ...LEAD_TYPES, ...CUSTOM_TYPES, "accounting.invoice_updated", "crm.deal_updated", "repair.received", "repair.ticket_updated", "order.updated", "checkout.abandoned", "review.updated", "memo.received"],
   },
   marketing: {
     id: "marketing",
@@ -164,6 +164,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   customer_value: { id: "customer_value", label: "Customer value", groups: ["store", "pos"], eventTypes: ["sale.completed"] },
   // Customer value's cost per new customer and value-to-cost: what the ad connectors report spending.
   ad_spend: { id: "ad_spend", label: "Ad spend", groups: ["ads"], eventTypes: ["ads.campaign_reported"] },
+  // The repair desk: repair tickets from RepairShopr, point-of-sale exports and repair forms (or POST /v1/events).
+  repairs: { id: "repairs", label: "Repair desk", groups: ["repairs"], eventTypes: ["repair.received", "repair.ticket_updated"] },
   // The memo desk: pieces received on memo and memo lines, from the systems that mark them (or POST /v1/events).
   memo: { id: "memo", label: "Memo stock", groups: ["memo"], eventTypes: ["inventory.received", "memo.received"] },
 };
@@ -562,6 +564,9 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   gift_card_nudge: ["gift_cards"],
   // Customer value: a channel's customers from the store's own sales, and its spend from the ad connectors.
   channel_value: ["ads", "store"],
+  // The repair desk: repair tickets, from RepairShopr, point-of-sale exports and repair forms.
+  repair_pickup: ["repairs"],
+  repair_late: ["repairs"],
   // The memo desk: pieces on memo, from the systems that mark them.
   memo_action: ["memo"],
 };

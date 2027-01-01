@@ -22,6 +22,7 @@ import { asksYearReview, yearReviewFacts, YEAR_REVIEW_SALE_TYPES, type YearRevie
 import { asksSiteFunnel, siteFunnelFacts, FUNNEL_ANALYTICS_TYPES, FUNNEL_CHECKOUT_TYPES, FUNNEL_SALE_TYPES, type SiteFunnel } from "./site-funnel.js";
 import { asksPriceCheck, priceCheckFacts, PRICE_CATALOG_TYPES, PRICE_METAL_TYPES, type PriceCheck } from "./price-check.js";
 import { asksReturns, returnsAnswerText, returnsFacts, returnsWithoutCustomers, type ReturnsDesk } from "./returns-desk.js";
+import { asksRepairs, REPAIR_EVENT_TYPES, repairAnswerText, repairFacts, repairsWithoutCustomers, type RepairDesk } from "./repair-desk.js";
 import { asksGiftCards, giftCardAnswerText, giftCardFacts, giftCardsWithoutCustomers, type GiftCardDesk } from "./gift-cards.js";
 import { asksProductPerformance, productAnswerText, productFacts, PRODUCT_ANALYTICS_TYPES, PRODUCT_SALE_TYPES, type ProductPerformance } from "./product-performance.js";
 import {
@@ -64,7 +65,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "year_review" | "money_results" | "appointments" | "customer_value" | "audiences" | "memo" | "open_to_buy" | "season_plan" | "pairings" | "site_funnel" | "store_goals" | "price_check" | "gift_cards" | "returns" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "year_review" | "money_results" | "appointments" | "customer_value" | "audiences" | "memo" | "open_to_buy" | "season_plan" | "pairings" | "site_funnel" | "store_goals" | "price_check" | "gift_cards" | "returns" | "repairs" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -85,6 +86,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "appointments", example: "Who's coming in today?", answers: "the appointment desk: who is coming in today or in the next 7 days and what for, with what the store knows that helps it prepare, and how consultations convert (\"how do consultations convert?\"): bookings, kept, no-shows, cancellations and reschedules over the last 30 and 90 days, conversion to a sale or a quote, the average sale after a consult by type and booking source, and the consults to rebook, follow up and prepare for, each with an expected value" },
   { intent: "gift_cards", example: "How are gift cards doing?", answers: "the gift card desk: gift cards sold by month and channel, with the holiday window called out; the balance outstanding with its age (\"how much gift card balance is outstanding?\"); the share redeemed by the month they were sold; what customers spend above the card on a redemption visit (the median and the total); days to first redemption; the cards still unredeemed after GIFT_CARD_NUDGE_DAYS; and what nudging them is worth, with its formula. Outstanding balances are a liability, and escheat rules vary by state (information only). KaratOS never issues, adjusts or sends anything" },
   { intent: "returns", example: "How are returns?", answers: "the returns desk: open returns from the last 30 days, each with its reason (or \"reason not given\"), the best save (a free resize for size, an exchange for not liking it or a change of mind, store credit for a gift, a repair for damage), the refund at risk and the save's value; the return rate by product, category, channel and reason over the last 30 and 90 days against the period before; the pieces coming back well above the store's own rate with their likely cause (\"why is this ring coming back?\"); and how many returns were refunded, exchanged, resized or credited, with the revenue kept. KaratOS never refunds or exchanges anything" },
+  { intent: "repairs", example: "How are repairs?", answers: "the repair desk: open repair jobs by stage with their age and promised date, the late ones (\"what repairs are late?\") with their count and value, turnaround (median and 90th percentile days by job type: sizing, prongs, stone setting, chain, clasp, watch and so on) over the last 30 and 90 days against the period before with the share finished on time, the finished jobs waiting for pickup with the balance due, repair revenue and the average ticket by type, and repair to sale: the share of repair customers who bought within 90 days of a pickup against repair customers overall, the job types that convert best and how many never bought. Counts and dollars only; KaratOS changes no ticket and sends nothing" },
   { intent: "customer_value", example: "Which channel brings the best customers?", answers: "customer value: cohorts by the month of each customer's first purchase (customers, first-order value, cumulative revenue per customer at 30, 90, 180, 365 and 730 days, repeat rate and median days to the second purchase), value by acquisition channel (customers, first-order average, 365-day value per customer, repeat rate, VIP share, and where ad spend is known cost per new customer and the 365-day value-to-cost against first orders alone), tiers (new, repeat, VIP, lapsed and the top 10%'s share of revenue) and a labelled projection of this month's new customers' 365-day value (\"what's a customer worth?\"). Counts and dollars only; KaratOS sends nothing" },
   { intent: "audiences", example: "Who should we email?", answers: "audiences: the store's own customers in ready-to-use campaign segments (lapsed best customers, bridal follow-on, anniversaries and occasions in the next 30 days, back-in-stock wish lists, viewed but not bought, repair customers who've never bought, first-time buyers 30 to 90 days ago), each with its size, an estimated value, a campaign theme and the best send window, and how later campaigns to it did (\"which customers should we win back?\"). KaratOS sends nothing" },
   { intent: "memo", example: "What memo is due back?", answers: "the memo desk: memo (consignment) pieces by vendor with their value at cost, days on memo and due-back day (the system's own, else the memo date + MEMO_TERM_DAYS, marked as an estimate); those overdue and due within 14 days; memo sell-through by vendor and category over 90 and 365 days against owned stock's; and for each piece whether to buy it (it sells, inside open to buy's room), ask to extend it (views, appointments or quotes) or send it back before it is due (none), with its rule, evidence and value (\"which memo pieces should we buy?\"). KaratOS buys, returns and sends nothing" },
@@ -132,6 +134,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   store_goals: [...GOAL_SALE_TYPES, "forms.submission_received", "communication.message_logged", "communication.call_logged", "appointment.booked", "custom_quote.sent", "custom_order.created"],
   price_check: [...PRICE_CATALOG_TYPES, ...PRICE_METAL_TYPES],
   returns: ["sale.returned", "sale.completed"],
+  repairs: REPAIR_EVENT_TYPES,
   gift_cards: ["sale.completed"],
   custom_funnel: ["custom_quote.sent", "custom_quote.status_changed", "custom_order.created"],
   review_desk: REVIEW_TYPES,
@@ -316,6 +319,10 @@ function intentOf(text: string): AskIntent | null {
   // (returns, refunds) or stock, unless the question asks whether something is syncing or is about marketing return
   // ("return on ad spend"). A refund count over a period ("any refunds today?") names a period and stays a sales question.
   if (asksReturns(text) && !INTENT_WORDS[0]![1].test(text) && !asksMarketingReturn(text)) return "returns";
+  // "How are repairs?" and "what repairs are late?" are about the repair desk, after audiences ("which repair customers
+  // should we email?" stays there) and the returns desk, and before the words that name sales ("repair revenue"), payouts
+  // ("late") or to-dos, unless the question asks whether something is syncing ("is RepairShopr syncing?") or names leads.
+  if (asksRepairs(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "repairs";
   // "How are we doing on leads?" is about the scorecard, before the words that name the lead desk itself.
   if (asksLeadScorecard(text)) return "lead_scorecard";
   const found = INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
@@ -542,6 +549,8 @@ export interface AskData {
   giftCards?: GiftCardDesk;
   /** For returns: the returns desk as of now. Absent when the instance has none. */
   returns?: ReturnsDesk;
+  /** For repairs: the repair desk as of now. Absent when the instance has none. */
+  repairs?: RepairDesk;
   /**
    * Which systems feed the intent's figures and how their syncs stand (see coverage.ts). Absent: answered from the
    * data alone, as before. Not shown: the answer gives no figure and names what isn't connected. Connected and synced:
@@ -637,6 +646,8 @@ export interface AskAnswer {
   giftCards?: GiftCardDesk;
   /** For returns: the desk the answer is drawn from, without customer references: an answer can be passed on. */
   returns?: ReturnsDesk;
+  /** For repairs: the desk the answer is drawn from, without customer references: an answer can be passed on. */
+  repairs?: RepairDesk;
   /** For findings and sync health: when the findings were last refreshed, when the server knows. */
   reasoning?: ReasoningNote;
   /** Which systems feed this answer's figures, when the server worked it out: not connected, not synced, or synced. */
@@ -1177,6 +1188,16 @@ function answerGiftCards(question: string, data: AskData, period: AskPeriod | un
 
 const GIFT_CARD_HISTORY_WORDS = "three years";
 
+function answerRepairs(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
+  const answer = { ...base(question, data, "repairs", "answered"), ...(period ? { period } : {}) };
+  const desk = data.repairs;
+  if (!desk) return { ...answer, status: "no_data", text: "The repair desk isn't set up on this instance." };
+  const shared = repairsWithoutCustomers(desk);
+  if (desk.status === "no_data") return { ...answer, status: "no_data", repairs: shared, text: "Nothing has synced for that yet: no repair tickets have come in. Connect RepairShopr, or send the point of sale's repair export, to see open jobs, turnaround and pickups." };
+  if (period) answer.notes.push(`The repair desk covers open jobs and pickups now and the last 30 and 90 days against the period before; the period asked about (${period.label}) doesn't narrow it.`);
+  return { ...answer, repairs: shared, facts: repairFacts(desk), text: [repairAnswerText(desk, question), ...answer.notes].join("\n") };
+}
+
 function answerReturns(question: string, data: AskData, period: AskPeriod | undefined): AskAnswer {
   const answer = { ...base(question, data, "returns", "answered"), ...(period ? { period } : {}) };
   const desk = data.returns;
@@ -1313,6 +1334,7 @@ export const ASK_INTENT_FEEDS: Readonly<Partial<Record<AskIntent, FeedId>>> = {
   site_funnel: "funnel",
   price_check: "prices",
   returns: "returns",
+  repairs: "repairs",
   gift_cards: "gift_cards",
 };
 
@@ -1339,6 +1361,7 @@ const ZERO_WORDS: Readonly<Partial<Record<AskIntent, string>>> = {
   site_funnel: "0 sessions, checkouts and online orders have come in, so there is no funnel yet.",
   price_check: "0 pieces for sale with a price have come in, so nothing can be checked yet.",
   returns: "0 returns and 0 units sold in the last 90 days.",
+  repairs: "0 repair tickets have come in, so there are no jobs to follow yet.",
   gift_cards: "0 gift cards sold or spent in the last three years.",
 };
 
@@ -1376,6 +1399,7 @@ function coveredAnswer(answer: AskAnswer, data: AskData, coverage: FeedCoverage)
     site_funnel: data.siteFunnel !== undefined,
     price_check: data.priceCheck !== undefined,
     returns: data.returns !== undefined,
+    repairs: data.repairs !== undefined,
     gift_cards: data.giftCards !== undefined,
     memo: data.memo !== undefined,
     awaiting_reply: !data.latestSynced,
@@ -1418,6 +1442,7 @@ function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent
   if (intent === "year_review") return answerYearReview(question, data);
   if (intent === "price_check") return answerPriceCheck(question, data, period);
   if (intent === "returns") return answerReturns(question, data, period);
+  if (intent === "repairs") return answerRepairs(question, data, period);
   if (intent === "gift_cards") return answerGiftCards(question, data, period);
   if (intent === "custom_funnel") return answerCustomFunnel(question, data, period);
   if (intent === "review_desk") return answerReviewDesk(question, data, period);

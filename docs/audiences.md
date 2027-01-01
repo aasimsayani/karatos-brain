@@ -30,6 +30,8 @@ The response is `{ "audiences": { ... }, "exports": [ ... ] }`. `audiences` has:
 | Ready for the next piece (`ready_for_next_piece`) | Their latest piece of category X is inside a [pairings](pairings.md#follow-on-pairs) follow-on pair's window (the 25th to 75th percentile of the days the store's own customers took to buy Y after X), and they haven't bought Y since: a wedding band 40 to 70 days after the engagement ring | The next piece's average price over `PAIRING_WINDOW_DAYS` |
 | Gift card holders yet to visit (`gift_card_holders_yet_to_visit`) | Was given a gift card (the sale names them as its recipient), hasn't spent it and hasn't bought since it was sold, **only for customers who agreed** to email or text marketing. A card known only by its buyer isn't listed: it isn't the buyer's to spend. From the [gift card desk](gift-cards.md) | The card × (1 + the spend over the card) |
 
+The [repair desk](repair-desk.md#the-report) links to `repair_never_bought` from its repair to sale count (`repairToSale.neverBought`). That segment reads the point of sale's repair tickets; the desk also reads RepairShopr's, so with RepairShopr connected its count can be the larger.
+
 **Engagement rings and bands.** A piece is an engagement ring when its catalog title, type or tags say engagement or solitaire, and a wedding band when they say wedding, band or bands and it isn't an engagement piece (so a bridal set is the ring, not the band).
 
 **Viewed but not bought.** Google Analytics' product views name no customer, so only checkouts the storefront (Shopify, Wix) ties to a customer record count. A view that identity can't link to a customer is never in a segment.
