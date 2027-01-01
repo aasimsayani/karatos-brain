@@ -14,6 +14,7 @@ import {
   createRetentionRunner,
   createSeasonPlan,
   createOpenToBuy,
+  createMemoDesk,
   createCustomerValue,
   createCoverageReader,
   createSiteFunnel,
@@ -38,6 +39,7 @@ import {
   audiencesProbe,
   customerValueProbe,
   openToBuyProbe,
+  memoDeskProbe,
   priceCheckProbe,
   productDetailsProbe,
   returnsProbe,
@@ -160,7 +162,11 @@ function desks(memory: MemoryStore) {
   const cvSources = { ...sources, settings: { minCohort: 3 }, storeHours: SETTINGS.storeHours!, leads: () => leadDesk.refresh() };
   const customerValue = createCustomerValue(cvSources);
   const customerValueMonthly = createCustomerValue({ ...cvSources, now: () => new Date("2026-12-01T15:00:00.000Z") });
-  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, openToBuy, openToBuyMonthly, customerValue, customerValueMonthly };
+  // The memo desk reads two years of memo stock (receipts marked on memo with their vendor, memo and due-back days, memo
+  // lines and settlements, returns to vendors) and sales, and 400 days of bookings naming a piece, raw, with every piece
+  // of product performance and open to buy's plan.
+  const memoDesk = createMemoDesk({ ...sources, products: () => readProductPerformance(sources, { piecesShown: Number.MAX_SAFE_INTEGER }), openToBuy: () => openToBuy.report() });
+  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, openToBuy, openToBuyMonthly, customerValue, customerValueMonthly, memoDesk };
 }
 
 /** One report, or a few worked out together: its outputs, by key, as JSON, from a store, reading it only through `memory`. */
@@ -270,6 +276,15 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
     "open to buy calibration": json([await d.openToBuy.stockToSales("2025-12-18", "2026-12-17", "2025-12-18T05:00:00.000Z", NOW), await d.openToBuy.leadDays("2026-01-01T00:00:00.000Z", NOW)]),
     "ask How much should we buy for February?": json(await readAnswer({ ...d.sources, openToBuyReport: (q: string) => d.openToBuy.forQuestion(q) }, "How much should we buy for February?")),
   })),
+  // The memo desk: each piece on memo, its due-back day, sell-through, what to do and its value; the brief's section,
+  // the money list's entries, MEMO_TERM_DAYS's calibration and "what memo is due back?".
+  group("memo desk", async (d) => ({
+    "memo desk": json(await d.memoDesk.report()),
+    "memo desk brief": json(await d.memoDesk.brief()),
+    "memo desk money list": json(await d.memoDesk.forMoneyList()),
+    "memo desk calibration": json(await d.memoDesk.termDays("2025-12-18T05:00:00.000Z", NOW)),
+    "ask What memo is due back?": json(await readAnswer({ ...d.sources, memoReport: () => d.memoDesk.report() }, "What memo is due back?")),
+  })),
   group("customer value", async (d) => {
     const measure = await d.customerValue.measurer();
     return {
@@ -311,6 +326,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
         priceCheck: async () => priceCheckForMoneyList(await d.prices()),
         openToBuy: () => d.openToBuy.forMoneyList(),
         customerValue: () => d.customerValue.forMoneyList(),
+        memo: () => d.memoDesk.forMoneyList(),
       }).list(500),
     ),
   })),
@@ -329,6 +345,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       const pastGiftCards = createGiftCardDesk(then);
       const pastSiteFunnel = createSiteFunnel(then);
       const pastOpenToBuy = createOpenToBuy({ ...then, calendar: d.season.calendar, storeHours: SETTINGS.storeHours! });
+      const pastMemo = createMemoDesk(then);
       const list = createMoneyList({
         memory,
         store: actions,
@@ -345,6 +362,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
         giftCards: () => pastGiftCards.forMoneyList(),
         siteFunnel: () => pastSiteFunnel.forMoneyList(),
         openToBuy: () => pastOpenToBuy.forMoneyList(),
+        memo: () => pastMemo.forMoneyList(),
       });
       const shown = await list.list(500);
       // Everything is marked done but what the catalog asks for, which is left as the baseline.
@@ -360,7 +378,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
   // found and not known, audiences' consent on record, open to buy's costs and on order, customer value's linking, the
   // website funnel's steps and the returns desk's reasons), with no coverage reader, as on an instance without one.
   group("report readiness", async (d) => {
-    const [prices, audiences, otb, cv, funnel, returns] = await Promise.all([d.prices(), d.audiences.report(), d.openToBuy.report(null), d.customerValue.report(), d.funnelReport(), d.returnsDesk.report()]);
+    const [prices, audiences, otb, cv, funnel, returns, memo] = await Promise.all([d.prices(), d.audiences.report(), d.openToBuy.report(null), d.customerValue.report(), d.funnelReport(), d.returnsDesk.report(), d.memoDesk.report()]);
     const probes = {
       price_check: priceCheckProbe(prices, undefined, undefined),
       product_details: productDetailsProbe(prices, undefined),
@@ -369,10 +387,11 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       customer_value: customerValueProbe(cv, undefined, undefined),
       website_funnel: siteFunnelProbe(funnel, undefined),
       returns_desk: returnsProbe(returns, undefined),
+      memo_desk: memoDeskProbe(memo, undefined),
     };
     return { "report readiness": json(Object.entries(probes).map(([id, p]) => [id, p.valueCents, p.inputs.map((i) => [i.id, i.status, i.knownShare])])) };
   }),
-  ...BRIEF_DAYS.map((day) => group(`brief ${day}`, async (d) => ({ [`brief ${day}`]: json(await readDailyBrief({ ...d.sources, returns: () => d.returnsDesk.brief(), giftCards: () => d.giftCards.brief() }, day)) }))),
+  ...BRIEF_DAYS.map((day) => group(`brief ${day}`, async (d) => ({ [`brief ${day}`]: json(await readDailyBrief({ ...d.sources, returns: () => d.returnsDesk.brief(), giftCards: () => d.giftCards.brief(), memo: () => d.memoDesk.brief() }, day)) }))),
   ...QUESTIONS.map((q) =>
     group(`ask ${q}`, async (d) => ({
       [`ask ${q}`]: json(await readAnswer({ ...d.sources, reviewDeskReport: () => d.desk.report(), appointmentReport: () => d.appointments.report(), audienceReport: () => d.audiences.report(), returnsReport: () => d.returnsDesk.report(), giftCardsReport: () => d.giftCards.report() }, q)),
@@ -486,7 +505,7 @@ describe("durable history: reports give the same answer after retention clears p
       expect(before["ask Who should we email?"]).toContain('"intent":"audiences"');
       // Pairings too: what sells together and what comes next, from a year of sales.
       const pairs = JSON.parse(before["pairings"]!) as { status: string; visits: number; crossSellsAlreadyShown: number | null; crossSells: { from: { key: string }; to: { key: string }; pageShowsPartner: unknown }[]; basket: { products: unknown[]; categories: unknown[] }; followOn: { pairs: unknown[] } };
-      expect([pairs.status, pairs.visits]).toEqual(["ok", 330]);
+      expect([pairs.status, pairs.visits]).toEqual(["ok", 331]);
       // The twist piece's Shopify page already shows the knot piece, so only the other way is left, and its page doesn't.
       expect(pairs.crossSellsAlreadyShown).toBe(1);
       expect(pairs.crossSells.filter((c) => c.from.key.startsWith("PD")).map((c) => [c.from.key, c.to.key, c.pageShowsPartner])).toEqual([["PDB", "PDA", false]]);
@@ -568,6 +587,21 @@ describe("durable history: reports give the same answer after retention clears p
       expect(before["money list"]).toContain('"source":"aged_stock"');
       expect(before["open to buy monthly brief"]).toContain('"kind":"monthly"');
       expect(before["ask How much should we buy for February?"]).toContain('"intent":"open_to_buy"');
+      // The memo desk has something to lose: a receipt's vendor, memo and due-back days, a memo line's due-back day and
+      // cost, a settlement, a sale on memo and a booking naming a piece.
+      const memo = JSON.parse(before["memo desk"]!) as { pieces: { sku: string; decision: string; dueFrom: string; daysLeft: number; memoId: string | null; costCents: number | null; vendor: string; memoDate: string }[]; left: { returned: number } };
+      expect(memo.pieces.map((p) => [p.sku, p.decision, p.dueFrom, p.daysLeft, p.memoId, p.costCents])).toEqual([
+        ["MEMO-PEND", "return", "system", -10, "MM-1", 25_000],
+        ["MEMO-RING", "buy", "system", 3, null, 50_000],
+        ["MEMO-EAR", "extend", "system", 40, "MM-2", 30_000],
+      ]);
+      expect(memo.pieces.map((p) => p.vendor)).toEqual(["pos:generic:vendor:Example Memo Two", "Example Memo Co", "Example Memo Co"]);
+      expect(memo.pieces[1]!.memoDate).toBe("2026-09-27");
+      expect(memo.left.returned).toBe(1);
+      expect(before["memo desk brief"]).toContain('"overdue":1,"dueThisWeek":1');
+      expect(JSON.parse(before["memo desk calibration"]!)).toEqual([85, 90, 90, 100]);
+      expect(before["money list"]).toContain('"source":"memo_action"');
+      expect(before["ask What memo is due back?"]).toContain('"intent":"memo"');
       // Store goals too: every metric with figures, the three custom leads with why each counted as quality or not.
       const goals = JSON.parse(before["store goals"]!) as { goals: { metric: string; status: string; thisMonth: { value: number | null }; leads?: { quality: boolean; reasons: string[]; notMet: string[] }[]; trailing: { value: number | null }[] }[] };
       const goal = (m: string) => goals.goals.find((g) => g.metric === m)!;

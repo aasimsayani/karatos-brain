@@ -23,6 +23,7 @@ export const REPORT_IDS = [
   "product_details",
   "store_goals",
   "open_to_buy",
+  "memo_desk",
   "customer_value",
   "year_review",
   "lead_desk",
@@ -108,6 +109,7 @@ export const REPORTS: Readonly<Record<ReportId, { name: string; route: string; d
   product_details: { name: "Shopify product details", route: "GET /v1/prices", doc: "docs/price-check.md", settings: ["SHOPIFY_DETAIL_METAFIELDS"] },
   store_goals: { name: "Store goals", route: "GET /v1/goals", doc: "docs/store-goals.md", settings: ["STORE_GOALS", "QUALITY_LEAD_MIN_CENTS"] },
   open_to_buy: { name: "Open to buy", route: "GET /v1/open-to-buy", doc: "docs/open-to-buy.md", settings: ["OTB_MONTHS", "OTB_STOCK_TO_SALES"] },
+  memo_desk: { name: "Memo desk", route: "GET /v1/memo", doc: "docs/memo-desk.md", settings: ["MEMO_TERM_DAYS"] },
   customer_value: { name: "Customer value", route: "GET /v1/customers/value", doc: "docs/customer-value.md", settings: ["CUSTOMER_VALUE_MIN_COHORT", "VIP_LAPSED_DAYS"] },
   year_review: { name: "Year review", route: "GET /v1/review", doc: "docs/year-review.md", settings: [] },
   lead_desk: { name: "Lead desk", route: "GET /v1/leads", doc: "docs/lead-desk.md", settings: ["LEAD_REPLY_TARGET_HOURS", "LEAD_QUIET_DAYS"] },
@@ -506,6 +508,46 @@ export function openToBuyProbe(report: ProbedOpenToBuy, coverage: FeedCoverage |
       }),
     ],
     valueCents: null,
+  };
+}
+
+export interface ProbedMemoDesk {
+  pieces: readonly { dueFrom: string; costCents: N }[];
+  known: { views: boolean; openToBuy: boolean };
+  viewsCoverage?: string;
+  value: { marginGainedCents: N; cashAvoidedCents: N };
+}
+export function memoDeskProbe(report: ProbedMemoDesk, coverage: FeedCoverage | undefined): ProbeResult {
+  const pieces = report.pieces.length;
+  const due = report.pieces.filter((p) => p.dueFrom === "system").length;
+  const costed = report.pieces.filter((p) => p.costCents !== null).length;
+  return {
+    inputs: [
+      feedInput("coverage", "the systems that mark memo stock", coverage),
+      input("due_dates", "memo pieces with their own due-back day", shareOf(due, pieces), REPORT_READY_SHARE, {
+        pass: `${due} of ${pieces} memo pieces have their own due-back day`,
+        warn: `only ${due} of ${pieces} memo pieces have their own due-back day; the rest are estimated at the memo date + MEMO_TERM_DAYS`,
+        none: "nothing is on memo now",
+        step: "export each memo's due-back day (a Memo Due column, or memoDueAt / memo.received dueBack), or set MEMO_TERM_DAYS to the store's usual term",
+      }),
+      input("costs", "memo pieces at a known cost", shareOf(costed, pieces), REPORT_COST_SHARE, {
+        pass: `${costed} of ${pieces} memo pieces have a known cost`,
+        warn: `only ${costed} of ${pieces} memo pieces have a known cost, so the rest aren't in the value at cost`,
+        none: "nothing is on memo now",
+        step: "bring in each memo piece's cost: the Cost column of the export, or costCents on the receipt",
+      }),
+      flag("views", "product views", report.known.views, {
+        pass: "product views are read, so a viewed piece counts as interest",
+        warn: report.viewsCoverage ?? "no product views are read, so a piece's interest is its sales, appointments and quotes",
+        step: "connect Google Analytics (GA4) so product views count as interest",
+      }),
+      flag("open_to_buy", "open to buy", report.known.openToBuy, {
+        pass: "open to buy is worked out, so each conversion is checked against its category's room",
+        warn: "open to buy isn't worked out, so conversions aren't checked against a budget",
+        step: "connect the store's sales so open to buy can plan each category's month",
+      }),
+    ],
+    valueCents: sum([report.value.marginGainedCents, report.value.cashAvoidedCents]),
   };
 }
 

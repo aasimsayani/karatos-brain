@@ -38,6 +38,7 @@ import { appointmentDeskContext, createAppointmentDesk } from "./appointment-des
 import { audiencesContext, createAudiences } from "./audiences.js";
 import { createSeasonPlan, seasonPlanContext } from "./season-plan.js";
 import { createOpenToBuy, openToBuyContext } from "./open-to-buy.js";
+import { createMemoDesk, memoDeskContext } from "./memo-desk.js";
 import { createCustomerValue, customerValueContext } from "./customer-value.js";
 import { createPairings, pairingsContext } from "./pairings.js";
 import { createSiteFunnel, siteFunnelContext } from "./site-funnel.js";
@@ -304,6 +305,19 @@ const openToBuy = createOpenToBuy({
   partnersOut: async () => (await pairings.report()).stock,
   coverage: () => coverage(),
 });
+// The memo desk: memo pieces by vendor with their value at cost, days on memo and due-back day (the system's own, else
+// memo date + MEMO_TERM_DAYS, an estimate), memo sell-through against owned stock's, and for each piece whether to buy
+// it (product performance's pace, inside open to buy's room), ask to extend it or send it back. Worked out each time it
+// is read; nothing kept, bought, returned or sent. See docs/memo-desk.md.
+const memoDesk = createMemoDesk({
+  memory,
+  organizationId: config.ORGANIZATION_ID,
+  timeZone: config.STORE_TIME_ZONE,
+  settings: { termDays: config.MEMO_TERM_DAYS },
+  products: () => readProductPerformance(productSources, { piecesShown: Number.MAX_SAFE_INTEGER }),
+  openToBuy: () => openToBuy.report(),
+  coverage: () => coverage(),
+});
 // The returns desk: open returns with the best save for their reason and its value, return rates by piece, category,
 // channel and reason, the pieces coming back RETURN_RATE_ALERT_PERCENT or more above the store's rate, and what came of
 // the returns, from the returns, refunds, sales and repairs the connectors already bring in, worked out each time it is
@@ -365,6 +379,7 @@ const moneyList = createMoneyList({
   giftCards: () => giftCardDesk.forMoneyList(),
   openToBuy: () => openToBuy.forMoneyList(),
   customerValue: () => customerValue.forMoneyList(),
+  memo: () => memoDesk.forMoneyList(),
 });
 // Marketing return: spend, orders traced to each channel and campaign, and the platforms' own claims, read from what the
 // connectors already bring in, with the lead desk's leads by where they came in. Read-only. See docs/marketing-return.md.
@@ -549,6 +564,7 @@ const agentRuntime =
           coveredContext("audiences", coverage, audiencesContext(audiences, coverage)),
           coveredContext("sales", coverage, seasonPlanContext(seasonPlan, coverage)),
           coveredContext("open_to_buy", coverage, openToBuyContext(openToBuy, coverage)),
+          coveredContext("memo", coverage, memoDeskContext(memoDesk, coverage)),
           coveredContext("customer_value", coverage, customerValueContext(customerValue, coverage)),
           coveredContext("sales", coverage, pairingsContext(pairings, coverage)),
           coveredContext("funnel", coverage, siteFunnelContext(siteFunnel, coverage)),
@@ -658,6 +674,8 @@ const server = createServer(
     season: seasonPlan,
     // GET /v1/open-to-buy, the brief's monthly section and overbought alert, the money list's otb_reorder and aged_stock entries and "how much should we buy for February?". Instance key only; orders, prices and sends nothing.
     openToBuy,
+    // GET /v1/memo, the brief's memo section, the money list's memo_action entries and "what memo is due back?". Instance key only; buys, returns and sends nothing.
+    memo: memoDesk,
     // GET /v1/customers/value, the brief's monthly section, the money list's channel_value entry and "which channel brings the best customers?". Instance key only; counts and dollars, sends nothing.
     customerValue,
     // GET /v1/pairings, the brief's Monday section, the money list's pairing entries and "what sells with this pendant?". Instance key only; lists, links and sends nothing.
@@ -686,7 +704,7 @@ const server = createServer(
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
-    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS, catalogGapMinCents: config.CATALOG_GAP_MIN_CENTS, appointmentConversionDays: config.APPOINTMENT_CONVERSION_DAYS, audienceCooldownDays: config.AUDIENCE_COOLDOWN_DAYS, seasonLeadDays: config.SEASON_LEAD_DAYS, seasonCalendar: seasonPlan.calendar, pairingMinOrders: config.PAIRING_MIN_ORDERS, pairingWindowDays: config.PAIRING_WINDOW_DAYS, funnelDropAlertPercent: config.FUNNEL_DROP_ALERT_PERCENT, qualityLeadMinCents: config.QUALITY_LEAD_MIN_CENTS, priceTargetMarginPercent: config.PRICE_TARGET_MARGIN_PERCENT, moneyResultDays: config.MONEY_RESULT_DAYS, returnRateAlertPercent: config.RETURN_RATE_ALERT_PERCENT, giftCardNudgeDays: config.GIFT_CARD_NUDGE_DAYS, otbStockToSales: config.OTB_STOCK_TO_SALES, otbMonths: config.OTB_MONTHS, otbStockToSalesRatios: (fromDay, toDay, from, to) => openToBuy.stockToSales(fromDay, toDay, from, to), otbLeadDays: (from, to) => openToBuy.leadDays(from, to), customerValueMinCohort: config.CUSTOMER_VALUE_MIN_COHORT, customerValueCohorts: (fromDay, toDay) => customerValue.cohortSizes(fromDay, toDay) },
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS, catalogGapMinCents: config.CATALOG_GAP_MIN_CENTS, appointmentConversionDays: config.APPOINTMENT_CONVERSION_DAYS, audienceCooldownDays: config.AUDIENCE_COOLDOWN_DAYS, seasonLeadDays: config.SEASON_LEAD_DAYS, seasonCalendar: seasonPlan.calendar, pairingMinOrders: config.PAIRING_MIN_ORDERS, pairingWindowDays: config.PAIRING_WINDOW_DAYS, funnelDropAlertPercent: config.FUNNEL_DROP_ALERT_PERCENT, qualityLeadMinCents: config.QUALITY_LEAD_MIN_CENTS, priceTargetMarginPercent: config.PRICE_TARGET_MARGIN_PERCENT, moneyResultDays: config.MONEY_RESULT_DAYS, returnRateAlertPercent: config.RETURN_RATE_ALERT_PERCENT, giftCardNudgeDays: config.GIFT_CARD_NUDGE_DAYS, otbStockToSales: config.OTB_STOCK_TO_SALES, otbMonths: config.OTB_MONTHS, otbStockToSalesRatios: (fromDay, toDay, from, to) => openToBuy.stockToSales(fromDay, toDay, from, to), otbLeadDays: (from, to) => openToBuy.leadDays(from, to), memoTermDays: config.MEMO_TERM_DAYS, memoTerms: (from, to) => memoDesk.termDays(from, to), customerValueMinCohort: config.CUSTOMER_VALUE_MIN_COHORT, customerValueCohorts: (fromDay, toDay) => customerValue.cohortSizes(fromDay, toDay) },
     // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has, with each
     // report's readiness (GET /v1/readiness/reports: what each report is missing, from the reports above). Instance key only.
     readiness: {
@@ -777,7 +795,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), season: (day) => seasonPlan.brief(day), openToBuy: (day) => openToBuy.brief(day), customerValue: (day) => customerValue.brief(day), pairings: (day) => pairings.brief(day), siteFunnel: (day) => siteFunnel.brief(day), goals: (day) => storeGoals.brief(day), yearReview: (day) => yearReview.brief(day), priceCheck: () => priceCheck.brief(), returns: () => returnsDesk.brief(), giftCards: () => giftCardDesk.brief(), coverage }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), season: (day) => seasonPlan.brief(day), openToBuy: (day) => openToBuy.brief(day), customerValue: (day) => customerValue.brief(day), pairings: (day) => pairings.brief(day), siteFunnel: (day) => siteFunnel.brief(day), goals: (day) => storeGoals.brief(day), yearReview: (day) => yearReview.brief(day), priceCheck: () => priceCheck.brief(), returns: () => returnsDesk.brief(), giftCards: () => giftCardDesk.brief(), memo: () => memoDesk.brief(), coverage }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

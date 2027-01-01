@@ -7,6 +7,7 @@ import { unpaidState } from "./sales-pace.js";
 import { pairRecordSides } from "./pairings.js";
 import { priceFixRecordSides } from "./price-check.js";
 import { agedRecordSides } from "./open-to-buy.js";
+import { memoRecordSides } from "./memo-desk.js";
 import { CV_RESULT_GRACE_DAYS, type ChannelMeasurer } from "./customer-value.js";
 import { categoryOf } from "./product-performance.js";
 import { CATEGORIES } from "./departments/inventory.js";
@@ -73,7 +74,7 @@ export const MONEY_RESULT_SIGNAL_KINDS = [
   "sale.credit_redeemed",
 ] as const;
 /** Events outcomes are read from; each keeps what is read past retention (DURABLE_FIELDS). */
-export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted"] as const;
+export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted", "inventory.received", "inventory.adjusted", "memo.settled"] as const;
 
 export const MONEY_OUTCOME_KINDS = [
   "sale",
@@ -97,6 +98,7 @@ export const MONEY_OUTCOME_KINDS = [
   "funnel_step_improved",
   "price_changed",
   "channel_customers_rose",
+  "memo_left",
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
 
@@ -130,6 +132,9 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   // Customer value's budget shifts: more new customers from the channel after the mark than before. No money is
   // credited: what those customers bring in over the year is theirs, not this entry's alone.
   channel_customers_rose: "none",
+  // The memo desk: a piece leaving memo, bought or sent back. No money is credited: a conversion's margin comes from its
+  // later sales, and a return's cash is what isn't spent.
+  memo_left: "none",
 };
 
 /**
@@ -137,7 +142,7 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
  * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
  * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
  */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price" | "any_sku" | "channel";
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price" | "any_sku" | "channel" | "memo";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -193,6 +198,9 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   return_hotspot: { outcomes: ["listing_live"], match: "sku" },
   // A gift card nudged: a visit paid with that card (by its reference, where the system names cards) or by its holder.
   gift_card_nudge: { outcomes: ["gift_card_redeemed"], match: "record_or_customer" },
+  // The memo desk: a return or a conversion is followed by the piece leaving memo (its memo settled, the piece received
+  // again as the store's own, or sent back to the vendor), by its SKU or its memo number.
+  memo_action: { outcomes: ["memo_left"], match: "memo" },
 };
 
 /** The key a record kind is matched by, in an outcome's keys; kinds not named here are matched by the customer. */
@@ -504,6 +512,22 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
     if (before !== undefined && q > before) out.push({ kind: "stock_received", ref: `count:${e.id}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
   }
 
+  // Memo pieces leaving memo: a memo settled (bought or returned), a piece received as the store's own, or one sent back
+  // to its vendor.
+  for (const { e, at } of sortedEvents(input.events, "memo.settled")) {
+    const memoId = str(e.payload.memoId);
+    if (memoId) out.push({ kind: "memo_left", ref: `memo:${e.id}`, at, cents: 0, keys: [`memo:${memoId}`], customers: [] });
+  }
+  for (const { e, at } of sortedEvents(input.events, "inventory.received")) {
+    const sku = str(e.payload.sku);
+    if (sku && e.payload.onMemo !== true) out.push({ kind: "memo_left", ref: `owned:${e.id}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
+  }
+  for (const { e, at } of sortedEvents(input.events, "inventory.adjusted")) {
+    const sku = str(e.payload.sku);
+    const delta = e.payload.delta;
+    if (sku && str(e.payload.reason) === "returned_to_vendor" && typeof delta === "number" && delta < 0) out.push({ kind: "memo_left", ref: `returned:${e.id}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
+  }
+
   // CRM deals won, at their amount.
   const won = new Set<string>();
   for (const { e, at } of sortedEvents(input.events, "crm.deal_updated")) {
@@ -637,6 +661,10 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
     const sides = r.recordKind === "aged_stock" ? agedRecordSides(r.recordId) : null;
     return sides ? [`sku:${sides.skus[0]}`] : null;
   }
+  if (rule.match === "memo") {
+    const sides = r.recordKind === "memo_piece" ? memoRecordSides(r.recordId) : null;
+    return sides ? [`sku:${sides.sku}`] : null;
+  }
   if (rule.match === "pair") {
     const sides = r.recordKind === "pair" ? pairRecordSides(r.recordId) : null;
     if (!sides) return null;
@@ -681,6 +709,10 @@ export function resultNeedsAny(r: Pick<MoneyResultRecord, "source" | "recordKind
   if (MONEY_RESULT_RULES[r.source].match === "any_sku") {
     const sides = r.recordKind === "aged_stock" ? agedRecordSides(r.recordId) : null;
     return sides ? sides.skus.map((sku) => [`sku:${sku}`]) : null;
+  }
+  if (MONEY_RESULT_RULES[r.source].match === "memo") {
+    const sides = r.recordKind === "memo_piece" ? memoRecordSides(r.recordId) : null;
+    return sides ? [[`sku:${sides.sku}`], ...(sides.memoId ? [[`memo:${sides.memoId}`]] : [])] : null;
   }
   if (MONEY_RESULT_RULES[r.source].match !== "record_or_customer") {
     const needs = resultNeeds(r, customerOf);

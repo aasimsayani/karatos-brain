@@ -37,6 +37,7 @@ import type { GiftCardDeskService } from "./gift-cards.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { coverOpenToBuy, type OpenToBuyService } from "./open-to-buy.js";
+import { coverMemoDesk, type MemoDeskService } from "./memo-desk.js";
 import { coverCustomerValue, type CustomerValueService } from "./customer-value.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
 import { coverSiteFunnel, type SiteFunnelService } from "./site-funnel.js";
@@ -199,6 +200,14 @@ export interface BrainAppOptions {
    * Instance key only; nothing is ordered, priced or sent. Without it the route answers 503. See docs/open-to-buy.md.
    */
   openToBuy?: OpenToBuyService;
+  /**
+   * The memo desk at GET /v1/memo: memo pieces by vendor with their value at cost, days on memo and due-back day (the
+   * system's own, else memo date + MEMO_TERM_DAYS, an estimate), those overdue and due soon, memo sell-through against
+   * owned stock's, and for each piece whether to buy it, ask to extend it or send it back, with its rule, evidence and
+   * value; the brief's section, the money list's memo_action entries and "what memo is due back?" in /v1/ask. Instance
+   * key only; nothing is bought, returned or sent. Without it the route answers 503. See docs/memo-desk.md.
+   */
+  memo?: MemoDeskService;
   /**
    * Customer value at GET /v1/customers/value: cohorts by the month of first purchase (cumulative revenue per customer at
    * 30 to 730 days, repeat rate, median days to the second purchase), value by acquisition channel (365-day value per
@@ -794,6 +803,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/season$/, async (_req, _params, url) => [200, await ops.season(url.searchParams.get("event"))]],
     // Instance key only: it is worked out from the store's own sales, stock, costs and purchase orders.
     ["GET", /^\/v1\/open-to-buy$/, async (_req, _params, url) => [200, await ops.openToBuy(url.searchParams.get("month"))]],
+    // Instance key only: it is worked out from the store's own memo stock, sales, bookings, quotes and open to buy.
+    ["GET", /^\/v1\/memo$/, async () => [200, await ops.memo()]],
     // Instance key only: it is worked out from the store's own customers' sales and ad spend. Counts and dollars, no names.
     ["GET", /^\/v1\/customers\/value$/, async () => [200, await ops.customerValue()]],
     // Instance key only: it is worked out from the store's own sales, catalog and stock.
@@ -959,6 +970,14 @@ export function brainOperations(options: BrainAppOptions) {
           },
         }
       : {}),
+    ...(options.memo
+      ? {
+          memoReport: async () => {
+            const [desk, feeds] = await Promise.all([options.memo!.report(), options.coverage ? options.coverage().then((c) => c.feeds).catch(() => undefined) : undefined]);
+            return coverMemoDesk(desk, feeds?.products);
+          },
+        }
+      : {}),
     ...(options.customerValue
       ? {
           customerValueReport: async () => {
@@ -1051,6 +1070,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.audiences ? { audiences: (day: string) => options.audiences!.brief(day) } : {}),
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
           ...(options.openToBuy ? { openToBuy: (day: string) => options.openToBuy!.brief(day) } : {}),
+          ...(options.memo ? { memo: () => options.memo!.brief() } : {}),
           ...(options.customerValue ? { customerValue: (day: string) => options.customerValue!.brief(day) } : {}),
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.siteFunnel ? { siteFunnel: (day: string) => options.siteFunnel!.brief(day) } : {}),
@@ -1265,6 +1285,15 @@ export function brainOperations(options: BrainAppOptions) {
       if (!options.openToBuy) throw new HttpError(503, "open to buy isn't set up on this instance");
       const [report, coverage, stock, onOrder] = await Promise.all([options.openToBuy.report(month), feed("open_to_buy"), feed("stock"), feed("on_order")]);
       return { openToBuy: coverReport(coverOpenToBuy(report, stock, onOrder), coverage, COVERAGE_ZERO_TEXT.openToBuy), ...(coverage ? { coverage } : {}) };
+    },
+    /**
+     * The memo desk: memo pieces, their due-back days, sell-through and what to do with each. Withheld, never 0, when
+     * nothing that marks memo stock is connected; views say "not connected" when Google Analytics isn't. Read-only.
+     */
+    async memo() {
+      if (!options.memo) throw new HttpError(503, "the memo desk isn't set up on this instance");
+      const [report, coverage, products] = await Promise.all([options.memo.report(), feed("memo"), feed("products")]);
+      return { memo: coverReport(coverMemoDesk(report, products), coverage, COVERAGE_ZERO_TEXT.memo), ...(coverage ? { coverage } : {}) };
     },
     async season(eventId: string | null) {
       if (!options.season) throw new HttpError(503, "the season plan isn't set up on this instance");

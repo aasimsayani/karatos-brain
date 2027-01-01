@@ -5,7 +5,7 @@
  * storefront and marketplace sales pace knows, abandoned checkouts, product
  * views, CRM deals, ad rows with revisions, analytics rows, email campaigns,
  * repairs, bench jobs, payouts, custom quotes and orders, messages and calls,
- * reviews, help desk tickets, refunds and bookings. Generated
+ * reviews, help desk tickets, refunds, bookings and memo stock. Generated
  * from a fixed seed so every run is the same. Every name, id and reference is
  * made up.
  */
@@ -355,7 +355,7 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   const acuity = (type: string, d: number, id: string, startDays: number, fields: Record<string, unknown>) =>
     push("acuity", `appointment.${type}`, at(startDays), { system: "Acuity Scheduling", appointmentId: id, startAt: at(startDays), endAt: at(startDays, 0.5), durationMinutes: 30, ...fields }, at(d));
   // Kept: its kind says bridal though its title doesn't.
-  calendly("booked", 35, "cal-1", 20, { kind: "bridal", title: "Consultation", customerRefs: ["shopify:customer:c3"] });
+  calendly("booked", 35, "cal-1", 20, { kind: "bridal", title: "Consultation", customerRefs: ["shopify:customer:c3"], skus: ["MEMO-EAR"] });
   // Moved: the first booking cancelled as rescheduled, the one it became naming it.
   calendly("booked", 70, "cal-2", 50, { kind: "custom_design", title: "Custom design consult", customerRefs: ["shopify:customer:c5"] });
   calendly("canceled", 60, "cal-2", 50, { kind: "custom_design", title: "Custom design consult", customerRefs: ["shopify:customer:c5"], rescheduled: true, replacedByAppointmentId: "cal-3", canceledAt: at(60) });
@@ -495,5 +495,16 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   detailed(45, "pda", "Twist Piece", ["pdb"], { sku: "PD-A", variantId: "shopify:variant:7701", priceCents: 50_000, metal: "gold", karat: 14, weightGrams: 3, shippingWeightGrams: 20, stone: "Diamond", stoneCarat: 0.1, size: "7", finish: "Polished" }, { taxonomyCategory: "Rings" });
   detailed(45, "pdb", "Knot Piece", [], { sku: "PD-B", variantId: "shopify:variant:7702", priceCents: 20_000, metal: "gold", karat: 18, weightGrams: 2 });
   for (const d of [40, 33]) push("shopify", "sale.completed", ago(d), { saleId: `shopify:order:pd${d}`, channel: "online", lines: [{ sku: "PD-A", quantity: 1, unitPriceCents: 50_000, discountCents: 0 }, { sku: "PD-B", quantity: 1, unitPriceCents: 20_000, discountCents: 0 }], totalCents: 70_000, payments: [{ method: "card", amountCents: 70_000 }] });
+  // ---------------------------------------------------------------------------
+  // The memo desk: pieces on memo from two vendors. MEMO-RING came in with its vendor, memo date and due-back day on
+  // the receipt and sold one of two (buy); MEMO-PEND with only its vendor's reference and a memo line overdue (send
+  // back); MEMO-EAR only as a memo line, named by a booking (ask to extend); MEMO-BAND's memo went back.
+  push("inventory_pos", "inventory.received", ago(80), { sku: "MEMO-RING", title: "Memo Halo Ring", category: "ring", costCents: 50_000, retailPriceCents: 120_000, quantity: 2, onMemo: true, vendorId: "pos:generic:vendor:Example Memo Co", memoVendor: "Example Memo Co", memoDate: localDay(NOW_MS - 82 * DAY), memoDueAt: addDays(TODAY, 3) });
+  sale(ago(40), "square", "store", null, [{ sku: "MEMO-RING", quantity: 1, unitPriceCents: 120_000, discountCents: 0 }], null, "pos:sale:memo1");
+  push("inventory_pos", "inventory.received", ago(100), { sku: "MEMO-PEND", title: "Opal Memo Bangle", category: "bracelet", costCents: 25_000, retailPriceCents: 60_000, quantity: 1, onMemo: true, vendorId: "pos:generic:vendor:Example Memo Two" });
+  push("supplier_invoices", "memo.received", ago(100), { memoId: "MM-1", vendorId: "Example Memo Two", sku: "MEMO-PEND", costCents: 25_000, dueBack: addDays(TODAY, -10), note: "hold for the window" });
+  push("supplier_invoices", "memo.received", ago(60), { memoId: "MM-2", vendorId: "Example Memo Co", sku: "MEMO-EAR", costCents: 30_000, dueBack: addDays(TODAY, 40) });
+  push("supplier_invoices", "memo.received", ago(150), { memoId: "MM-3", vendorId: "Example Memo Co", sku: "MEMO-BAND", costCents: 15_000, dueBack: addDays(TODAY, -60) });
+  push("supplier_invoices", "memo.settled", ago(60), { memoId: "MM-3", outcome: "returned", note: "sent back by courier" });
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }

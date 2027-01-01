@@ -10,6 +10,7 @@ import {
   moneyListProbe,
   moneyResultsProbe,
   openToBuyProbe,
+  memoDeskProbe,
   pairingsProbe,
   priceCheckProbe,
   productDetailsProbe,
@@ -29,6 +30,7 @@ import {
   type ProbedMoneyList,
   type ProbedMoneyResults,
   type ProbedOpenToBuy,
+  type ProbedMemoDesk,
   type ProbedPairings,
   type ProbedPriceCheck,
   type ProbedProductPerformance,
@@ -57,6 +59,7 @@ export interface ReportOps {
   siteFunnel(): Served<"funnel", ProbedSiteFunnel>;
   storeGoals(): Promise<{ goals: ProbedStoreGoals }>;
   openToBuy(month: string | null): Served<"openToBuy", ProbedOpenToBuy>;
+  memo(): Served<"memo", ProbedMemoDesk>;
   customerValue(): Served<"customerValue", ProbedCustomerValue>;
   leads(status: string | null, limit: string | null): Promise<{ coverage?: FeedCoverage }>;
   customFunnel(): Served<"funnel", { followUpValueCents: number | null }>;
@@ -144,6 +147,12 @@ export function reportProbes(options: BrainAppOptions, ops: ReportOps, feeds: Fe
     probes.open_to_buy = async () => {
       const r = await ops.openToBuy(null);
       return openToBuyProbe(r.openToBuy, r.coverage);
+    };
+  }
+  if (options.memo) {
+    probes.memo_desk = async () => {
+      const r = await ops.memo();
+      return memoDeskProbe(r.memo, r.coverage);
     };
   }
   if (options.customerValue) {
