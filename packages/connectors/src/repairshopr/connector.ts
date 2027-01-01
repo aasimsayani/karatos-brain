@@ -128,9 +128,9 @@ export function repairShoprConnector(options: RepairShoprOptions): Connector {
     const at = now();
     const receivedAt = at.toISOString();
     if (saved?.pass) return yield* walk(saved.pass, changedSince(saved.from), { done: saved.done, from: saved.from, nextFrom: saved.nextFrom }, saved.done, receivedAt);
-    // Each mode keeps its own checkpoint, so the first later sync can't see where the import ended. Reading from the
-    // import's start picks up whatever changed after it, however long the instance was down; what didn't change is a
-    // duplicate.
+    // Each mode keeps its own checkpoint, so the first later sync can't see where the import ended. Reading the whole
+    // history again, as the import does, picks up whatever changed after it, however long the instance was down; what
+    // didn't change is a duplicate.
     const from = saved?.nextFrom ?? historyStart(at);
     const done = saved?.done ?? false;
     yield* walk({ list: REPAIRSHOPR_LISTS[0], page: 1 }, changedSince(from), { done, from, nextFrom: new Date(at.getTime() - REPAIRSHOPR_OVERLAP_MS).toISOString() }, done, receivedAt);

@@ -18,4 +18,5 @@
   RepairShopr's ticket writes (`update_ticket_status`, `comment_on_ticket`) are declared behind the write gate, turned
   down. No vendor scope is added.
 - Fixed: RepairShopr's first incremental sync after the import read only from an hour before it started, so a ticket
-  changed while the instance was down between the two was missed. It now reads from where the import started.
+  changed while the instance was down between the two was missed. It now reads the whole
+  history again, as the import did; what didn't change is a duplicate.
