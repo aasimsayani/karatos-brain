@@ -9,7 +9,9 @@ import { repairShoprEvent } from "./normalize.js";
  * - The historical import reads five years of tickets and invoices by when
  *   they last changed, and the estimates made in that time.
  * - Each later sync reads the tickets and invoices changed since an hour
- *   before the last pass started, and the estimates made in the 60 days
+ *   before the last pass started (the first one, with no checkpoint of its
+ *   own, from as far back as the import, since it can't know when the
+ *   import ended or how long the instance was down after it), and the estimates made in the 60 days
  *   before that, since RepairShopr can't list estimates by when they
  *   changed and a quote is approved or declined within weeks. One read
  *   again unchanged is a duplicate.
@@ -19,8 +21,15 @@ import { repairShoprEvent } from "./normalize.js";
  * resumed pass goes on from there.
  */
 
-/** None: tickets, estimates and invoices are the shop's to change. */
-export const REPAIRSHOPR_WRITES: WriteAction[] = [];
+/**
+ * Declared so they can only ever run behind a WriteGate, which turns them down unless an instance turns them on (none
+ * does by default). Nothing here performs them: the client sends only GET requests and the token KaratOS asks for has
+ * only List/Search permissions, so tickets stay the shop's to change.
+ */
+export const REPAIRSHOPR_WRITES: WriteAction[] = [
+  { integration: "repairshopr", name: "update_ticket_status", description: "Change a RepairShopr ticket's status, such as marking a repair ready for pickup", kind: "update", approval: "each", dailyCap: 5 },
+  { integration: "repairshopr", name: "comment_on_ticket", description: "Add a comment to a RepairShopr ticket, such as a pickup reminder sent", kind: "append", approval: "each", dailyCap: 5 },
+];
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -79,6 +88,13 @@ export function repairShoprConnector(options: RepairShoprOptions): Connector {
   const historyYears = options.historyYears ?? 5;
   if (!Number.isInteger(historyYears) || historyYears < 1) throw new Error("historyYears must be a positive whole number");
 
+  /** Where the history read starts: `historyYears` before `at`. */
+  function historyStart(at: Date): string {
+    const from = new Date(at);
+    from.setUTCFullYear(from.getUTCFullYear() - historyYears);
+    return from.toISOString();
+  }
+
   /** Reads a pass from where it stands to its end. `cursor.done` is what the checkpoint says of the import while the pass runs, and `doneAtEnd` once it ends. */
   async function* walk(at: RepairShoprPass, since: (list: RepairShoprList) => string, cursor: Omit<RepairShoprCursor, "pass">, doneAtEnd: boolean, receivedAt: string): AsyncIterable<SourceBatch> {
     for (let i = REPAIRSHOPR_LISTS.indexOf(at.list), page = at.page; i < REPAIRSHOPR_LISTS.length; i++, page = 1) {
@@ -103,9 +119,7 @@ export function repairShoprConnector(options: RepairShoprOptions): Connector {
     const at = now();
     const receivedAt = at.toISOString();
     if (saved?.pass) return yield* walk(saved.pass, () => saved.from, { done: false, from: saved.from, nextFrom: saved.nextFrom }, true, receivedAt);
-    const from = new Date(at);
-    from.setUTCFullYear(from.getUTCFullYear() - historyYears);
-    const start = from.toISOString();
+    const start = historyStart(at);
     yield* walk({ list: REPAIRSHOPR_LISTS[0], page: 1 }, () => start, { done: false, from: start, nextFrom: new Date(at.getTime() - REPAIRSHOPR_OVERLAP_MS).toISOString() }, true, receivedAt);
   }
 
@@ -114,7 +128,10 @@ export function repairShoprConnector(options: RepairShoprOptions): Connector {
     const at = now();
     const receivedAt = at.toISOString();
     if (saved?.pass) return yield* walk(saved.pass, changedSince(saved.from), { done: saved.done, from: saved.from, nextFrom: saved.nextFrom }, saved.done, receivedAt);
-    const from = saved?.nextFrom ?? new Date(at.getTime() - REPAIRSHOPR_OVERLAP_MS).toISOString();
+    // Each mode keeps its own checkpoint, so the first later sync can't see where the import ended. Reading from the
+    // import's start picks up whatever changed after it, however long the instance was down; what didn't change is a
+    // duplicate.
+    const from = saved?.nextFrom ?? historyStart(at);
     const done = saved?.done ?? false;
     yield* walk({ list: REPAIRSHOPR_LISTS[0], page: 1 }, changedSince(from), { done, from, nextFrom: new Date(at.getTime() - REPAIRSHOPR_OVERLAP_MS).toISOString() }, done, receivedAt);
   }
