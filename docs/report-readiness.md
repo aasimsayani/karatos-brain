@@ -42,6 +42,7 @@ Each report's first input is its feed's coverage: not shown (nothing connected, 
 | Shopify product details | mapped metafields found: Shopify products for sale read with their details that have at least one metafield `SHOPIFY_DETAIL_METAFIELDS` names (the price check's `counts.details`) |
 | Store goals | `STORE_GOALS` set; goals with their systems connected |
 | Open to buy | a year of history, stock on hand, stock at a known cost, on order read |
+| Memo desk | memo pieces with their own due-back day, memo pieces at a known cost, product views read, open to buy read |
 | Customer value | ad spend; orders linked to a customer (`orders` over `orders` plus `salesWithoutCustomer`) |
 | Year review | sections with their systems connected (not `not_connected` or `not_synced`) |
 | Lead desk, custom funnel, review desk, appointment desk | kinds of system connected, where the feed reads more than one |

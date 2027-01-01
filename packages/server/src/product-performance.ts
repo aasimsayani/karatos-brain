@@ -61,7 +61,7 @@ async function raisedSkus(memory: MemoryStore, organizationId: string, now: Date
 }
 
 /** Reads the last 56 days of GA4 product rows, a year of sales and of the catalog, and builds the report. */
-export async function readProductPerformance(sources: ProductSources, extra?: { reorder?: readonly string[]; calloutsShown?: number }): Promise<ProductPerformance> {
+export async function readProductPerformance(sources: ProductSources, extra?: { reorder?: readonly string[]; calloutsShown?: number; piecesShown?: number }): Promise<ProductPerformance> {
   const { memory, organizationId, timeZone } = sources;
   const now = (sources.now ?? (() => new Date()))();
   const w = productWindows(now, timeZone);
@@ -81,6 +81,7 @@ export async function readProductPerformance(sources: ProductSources, extra?: { 
     raised: { reorder: [...new Set([...raised.reorder, ...(extra?.reorder ?? [])])].sort(), agedStock: raised.agedStock },
     ...(sources.coverDays !== undefined ? { settings: { coverDays: sources.coverDays } } : {}),
     ...(extra?.calloutsShown !== undefined ? { calloutsShown: extra.calloutsShown } : {}),
+    ...(extra?.piecesShown !== undefined ? { piecesShown: extra.piecesShown } : {}),
   });
 }
 

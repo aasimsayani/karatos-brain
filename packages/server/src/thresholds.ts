@@ -86,6 +86,8 @@ import {
   OTB_MONTHS_RANGE,
   OTB_STOCK_TO_SALES,
   OTB_STOCK_TO_SALES_RANGE,
+  MEMO_TERM_DAYS,
+  MEMO_TERM_DAYS_RANGE,
   CUSTOMER_VALUE_MIN_COHORT,
   CUSTOMER_VALUE_MIN_COHORT_RANGE,
   GIFT_CARD_ORDER_TYPES,
@@ -154,6 +156,7 @@ export const CALIBRATED_SETTINGS = [
   "OTB_MONTHS",
   "CUSTOMER_VALUE_MIN_COHORT",
   "REPAIR_LATE_GRACE_DAYS",
+  "MEMO_TERM_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
 
@@ -260,6 +263,10 @@ export interface ThresholdSettings {
   otbStockToSalesRatios?: (fromDay: string, toDay: string, from: string, to: string) => Promise<readonly number[]>;
   /** Days from each purchase order created in [from, to) to its receipt. Absent: none. */
   otbLeadDays?: (from: string, to: string) => Promise<readonly number[]>;
+  /** MEMO_TERM_DAYS. Absent: 60. */
+  memoTermDays?: number;
+  /** Days from memo date to due-back day of each memo in [from, to) whose system gives its own (see memo-desk.ts memoTermDays). Absent: none. */
+  memoTerms?: (from: string, to: string) => Promise<readonly number[]>;
   /** CUSTOMER_VALUE_MIN_COHORT. Absent: 10. */
   customerValueMinCohort?: number;
   /**
@@ -857,6 +864,8 @@ export interface ThresholdInput {
   otbRatios?: readonly number[];
   /** Days from each purchase order created in the period to its receipt, for OTB_MONTHS. Absent: none. */
   otbLeadDays?: readonly number[];
+  /** Days from memo date to due-back day of each memo in the period whose system gives its own, for MEMO_TERM_DAYS. Absent: none. */
+  memoTerms?: readonly number[];
   /** Customer value's channel cohort sizes in the period and its year-old customers' spread, for CUSTOMER_VALUE_MIN_COHORT. Absent: none. */
   cohorts?: { sizes: readonly number[]; cv: number | null };
   settings: ThresholdSettings;
@@ -1455,6 +1464,27 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // The memo desk's term: how long the store's vendors give, for memos whose system says. An estimate longer than a
+  // vendor's own term reads a piece as not yet due when it is, so the suggestion sits at the short tail: nine in ten
+  // memos ran at least that long.
+  const memoTerms = [...(input.memoTerms ?? [])];
+  suggestions.push(
+    suggestion({
+      setting: "MEMO_TERM_DAYS",
+      unit: "days",
+      current: settings.memoTermDays ?? MEMO_TERM_DAYS,
+      sample: memoTerms,
+      judged: memoTerms,
+      tail: "low",
+      raises: (days, limit) => days < limit,
+      suggest: (p10) => clamp(Math.floor(p10), MEMO_TERM_DAYS_RANGE),
+      shown: (n) => Math.round(n * 10) / 10,
+      what: "memos whose own due-back day came sooner than the estimate would put it",
+      basis: `Days from each memo's date to its own due-back day, for memos in the period whose system gives one (a memo line's dueBack or a receipt's memoDueAt); a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, rounded down, from ${MEMO_TERM_DAYS_RANGE.min} to ${MEMO_TERM_DAYS_RANGE.max} days, so a memo with no due-back day of its own is estimated due no later than nine in ten of the store's vendors ask.`,
+      tooFew: "memos with their own due-back day",
+    }),
+  );
+
   // Customer value's minimum cohort: the size at which a cohort's average 365-day value is within a quarter of the truth
   // (one standard error), from how much the store's own year-old customers' values vary.
   const cohorts = input.cohorts && input.cohorts.cv !== null ? [...input.cohorts.sizes] : [];
@@ -1572,6 +1602,7 @@ export async function readThresholdSuggestions(
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
     otbRatios: settings.otbStockToSalesRatios ? await settings.otbStockToSalesRatios(period.startDay, period.endDay, period.from, period.to) : [],
     otbLeadDays: settings.otbLeadDays ? await settings.otbLeadDays(period.from, period.to) : [],
+    memoTerms: settings.memoTerms ? await settings.memoTerms(period.from, period.to) : [],
     ...(settings.customerValueCohorts ? { cohorts: await settings.customerValueCohorts(period.startDay, period.endDay) } : {}),
     wonDealValues: settings.wonDealValues ? await settings.wonDealValues(period.from, period.to) : [],
     funnelDrops: settings.funnelWeeklyDrops ? await settings.funnelWeeklyDrops(period.startDay, addDays(period.endDay, -1), period.from, period.to) : [],

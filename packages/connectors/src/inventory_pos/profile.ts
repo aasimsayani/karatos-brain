@@ -50,6 +50,9 @@ const ItemColumns = z.object({
   quantity: optional,
   vendor: optional,
   onMemo: optional,
+  /** For a piece on memo: the day it came in on memo, and the day it is due back to its vendor. */
+  memoDate: optional,
+  memoDue: optional,
   receivedDate: optional,
 });
 
@@ -208,6 +211,8 @@ export const GENERIC_POS_PROFILE: PosProfile = parsePosProfile({
       quantity: ["Quantity", "Qty"],
       vendor: ["Vendor", "Supplier"],
       onMemo: ["On Memo", "Memo"],
+      memoDate: ["Memo Date", "Date On Memo"],
+      memoDue: ["Memo Due", "Memo Due Date", "Due Back", "Return By"],
       receivedDate: ["Received", "Date Received"],
     },
     stock: { sku: ["SKU", "Item Number", "Stock Number"], onHand: ["On Hand", "Quantity", "Qty"], date: ["Date", "Count Date"] },

@@ -1989,7 +1989,7 @@ The generic profile reads these files and columns. Columns marked * are required
 
 | File name contains | Columns |
 | --- | --- |
-| `item` or `inventory` | SKU*, Title*, Cost*, Retail Price*, Category, Metal, Karat, Weight (g), Quantity, Vendor, On Memo, Received |
+| `item` or `inventory` | SKU*, Title*, Cost*, Retail Price*, Category, Metal, Karat, Weight (g), Quantity, Vendor, On Memo, Memo Date, Memo Due (or Due Back, Return By), Received |
 | `stock` or `on hand` | SKU*, On Hand*, Date |
 | `customer` or `client` | Customer ID*, Name*, Marketing Opt In, Updated |
 | `sale`, `transaction` or `receipt` | Sale ID*, Date*, SKU*, Quantity*, Unit Price*, Discount, Sale Total, Payment Method, Customer ID, Salesperson, Channel, Original Sale ID, Return ID |
@@ -2005,6 +2005,7 @@ Only `.csv` and `.txt` files are read. Items are read first, then stock, custome
 | Event | From | Key |
 | --- | --- | --- |
 | `inventory.received` | Each item row with stock. A row with quantity 0 (a piece already sold) is skipped | profile and SKU, so each piece is received once |
+| `inventory.received` on memo | An item row marked On Memo also carries `memoVendor` (the Vendor column), `memoDate` and `memoDueAt` (the Memo Date and Memo Due columns, as days), for [the memo desk](../memo-desk.md). An owned row carries none of them; a due-back day that can't be read is dead-lettered | as above |
 | `inventory.counted` | Each stock row: what was on hand on that date | profile, SKU and date |
 | `customer.profile_updated` | Name and marketing consent. Consent is never assumed: an empty column is no | profile, customer and a hash of name and consent, so only a real change is a new event |
 | `sale.completed` | Sale lines grouped by Sale ID. The export's Sale Total wins over the lines' sum, since it can include tax | profile and sale |

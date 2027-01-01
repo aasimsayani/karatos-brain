@@ -20,6 +20,7 @@ import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
 import { YEAR_REVIEW_EVENT_TYPES } from "./year-review.js";
 import { CV_AD_TYPES, CV_SALE_TYPES } from "./customer-value.js";
 import { REPAIR_EVENT_TYPES, REPAIR_SALE_TYPES } from "./repair-desk.js";
+import { MEMO_APPOINTMENT_TYPES, MEMO_SALE_TYPES, MEMO_STOCK_TYPES, MEMO_TYPES } from "./memo-desk.js";
 
 /**
  * Durable history: what retention keeps of an event's payload when it clears
@@ -47,7 +48,9 @@ import { REPAIR_EVENT_TYPES, REPAIR_SALE_TYPES } from "./repair-desk.js";
  * sales (each with its keyed customer reference, channel, total and where its visit came from) and ad rows, the repair desk
  * two years of repair tickets (point-of-sale, forms and RepairShopr's tickets and invoices) and sales, and money list results the orders, deals, reviews, bookings and listings an
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
- * won, reviews written and answered, new bookings, listings live and stock).
+ * won, reviews written and answered, new bookings, listings live and stock, memo pieces bought or sent back), and the
+ * memo desk two years of memo stock (receipts marked on memo with their vendor, memo and due-back dates, memo lines and
+ * settlements, returns to vendors), sales and the SKUs a booking names.
  *
  * For each event type one of them reads, only the fields it reads are kept:
  * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
@@ -80,7 +83,7 @@ const ATTRIBUTION: KeptField = { field: "attribution", fields: ["utmSource", "ut
  */
 const APPOINTMENT_COMMON = ["system", "appointmentId", "kind", "title", "startAt", "customerRefs"];
 const APPOINTMENT_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  "appointment.booked": [...APPOINTMENT_COMMON, "endAt", "durationMinutes", "location", "replacesAppointmentId"],
+  "appointment.booked": [...APPOINTMENT_COMMON, "endAt", "durationMinutes", "location", "replacesAppointmentId", "skus"],
   "appointment.canceled": [...APPOINTMENT_COMMON, "rescheduled", "replacesAppointmentId", "replacedByAppointmentId", "canceledAt"],
   "appointment.no_show": [...APPOINTMENT_COMMON, "noShowAt"],
 };
@@ -127,8 +130,12 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "purchase_order.created": ["poId", "expectedBy", "totalCents"],
   "purchase_order.received": ["poId"],
   "accounting.purchase_order_updated": ["purchaseOrderId", "status", "requiredBy", "totalCents"],
-  // The price check: a piece's karat and weight, for its metal value.
-  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal", "karat", "weightGrams"],
+  // The price check: a piece's karat and weight, for its metal value. The memo desk: whether it came in on memo, from
+  // which vendor (a business, never a person), and its memo and due-back days.
+  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal", "karat", "weightGrams", "onMemo", "vendorId", "memoVendor", "memoDate", "memoDueAt"],
+  // The memo desk: memo lines and how each was settled. Ids, SKUs, cost and dates only.
+  "memo.received": ["memoId", "vendorId", "sku", "costCents", "dueBack"],
+  "memo.settled": ["memoId", "outcome"],
   // The price check: spot prices, for metal value today and on the day a price last changed.
   "metal.price_updated": ["metal", "spotPerTroyOunceCents"],
   // The price check: a supplier's cost of a piece, by SKU (or Stuller's item number), units and amounts only: never a
@@ -273,6 +280,10 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...CV_AD_TYPES,
     ...REPAIR_EVENT_TYPES,
     ...REPAIR_SALE_TYPES,
+    ...MEMO_STOCK_TYPES,
+    ...MEMO_TYPES,
+    ...MEMO_SALE_TYPES,
+    ...MEMO_APPOINTMENT_TYPES,
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

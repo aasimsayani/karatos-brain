@@ -1,5 +1,6 @@
 import type { BriefStore, MemoryStore, StoredEvent } from "@karatos/core";
 import {
+  type BriefMemoDesk,
   addDays,
   BRIEF_MAX_EVENTS_PER_DAY,
   BRIEF_OPEN_LOOKBACK_DAYS,
@@ -122,6 +123,11 @@ export interface BriefSources {
    */
   openToBuy?: (day: string) => Promise<BriefOpenToBuy | null>;
   /**
+   * The memo desk's section: memo pieces due back within a week or overdue, as of when the brief is built. Null with
+   * none. Absent: no section. One that fails leaves it out and is logged.
+   */
+  memo?: () => Promise<BriefMemoDesk | null>;
+  /**
    * Customer value's section for the morning a brief is read (the day after it): last month's new customers by channel
    * and their projected year, on the month's first open day. Null otherwise. Absent: no section. One that fails leaves it
    * out and is logged.
@@ -204,7 +210,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
   const until = Math.min(now.getTime(), Date.parse(day.to) + 86_400_000);
   const since = until - BRIEF_OPEN_LOOKBACK_DAYS * 86_400_000;
   const recommendations = await memory.recommendationsBetween(organizationId, new Date(since).toISOString(), new Date(until).toISOString());
-  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, siteFunnel, goals, priceCheck, moneyResults, returns, giftCards, openToBuy, customerValue, yearReview, repairs, coverage] = await Promise.all([
+  const [dayEvents, lastWeekEvents, lastSaleBefore, feedback, pace, leads, leadScorecard, moneyList, customFunnel, reviewDesk, marketing, products, catalog, appointments, audiences, season, pairings, siteFunnel, goals, priceCheck, moneyResults, returns, giftCards, openToBuy, customerValue, yearReview, repairs, memo, coverage] = await Promise.all([
     readDay(memory, organizationId, day),
     readDay(memory, organizationId, lastWeek),
     memory.latestEventBefore(organizationId, BRIEF_SALE_TYPES, day.from),
@@ -349,6 +355,12 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
           return null;
         })
       : null,
+    sources.memo
+      ? sources.memo().catch((error: unknown) => {
+          console.error(`brief ${date}: the memo desk couldn't be worked out (${error instanceof Error ? error.name : "unknown error"}), so it is left out`);
+          return null;
+        })
+      : null,
     sources.coverage
       ? sources.coverage().catch((error: unknown) => {
           console.error(`brief ${date}: coverage couldn't be read (${error instanceof Error ? error.name : "unknown error"}), so sections are shown as worked out`);
@@ -390,6 +402,7 @@ export async function readDailyBrief(sources: BriefSources, date: string): Promi
     ...(openToBuy ? { openToBuy } : {}),
     ...(customerValue ? { customerValue } : {}),
     ...(yearReview ? { yearReview } : {}),
+    ...(memo ? { memo } : {}),
     ...(coverage ? { coverage } : {}),
   });
 }

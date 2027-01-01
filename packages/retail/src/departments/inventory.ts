@@ -19,6 +19,12 @@ const InventoryReceived = z.object({
   quantity: z.number().int().positive(),
   vendorId: z.string().optional(),
   onMemo: z.boolean().default(false),
+  /** For a piece on memo: the vendor whose it is, by name, when the system gives one (the memo desk groups by it). */
+  memoVendor: z.string().min(1).max(200).optional(),
+  /** For a piece on memo: the day it came in on memo, when it isn't the day received. */
+  memoDate: z.iso.date().optional(),
+  /** For a piece on memo: when it is due back to the vendor, a day or a time. Absent: the memo desk estimates it (MEMO_TERM_DAYS). */
+  memoDueAt: z.union([z.iso.date(), z.iso.datetime({ offset: true })]).optional(),
 });
 
 const InventoryAdjusted = z.object({

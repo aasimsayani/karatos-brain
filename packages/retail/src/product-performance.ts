@@ -125,6 +125,8 @@ export interface ProductPerformanceInput {
   settings?: Partial<ProductPerformanceSettings>;
   /** Callouts of each kind listed: PRODUCT_CALLOUTS_SHOWN unless given. The money list and the rule ask for every one. */
   calloutsShown?: number;
+  /** Pieces listed; PRODUCT_PIECES_SHOWN unless set (the memo desk reads every piece). */
+  piecesShown?: number;
 }
 
 /** One period's figures for a piece, a rollup or the store. */
@@ -847,7 +849,7 @@ export function buildProductPerformance(input: ProductPerformanceInput): Product
     settings: { coverDays, minPurchases: PRODUCT_MIN_PURCHASES, minViews: PRODUCT_MIN_VIEWS, strongUnits: PRODUCT_STRONG_UNITS, deadDays: PRODUCT_DEAD_DAYS, pushFactor: PRODUCT_PUSH_FACTOR, fixFactor: PRODUCT_FIX_FACTOR, fixMinAdds: PRODUCT_FIX_MIN_ADDS },
     store,
     medianViews,
-    pieces: pieces.slice(0, PRODUCT_PIECES_SHOWN),
+    pieces: pieces.slice(0, input.piecesShown ?? PRODUCT_PIECES_SHOWN),
     count: pieces.length,
     rollups: { category: rollup((p) => p.category), metal: rollup((p) => p.metal) },
     callouts: { push: list("push"), fixPage: list("fix_page"), restock: list("restock"), deadWeight: list("dead_weight") },

@@ -375,6 +375,7 @@ describe("tunable limits for support", () => {
       "GIFT_CARD_NUDGE_DAYS",
       "OTB_MONTHS",
       "OTB_STOCK_TO_SALES",
+      "MEMO_TERM_DAYS",
       "CUSTOMER_VALUE_MIN_COHORT",
       "COVERAGE_LOOKBACK_DAYS",
       "REPAIR_LATE_GRACE_DAYS",

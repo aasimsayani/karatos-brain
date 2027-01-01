@@ -148,6 +148,10 @@ export function posItemEvents(rows: CsvRow[], get: Getter, ctx: RowContext): Pos
     const weightText = get(row, "weightGrams");
     const vendor = get(row, "vendor")?.trim();
     const memo = get(row, "onMemo");
+    const onMemo = present(memo) ? parseFlag(memo) : false;
+    // A memo's days are days as written: read at UTC and kept as the day, whatever the profile's offset.
+    const memoDate = get(row, "memoDate");
+    const memoDue = get(row, "memoDue");
     const categoryText = get(row, "category");
     events.push(
       event(ctx, `item:${sku}`, "inventory.received", occurredAt, {
@@ -163,7 +167,11 @@ export function posItemEvents(rows: CsvRow[], get: Getter, ctx: RowContext): Pos
         retailPriceCents: parseMoney(get(row, "retailPrice")),
         quantity,
         ...(vendor ? { vendorId: ref(ctx, "vendor", vendor) } : {}),
-        onMemo: present(memo) ? parseFlag(memo) : false,
+        onMemo,
+        // The memo desk: whose piece it is, and its memo and due-back days, only for a piece on memo.
+        ...(onMemo && vendor ? { memoVendor: vendor } : {}),
+        ...(onMemo && present(memoDate) ? { memoDate: parseDate(memoDate, ctx.profile.dateOrder, "Z")?.slice(0, 10) ?? null } : {}),
+        ...(onMemo && present(memoDue) ? { memoDueAt: parseDate(memoDue, ctx.profile.dateOrder, "Z")?.slice(0, 10) ?? null } : {}),
         sourceRow: where(ctx, row),
       }),
     );

@@ -13,6 +13,7 @@ import { asksCatalogGaps, catalogAnswerText, catalogFacts, CATALOG_TYPES, type C
 import { APPOINTMENT_EVENT_TYPES, appointmentActionsText, appointmentDeskLine, asksAppointments, asksWhoIsComing, upcomingText, type AppointmentDesk } from "./appointment-desk.js";
 import { asksAudiences, audiencesWithoutMembers, type Audiences } from "./audiences.js";
 import { asksSeasonPlan, seasonFacts, SEASON_SALE_TYPES, type SeasonPlan } from "./season-plan.js";
+import { asksMemo, memoAnswerText, memoFacts, MEMO_TYPES, type MemoDesk } from "./memo-desk.js";
 import { asksOpenToBuy, otbAnswerText, otbFacts, otbMonthOf, OTB_SALE_TYPES, type OpenToBuy } from "./open-to-buy.js";
 import { asksCustomerValue, customerValueFacts, CV_SALE_TYPES, type CustomerValue } from "./customer-value.js";
 import { asksPairings, pairingFacts, PAIRING_SALE_TYPES, type Pairings } from "./pairings.js";
@@ -64,7 +65,7 @@ import {
  * server reads it, and `answerQuestion` turns it into the answer.
  */
 
-export type AskIntent = "year_review" | "money_results" | "appointments" | "customer_value" | "audiences" | "open_to_buy" | "season_plan" | "pairings" | "site_funnel" | "store_goals" | "price_check" | "gift_cards" | "returns" | "repairs" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
+export type AskIntent = "year_review" | "money_results" | "appointments" | "customer_value" | "audiences" | "memo" | "open_to_buy" | "season_plan" | "pairings" | "site_funnel" | "store_goals" | "price_check" | "gift_cards" | "returns" | "repairs" | "custom_funnel" | "review_desk" | "money_list" | "sales" | "pace" | "payouts" | "stock" | "leads" | "lead_scorecard" | "marketing_return" | "product_performance" | "catalog_gaps" | "awaiting_reply" | "open_recommendations" | "sync_health" | "docs" | "files";
 
 /** The longest question taken, in characters. */
 export const ASK_MAX_QUESTION_CHARS = 500;
@@ -88,6 +89,7 @@ export const ASK_QUESTIONS: readonly { intent: AskIntent; example: string; answe
   { intent: "repairs", example: "How are repairs?", answers: "the repair desk: open repair jobs by stage with their age and promised date, the late ones (\"what repairs are late?\") with their count and value, turnaround (median and 90th percentile days by job type: sizing, prongs, stone setting, chain, clasp, watch and so on) over the last 30 and 90 days against the period before with the share finished on time, the finished jobs waiting for pickup with the balance due, repair revenue and the average ticket by type, and repair to sale: the share of repair customers who bought within 90 days of a pickup against repair customers overall, the job types that convert best and how many never bought. Counts and dollars only; KaratOS changes no ticket and sends nothing" },
   { intent: "customer_value", example: "Which channel brings the best customers?", answers: "customer value: cohorts by the month of each customer's first purchase (customers, first-order value, cumulative revenue per customer at 30, 90, 180, 365 and 730 days, repeat rate and median days to the second purchase), value by acquisition channel (customers, first-order average, 365-day value per customer, repeat rate, VIP share, and where ad spend is known cost per new customer and the 365-day value-to-cost against first orders alone), tiers (new, repeat, VIP, lapsed and the top 10%'s share of revenue) and a labelled projection of this month's new customers' 365-day value (\"what's a customer worth?\"). Counts and dollars only; KaratOS sends nothing" },
   { intent: "audiences", example: "Who should we email?", answers: "audiences: the store's own customers in ready-to-use campaign segments (lapsed best customers, bridal follow-on, anniversaries and occasions in the next 30 days, back-in-stock wish lists, viewed but not bought, repair customers who've never bought, first-time buyers 30 to 90 days ago), each with its size, an estimated value, a campaign theme and the best send window, and how later campaigns to it did (\"which customers should we win back?\"). KaratOS sends nothing" },
+  { intent: "memo", example: "What memo is due back?", answers: "the memo desk: memo (consignment) pieces by vendor with their value at cost, days on memo and due-back day (the system's own, else the memo date + MEMO_TERM_DAYS, marked as an estimate); those overdue and due within 14 days; memo sell-through by vendor and category over 90 and 365 days against owned stock's; and for each piece whether to buy it (it sells, inside open to buy's room), ask to extend it (views, appointments or quotes) or send it back before it is due (none), with its rule, evidence and value (\"which memo pieces should we buy?\"). KaratOS buys, returns and sends nothing" },
   { intent: "open_to_buy", example: "How much should we buy for February?", answers: "open to buy: by category and month for the next OTB_MONTHS months, planned sales (last year's same month × the year-over-year pace, season peaks moved to this year's dates) + planned end inventory (next month's planned sales × OTB_STOCK_TO_SALES) − stock on hand at cost − on order, each with its formula; positive is room to buy, negative is overbought. With weeks of supply, sell-through over 90 days, aged stock as cash tied up, the top pieces to reorder within the budget and aged pieces to mark down (never under cost) or move (\"are we overstocked?\"). KaratOS orders, prices and sends nothing" },
   { intent: "season_plan", example: "Are we ready for Valentine's?", answers: "the season plan: the next retail jewelry peak (Valentine's Day, Mother's Day, graduation, Black Friday to Cyber Monday, the holidays, the engagement season, or one of the store's own), the days to go and the last day to ship, last year's same window by category and SKU with its lift, whether last season's top movers are in stock and live online, ads then and now, the planned revenue with its formula, and a dated checklist (\"what should we stock for Mother's Day?\"). KaratOS orders, lists and sends nothing" },
   { intent: "pairings", example: "What sells with this pendant?", answers: "pairings: the pieces and categories bought together in one visit over PAIRING_WINDOW_DAYS, with support, confidence and lift (only pairs with PAIRING_MIN_ORDERS or more visits together and a lift of 1.5 or more), what the same customer buys next and how many days later (a ring then a band, a pendant then earrings), the cross-sells to show on each piece's page with what they are worth, a top pair's partner out of stock, and the customers ready for the next piece (\"what should we cross-sell?\"). KaratOS lists and sends nothing" },
@@ -123,6 +125,7 @@ export const ASK_EVENT_TYPES: Readonly<Record<AskIntent, readonly string[]>> = {
   money_results: [...MONEY_SALE_TYPES, ...MONEY_RESULT_EVENT_TYPES],
   appointments: APPOINTMENT_EVENT_TYPES,
   audiences: ["sale.completed", "repair.received", "checkout.abandoned"],
+  memo: MEMO_TYPES,
   open_to_buy: OTB_SALE_TYPES,
   customer_value: CV_SALE_TYPES,
   season_plan: SEASON_SALE_TYPES,
@@ -258,6 +261,9 @@ export function fileSearchText(question: string): string {
 }
 
 function intentOf(text: string): AskIntent | null {
+  // "What memo is due back?" and "which memo pieces should we buy?" are about the memo desk, before open to buy (buying)
+  // and everything that names stock or sales, unless the question asks whether something is syncing.
+  if (asksMemo(text) && !INTENT_WORDS[0]![1].test(text)) return "memo";
   // "Are we on track?", "are we hitting our goals?" and "how many quality leads this week?" are about the store's goals,
   // before everything else that names sales, pace ("on track") or leads, unless the question asks whether something is
   // syncing. "On track" with a period named ("are we on track this week") stays with sales pace (asksStoreGoals), and
@@ -458,6 +464,8 @@ export function routeQuestion(question: string, clock: AskClock): AskRoute {
   if (!intent) return { kind: "unsupported" };
   // Open to buy plans the months ahead: "for February" names the month to plan, not a past period to read.
   if (intent === "open_to_buy") return { kind: "intent", intent };
+  // The memo desk is as of now: a due-back day is not a period to read.
+  if (intent === "memo") return { kind: "intent", intent };
   // The review reads the year or quarter a question names itself ("last quarter", "2025"): not a span of days.
   if (intent === "year_review") return { kind: "intent", intent };
   if (period && "problem" in period) return { kind: "unclear_period", problem: period.problem };
@@ -521,6 +529,8 @@ export interface AskData {
   audiences?: Audiences;
   /** For open_to_buy: the plan, reaching the month the question names. Absent when the instance has none. */
   openToBuy?: OpenToBuy;
+  /** For memo: the memo desk as of now. Absent when the instance has none. */
+  memo?: MemoDesk;
   /** For customer_value: the report as of now. Absent when the instance has none. */
   customerValue?: CustomerValue;
   /** For season_plan: the plan for the peak asked about, or the next one. Absent when the instance has none. */
@@ -616,6 +626,8 @@ export interface AskAnswer {
   audiences?: Audiences;
   /** For open_to_buy: the plan the answer is drawn from. Categories, months and pieces, never a customer. */
   openToBuy?: OpenToBuy;
+  /** For memo: the memo desk the answer is drawn from. Pieces, vendors and dollars, never a customer. */
+  memo?: MemoDesk;
   /** For customer_value: the report the answer is drawn from. Counts and dollars, never a customer. */
   customerValue?: CustomerValue;
   /** For season_plan: the whole plan the answer is drawn from. */
@@ -1216,6 +1228,14 @@ function answerAudiences(question: string, data: AskData, period: AskPeriod | un
   return { ...answer, audiences: audiencesWithoutMembers(report), facts, text: [report.text, ...answer.notes].join("\n") };
 }
 
+function answerMemo(question: string, data: AskData): AskAnswer {
+  const answer = base(question, data, "memo", "answered");
+  const desk = data.memo;
+  if (!desk) return { ...answer, status: "no_data", text: "The memo desk isn't set up on this instance." };
+  if (desk.status === "no_data") return { ...answer, status: "no_data", memo: desk, text: desk.text };
+  return { ...answer, memo: desk, facts: memoFacts(desk), text: [memoAnswerText(desk, question), ...answer.notes].join("\n") };
+}
+
 function answerOpenToBuy(question: string, data: AskData): AskAnswer {
   const answer = base(question, data, "open_to_buy", "answered");
   const plan = data.openToBuy;
@@ -1306,6 +1326,7 @@ export const ASK_INTENT_FEEDS: Readonly<Partial<Record<AskIntent, FeedId>>> = {
   catalog_gaps: "catalog",
   appointments: "appointments",
   audiences: "audiences",
+  memo: "memo",
   open_to_buy: "open_to_buy",
   customer_value: "customer_value",
   season_plan: "sales",
@@ -1332,6 +1353,7 @@ const ZERO_WORDS: Readonly<Partial<Record<AskIntent, string>>> = {
   catalog_gaps: "0 pieces to compare: neither the website nor the store's stock system has sent a piece yet.",
   appointments: "0 bookings in the last 90 days and 0 appointments in the next 7.",
   audiences: "0 customers in any audience: no sales, repairs or checkouts with a customer have come in.",
+  memo: "0 pieces have come in on memo, so there is nothing to buy or send back.",
   open_to_buy: "0 sales have come in, so there is no last year to plan from: no open to buy, not a $0 one.",
   customer_value: "0 sales with a customer have come in, so no customer can be followed over time yet.",
   season_plan: "0 sales have come in, so there is no last season to plan from: no plan, not a $0 one.",
@@ -1379,6 +1401,7 @@ function coveredAnswer(answer: AskAnswer, data: AskData, coverage: FeedCoverage)
     returns: data.returns !== undefined,
     repairs: data.repairs !== undefined,
     gift_cards: data.giftCards !== undefined,
+    memo: data.memo !== undefined,
     awaiting_reply: !data.latestSynced,
   };
   const nothingEver = answer.status === "no_data" && empty[intent] === true;
@@ -1409,6 +1432,7 @@ function answerIntent(question: string, route: Extract<AskRoute, { kind: "intent
   const { intent, period } = route;
   if (intent === "appointments") return answerAppointments(question, data, period);
   if (intent === "audiences") return answerAudiences(question, data, period);
+  if (intent === "memo") return answerMemo(question, data);
   if (intent === "open_to_buy") return answerOpenToBuy(question, data);
   if (intent === "customer_value") return answerCustomerValue(question, data, period);
   if (intent === "season_plan") return answerSeasonPlan(question, data, period);
