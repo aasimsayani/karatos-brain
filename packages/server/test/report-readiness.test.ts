@@ -37,6 +37,7 @@ import {
   reportReadiness,
   REPORTS,
   returnsProbe,
+  repairDeskProbe,
   salesPaceProbe,
   seasonPlanProbe,
   shareOf,
@@ -221,6 +222,18 @@ describe("the probes, worked by hand", () => {
     expect(rd.inputs[1]).toMatchObject({ status: "warn", knownShare: 0.4 });
     expect(returnsProbe({ open: { valueCents: 0 }, patterns: { last90: { store: { returned: 0 }, byReason: [] } } }, undefined).inputs[1]!.status).toBe("not_applicable");
     expect(returnsProbe({ open: { valueCents: 0 }, patterns: { last90: { store: { returned: 4 }, byReason: [{ key: "fit", returned: 4 }] } } }, undefined).inputs[1]!.status).toBe("pass");
+    const job = (promisedDay: string | null, valueCents: number | null, type: string) => ({ promisedDay, valueCents, type });
+    const rp = repairDeskProbe({ open: { byStage: [{ jobs: [job("2026-12-01", 100, "sizing"), job(null, null, "other")] }, { jobs: [job("2026-12-02", 50, "watch")] }] }, pickups: { valueWaitingCents: 700, items: [{ balanceDueCents: 700, type: "chain" }] } }, undefined);
+    expect(rp.inputs.map((i) => [i.id, i.status, i.knownShare])).toEqual([
+      ["coverage", "not_applicable", null],
+      ["promised_dates", "warn", 0.667],
+      ["values", "warn", 0.75],
+      ["job_types", "warn", 0.75],
+    ]);
+    expect(rp.valueCents).toBe(700);
+    const empty = repairDeskProbe({ open: { byStage: [] }, pickups: { valueWaitingCents: 0, items: [] } }, undefined);
+    expect(empty.inputs.slice(1).map((i) => i.status)).toEqual(["not_applicable", "not_applicable", "not_applicable"]);
+    expect(repairDeskProbe({ open: { byStage: [{ jobs: [job("2026-12-01", 1, "sizing")] }] }, pickups: { valueWaitingCents: 0, items: [] } }, undefined).inputs.slice(1).map((i) => i.status)).toEqual(["pass", "pass", "pass"]);
     const gc = giftCardsProbe({ nudge: { valueCents: 1_200 }, coverage: { systems: [{}], blind: ["Wix"] } }, undefined);
     expect(gc.inputs[1]).toMatchObject({ status: "warn", knownShare: 0.5, reason: "Wix doesn't say when a gift card is sold or spent, so cards sold or spent there aren't counted" });
     expect(giftCardsProbe({ nudge: { valueCents: 0 }, coverage: { systems: [{}], blind: [] } }, undefined).inputs[1]!.status).toBe("pass");
@@ -298,7 +311,7 @@ describe("a report's readiness", () => {
     const names = new Set(MANIFEST.entries.map((e) => e.name));
     for (const id of REPORT_IDS) for (const s of REPORTS[id].settings) expect(names.has(s), `${id}: ${s}`).toBe(true);
     expect(Object.keys(REPORTS).sort()).toEqual([...REPORT_IDS].sort());
-    expect(REPORT_IDS).toHaveLength(22);
+    expect(REPORT_IDS).toHaveLength(23);
   });
 
   it("orders the reports and their steps by money value, those with none after in catalog order", () => {
@@ -338,7 +351,7 @@ describe("a report's readiness", () => {
     const by = Object.fromEntries(view.reports.map((r) => [r.id, r]));
     expect([by.price_check!.status, by.pairings!.status, by.lead_desk!.status, by.money_list!.status]).toEqual(["warn", "warn", "pass", "not_applicable"]);
     expect(by.pairings!.reason).toMatch(/\(RangeError\)/);
-    expect(view.reports).toHaveLength(22);
+    expect(view.reports).toHaveLength(23);
     expect(view.generatedAt).toBe(new Date(NOW).toISOString());
   });
 });
@@ -495,7 +508,7 @@ describe("GET /v1/readiness/reports", () => {
     // Reports always available are probed where coverage is read; those not set up aren't.
     expect(["catalog_gaps", "product_performance", "marketing_return", "sales_pace"].map((id) => by[id]!.status === "not_applicable")).toEqual([false, false, false, false]);
     expect(by.money_list!.status).toBe("not_applicable");
-    expect(reports.summary.not_applicable).toBe(22 - 7);
+    expect(reports.summary.not_applicable).toBe(23 - 7);
     // The readiness report carries the same section and the reports' checks.
     const { readiness } = (await (await call("/v1/readiness")).json()) as { readiness: ReadinessReport };
     expect(readiness.reports!.reports.map((r) => r.id)).toEqual(reports.reports.map((r) => r.id));

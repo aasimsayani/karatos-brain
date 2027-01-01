@@ -268,6 +268,21 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
     push("inventory_pos", "repair.received", ago(d), { ticketId: id, customerId: `pos_customer:${id}`, itemDescription: "Gold chain", work: "Solder clasp", promisedBy: addDays(TODAY, -d + 7), estimateCents: 8_000 + d * 10 });
     if (status) push("inventory_pos", "repair.status_changed", ago(d - 5), { ticketId: id, status });
   }
+  // A job reported as a sizing whose type-of-work field reads as a clasp, ready and waiting.
+  push("inventory_pos", "repair.received", ago(15), { ticketId: "R-5", customerId: "pos_customer:R-5", itemDescription: "Gold ring", work: "Solder clasp", workType: "Ring Sizing", promisedBy: addDays(TODAY, -10), estimateCents: 4_500 });
+  push("inventory_pos", "repair.status_changed", ago(5), { ticketId: "R-5", status: "ready" });
+  // RepairShopr tickets, each first read after it was opened: one open and late, three finished and paid (each by one of
+  // the invoice's paid flags alone), one finished with its invoice unpaid.
+  const rsTicket = (n: number) => `repairshopr:ticket:${n}`;
+  push("repairshopr", "repair.ticket_updated", ago(28), { system: "RepairShopr", ticketId: rsTicket(1), number: "1001", status: "In Progress", customerId: "repairshopr:customer:1", openedAt: ago(30), dueDate: addDays(TODAY, -20), problemType: "Watch Battery", subject: "Example subject", updatedAt: ago(28) });
+  for (const [n, flag, problemType] of [[2, "paid", "Chain Repair"], [3, "verifiedPaid", "Prong Retipping"], [4, "techMarkedPaid", "Stone Setting"], [5, null, "Ring Sizing"]] as const) {
+    const at = 40 + n;
+    push("repairshopr", "repair.ticket_updated", ago(at - 2), { system: "RepairShopr", ticketId: rsTicket(n), number: `100${n}`, status: "New", customerId: `repairshopr:customer:${n}`, openedAt: ago(at), dueDate: addDays(TODAY, -at + 7), problemType, updatedAt: ago(at - 2) });
+    push("repairshopr", "repair.ticket_updated", ago(at - 10), { system: "RepairShopr", ticketId: rsTicket(n), number: `100${n}`, status: "Resolved", customerId: `repairshopr:customer:${n}`, openedAt: ago(at), dueDate: addDays(TODAY, -at + 7), problemType, updatedAt: ago(at - 10) });
+    const invoice = { system: "RepairShopr", invoiceId: `repairshopr:invoice:${n}`, ticketId: rsTicket(n), number: `500${n}`, customerId: `repairshopr:customer:${n}`, subtotalCents: 10_000 * n, taxCents: 800 * n, totalCents: 10_800 * n, paid: false, verifiedPaid: false, techMarkedPaid: false, note: "Example note" };
+    push("repairshopr", "repair.invoice_updated", ago(at - 10), { ...invoice, updatedAt: ago(at - 10) });
+    if (flag) push("repairshopr", "repair.invoice_updated", ago(at - 14), { ...invoice, [flag]: true, updatedAt: ago(at - 14) });
+  }
   for (const d of [80, 50, 25]) {
     push("bench", "bench_job.opened", ago(d), { jobId: `job-${d}`, metal: d === 50 ? "platinum" : "gold", description: "Ring for Example Client" });
     push("bench", "bench_job.stage_recorded", ago(d - 2), { jobId: `job-${d}`, stage: "casting", laborMinutes: 45, jeweler: d === 50 ? "bench:3" : "bench:2" });
