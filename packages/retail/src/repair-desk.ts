@@ -185,10 +185,8 @@ const STATUS_WORDS: readonly [RepairStage, readonly string[]][] = [
 /** The stage a status names, or null when it names none of them. */
 export function repairStageOf(status: string | null): RepairStage | null {
   if (!status) return null;
+  // A department status (at_bench, sent_out, picked_up) reads as its words, so it needs nothing of its own.
   const words = repairWords(status);
-  // A department status (at_bench, sent_out, picked_up) reads as itself.
-  const exact = words.join("_");
-  if ((REPAIR_STAGES as readonly string[]).includes(exact)) return exact as RepairStage;
   for (const [stage, phrases] of STATUS_WORDS) if (hasAny(words, phrases)) return stage;
   return null;
 }

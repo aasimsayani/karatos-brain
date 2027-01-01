@@ -316,7 +316,7 @@ function intentOf(text: string): AskIntent | null {
   // "How are repairs?" and "what repairs are late?" are about the repair desk, after audiences ("which repair customers
   // should we email?" stays there) and the returns desk, and before the words that name sales ("repair revenue"), payouts
   // ("late") or to-dos, unless the question asks whether something is syncing ("is RepairShopr syncing?") or names leads.
-  if (asksRepairs(text) && !asksAudiences(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "repairs";
+  if (asksRepairs(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "repairs";
   // "How are we doing on leads?" is about the scorecard, before the words that name the lead desk itself.
   if (asksLeadScorecard(text)) return "lead_scorecard";
   const found = INTENT_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;

@@ -129,6 +129,21 @@ describe("the repair desk", () => {
     expect(t.missing.slice(0, 2)).toEqual(["More than 50000 repair events were found and only the first were read, so the oldest jobs may be missing.", "More than 50000 sales were found and only the first were read, so repair to sale may be short."]);
   });
 
+  it("counts a job late only past the grace, a pickup with no value as unknown revenue, and a sale after two pickups once", () => {
+    // Grace 4: P1, 4 days past its promise, is on the line and not late; 1012, 15 days past, is.
+    const graced = desk({ settings: { lateGraceDays: 4 } });
+    expect(openJobs(graced).filter((j) => j.late).map((j) => j.ticketId)).toEqual(["repairshopr:ticket:12"]);
+    // A RepairShopr ticket picked up with no invoice: in revenue's jobs as a value not known, not as $0.
+    const e = repairEvents();
+    const unvalued = ev("repair.ticket_updated", "2026-12-28", { ticketId: "repairshopr:ticket:20", status: "Picked Up", openedAt: "2026-12-20T17:00:00.000Z" }, "repairshopr");
+    const d = desk({ repairs: read([...e.repairs, unvalued]) });
+    expect(d.revenue.last30).toMatchObject({ jobs: 1, revenueCents: 9_000, valueUnknown: 1 });
+    // pos:customer:5 picks up P7 on 05-10 and P11 on 05-20, then buys $800 on 06-15: 1 customer, $800 once.
+    const p11 = [ev("repair.received", "2026-05-15", { ticketId: "P11", customerId: "pos:customer:5", itemDescription: "A piece", work: "Ring sizing", promisedBy: "2026-05-20", estimateCents: 2_000 }), ev("repair.status_changed", "2026-05-20", { ticketId: "P11", status: "picked_up" })];
+    const two = desk({ repairs: read([...e.repairs, ...p11]) });
+    expect([two.repairToSale.customers, two.repairToSale.bought, two.repairToSale.revenueCents]).toEqual([4, 2, 200_000]);
+  });
+
   it("checks its settings", () => {
     expect(repairDeskSettings()).toEqual({ lateGraceDays: 0, reminderDays: 30, unclaimedDays: 180 });
     expect(REPAIR_LATE_GRACE_DAYS_RANGE).toEqual({ min: 0, max: 30 });
@@ -177,6 +192,19 @@ describe("reading jobs", () => {
     expect([noInvoice.valueCents, noInvoice.balanceDueCents]).toEqual([null, null]);
     // A paid invoice on a ticket that isn't finished doesn't pick it up.
     expect(readRepairJobs([paidFirst[0]!, paidFirst[1]!])[0]).toMatchObject({ stage: "received", pickedUpAt: null });
+  });
+
+  it("keeps the reported type over the type field's words, an invoice's first paid time, and a job picked up with no ready as finished then", () => {
+    // "Solder clasp" scans as a clasp; the system says it is a sizing.
+    const typed = readRepairJobs([ev("repair.received", "2026-12-20", { ticketId: "W", customerId: "pos:customer:1", itemDescription: "A ring", work: "Solder clasp", workType: "Ring Sizing", promisedBy: "2026-12-28", estimateCents: 100 })]);
+    expect(typed[0]).toMatchObject({ type: "sizing", typeFrom: "reported" });
+    // Paid on 12-06, then read again on 12-08 (still paid): picked up at the first.
+    const inv = (day: string) => ev("repair.invoice_updated", day, { ticketId: "repairshopr:ticket:6", subtotalCents: 1_000, totalCents: 1_070, paid: true }, "repairshopr");
+    const twice = readRepairJobs([ev("repair.ticket_updated", "2026-12-01", { ticketId: "repairshopr:ticket:6", status: "Resolved" }, "repairshopr"), inv("2026-12-06"), inv("2026-12-08")]);
+    expect(twice[0]!.pickedUpAt).toBe("2026-12-06T17:00:00.000Z");
+    // Taken in and picked up with no ready between: finished when picked up.
+    const straight = readRepairJobs([ev("repair.received", "2026-12-01", { ticketId: "Q", customerId: "pos:customer:1", itemDescription: "A ring", work: "Polish", promisedBy: "2026-12-03", estimateCents: 100 }), ev("repair.status_changed", "2026-12-04", { ticketId: "Q", status: "picked_up" })]);
+    expect(straight[0]).toMatchObject({ finishedAt: "2026-12-04T17:00:00.000Z", pickedUpAt: "2026-12-04T17:00:00.000Z" });
   });
 
   it("skips events without a ticket or a time, and payloads retention cleared with nothing kept", () => {
@@ -235,6 +263,10 @@ describe("the repair desk in the brief, the money list and its results", () => {
       ["repair_pickup", "P4", 4_000, 0.9, 3_600, "open"],
     ]);
     expect(opps(list()).map((o) => o.id)).toEqual(first.map((o) => o.id));
+    // A late job is due the day after its promise and the grace: P1 promised 2026-12-28.
+    expect(first.find((o) => o.record.id === "P1")!.urgency.dueAt).toBe("2026-12-29T00:00:00.000Z");
+    const graced = buildMoneyList({ organizationId: ORG, timeZone: TZ, now: NOW, pace: emptyPace(), sales: [], products: none, deals: none, signals: [], leads: null, repairs: { ...m, lateGraceDays: 2 }, limit: 100 });
+    expect(opps(graced).find((o) => o.record.id === "P1")!.urgency.dueAt).toBe("2026-12-31T00:00:00.000Z");
     expect(first.find((o) => o.source === "repair_pickup")!.why).toBe("Repair 1013 (stone setting) has been ready since 2026-12-20 with $160.50 still due.");
     // A new promised day is a new entry.
     const moved = { ...m, late: m.late.map((j) => (j.ticketId === "P1" ? { ...j, promisedDay: "2026-12-30" } : j)) };
@@ -274,6 +306,10 @@ describe("asking about repairs", () => {
     ];
     for (const [q, intent] of stays) expect((routeQuestion(q, { now: new Date(NOW), timeZone: TZ }) as { intent?: string }).intent, q).toBe(intent);
     expect(asksRepairs("How is the weather?")).toBe(false);
+    // A repair question that names email, a text or a campaign is a send, not the desk's; one about winning repair
+    // customers back is audiences'.
+    for (const q of ["Which repair customers should we email?", "Text our repair customers", "Should we run a repair campaign?"]) expect(asksRepairs(q), q).toBe(false);
+    expect((routeQuestion("Which repair customers should we win back?", { now: new Date(NOW), timeZone: TZ }) as { intent?: string }).intent).toBe("audiences");
     expect([repairFocus("what repairs are late?"), repairFocus("which are waiting for pickup?"), repairFocus("repair turnaround?"), repairFocus("do repair customers buy?"), repairFocus("how are repairs?")]).toEqual(["late", "pickups", "turnaround", "sale", "all"]);
   });
 
