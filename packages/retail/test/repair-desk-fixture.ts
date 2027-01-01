@@ -66,7 +66,7 @@ const ticket = (day: string, id: number, status: string, fields: Record<string, 
   ev("repair.ticket_updated", day, { system: "RepairShopr", ticketId: `repairshopr:ticket:${id}`, number: String(1000 + id), status, updatedAt: at(day), ...fields }, "repairshopr");
 const invoice = (day: string, id: number, subtotalCents: number, taxCents: number, paid: Record<string, boolean>) =>
   ev("repair.invoice_updated", day, { system: "RepairShopr", invoiceId: `repairshopr:invoice:${id}`, ticketId: `repairshopr:ticket:${id}`, customerId: null, subtotalCents, taxCents, totalCents: subtotalCents + taxCents, paid: false, verifiedPaid: false, techMarkedPaid: false, ...paid }, "repairshopr");
-export const sale = (day: string, customer: string, totalCents: number, source = "shopify") => ev("sale.completed", day, { saleId: `${source}:sale:${++n}`, customerId: customer, channel: "store", totalCents, lines: [{ sku: "RING-1", quantity: 1, unitPriceCents: totalCents, discountCents: 0 }] }, source);
+export const sale = (day: string, customer: string, totalCents: number, source = "shopify") => ev("sale.completed", day, { saleId: `${source}:sale:${++n}`, customerId: customer, channel: "store", totalCents, lines: [{ sku: "RING-1", quantity: 1, unitPriceCents: totalCents, discountCents: 0 }], payments: [{ method: "card", amountCents: totalCents }] }, source);
 
 const rs = (id: number, customer: number, opened: string, due: string, problemType: string | null) => ({ customerId: `repairshopr:customer:${customer}`, openedAt: at(opened), dueDate: due, problemType });
 
