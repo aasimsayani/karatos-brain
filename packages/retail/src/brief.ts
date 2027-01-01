@@ -14,6 +14,7 @@ import type { BriefSiteFunnel } from "./site-funnel.js";
 import type { BriefStoreGoals } from "./store-goals.js";
 import type { BriefPriceCheck } from "./price-check.js";
 import type { BriefOpenToBuy } from "./open-to-buy.js";
+import type { BriefMemoDesk } from "./memo-desk.js";
 import type { BriefYearReview } from "./year-review.js";
 import type { BriefCustomerValue } from "./customer-value.js";
 import type { BriefMoneyResults } from "./money-results.js";
@@ -250,6 +251,8 @@ export interface DailyBriefInput {
   priceCheck?: BriefPriceCheck;
   /** Open to buy: monthly on the first open day of the month, and on other days when a category went overbought this month (see open-to-buy.ts); absent otherwise. */
   openToBuy?: BriefOpenToBuy;
+  /** The memo desk: memo pieces due back within MEMO_BRIEF_DAYS or overdue (see memo-desk.ts); absent with none. */
+  memo?: BriefMemoDesk;
   /** On the first open day of January and of each quarter, "Your 2026 review is ready" with its top three lines (see year-review.ts); absent otherwise. */
   yearReview?: BriefYearReview;
   /** Customer value: monthly on the first open day of the month, last month's new customers and their projected year (see customer-value.ts); absent otherwise. */
@@ -424,6 +427,8 @@ export interface DailyBrief {
   priceCheck?: BriefPriceCheck | null;
   /** The month's open to buy by category on its first open day, or a category newly overbought. Null when sales aren't connected. */
   openToBuy?: BriefOpenToBuy | null;
+  /** Memo pieces due back within a week or overdue, each with what to do. Null when nothing marks memo stock. */
+  memo?: BriefMemoDesk | null;
   /** On the first open day of January and of each quarter: the review of the year or quarter just ended is ready, with its top three lines. Each line says itself when nothing feeds it. */
   yearReview?: BriefYearReview;
   /** Last month's new customers by channel and their projected 365-day value, on the month's first open day. Null when sales aren't connected. */
@@ -790,6 +795,8 @@ function render(brief: Omit<DailyBrief, "text">): string {
   withheld("Price check", "prices", brief.priceCheck);
   if (brief.openToBuy) lines.push("", brief.openToBuy.kind === "monthly" ? `Open to buy for ${brief.openToBuy.month}` : "Open to buy alert", brief.openToBuy.text);
   withheld("Open to buy", "open_to_buy", brief.openToBuy);
+  if (brief.memo) lines.push("", "Memo due back", brief.memo.text);
+  withheld("Memo due back", "memo", brief.memo);
   if (brief.customerValue) lines.push("", `Customer value for ${brief.customerValue.month}`, brief.customerValue.text);
   withheld("Customer value", "customer_value", brief.customerValue);
   lines.push("", "Unusual");
@@ -849,7 +856,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     input.appointments === undefined || (cov?.appointments ? cov.appointments.state === "not_connected" : input.appointments.status === "no_data") ? undefined : cov?.appointments && !cov.appointments.shown ? null : input.appointments;
   const leadCount = leadsIn ? Object.values(leadsIn.counts).reduce((n, c) => n + c, 0) : 0;
   // A scorecard is only handed in when the store had leads in its 56 days, so it means there is data.
-  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null) || (input.openToBuy !== undefined && input.openToBuy !== null) || (input.customerValue !== undefined && input.customerValue !== null) || input.returns !== undefined || input.giftCards !== undefined || input.yearReview !== undefined;
+  const hasData = sales.status !== "no_data" || open.length > 0 || synced || leadCount > 0 || input.leadScorecard !== undefined || input.moneyList !== undefined || input.customFunnel !== undefined || input.reviewDesk !== undefined || input.marketing !== undefined || input.products !== undefined || input.catalog !== undefined || input.moneyResults !== undefined || (input.season !== undefined && input.season !== null) || (input.openToBuy !== undefined && input.openToBuy !== null) || (input.customerValue !== undefined && input.customerValue !== null) || input.returns !== undefined || input.giftCards !== undefined || input.yearReview !== undefined || input.memo !== undefined;
   const brief = {
     organizationId: input.organizationId,
     date: input.date,
@@ -892,6 +899,7 @@ export function buildDailyBrief(input: DailyBriefInput): DailyBrief {
     ...withSection("priceCheck", input.priceCheck === undefined ? undefined : gate("prices", input.priceCheck)),
     // Only on the days it has a section (the month's first open day, or a category newly overbought).
     ...withSection("openToBuy", input.openToBuy === undefined ? undefined : gate("open_to_buy", input.openToBuy)),
+    ...withSection("memo", input.memo === undefined ? undefined : gate("memo", input.memo)),
     // Only on the month's first open day.
     ...withSection("customerValue", input.customerValue === undefined ? undefined : gate("customer_value", input.customerValue)),
     ...(cov ? { coverage: cov } : {}),

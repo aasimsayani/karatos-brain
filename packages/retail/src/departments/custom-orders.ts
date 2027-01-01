@@ -39,6 +39,8 @@ const QuoteSent = z
     description: z.string().min(1).max(200).optional(),
     /** A CRM deal the quote is on, as its system's reference (hubspot:deal:9), so the money list doesn't list the deal and its quote twice. */
     dealRef: z.string().min(1).max(200).optional(),
+    /** The pieces the quote is for, by SKU, when the store records them (the memo desk counts a memo piece a quote names as interest). */
+    skus: z.array(z.string().min(1).max(64)).max(20).optional(),
   })
   .refine((p) => p.leadId !== undefined || p.customerId !== undefined, { message: "a quote must name its lead (leadId) or its customer (customerId)" });
 const QuoteStatusChanged = z.object({
@@ -61,6 +63,8 @@ export type CustomQuoteSignal = {
   description: string | null;
   /** Absent on quotes kept before deal references were. */
   dealRef?: string | null;
+  /** The pieces it is for, by SKU, only when the quote names them (the memo desk reads them). */
+  skus?: string[];
 };
 /** What a `custom.quote_status` signal keeps. */
 export type CustomQuoteStatusSignal = { quoteId: string; status: CustomQuoteStatus; amountCents: number | null; expiresOn: string | null };
@@ -411,6 +415,7 @@ export const customOrders: DepartmentModule = {
             expiresOn: p.expiresOn ?? null,
             description: p.description ?? null,
             dealRef: p.dealRef ?? null,
+            ...(p.skus ? { skus: p.skus } : {}),
           };
           return [{ ...signalFrom(event, "custom.quote", { kind: "custom_quote", id: p.quoteId }, { ...quote }), observedAt: sentAt }];
         }

@@ -337,6 +337,8 @@ const posNum = (v: unknown): number | null => (typeof v === "number" && Number.i
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const tenth = (n: number) => Math.round(n * 10) / 10;
+/** (price − cost) ÷ price, in percent to the tenth: the price check's margin, which the memo desk reuses. */
+export const marginPercentOf = (priceCents: number, costCents: number): number => tenth(((priceCents - costCents) / priceCents) * 100);
 const upToDollar = (cents: number) => Math.ceil(cents / 100 - 1e-9) * 100;
 const isMetal = (v: unknown): v is Metal => typeof v === "string" && (METALS as readonly string[]).includes(v);
 
@@ -688,7 +690,7 @@ export function buildPriceCheck(input: PriceCheckInput): PriceCheck {
     const sup = supplier.get(key);
     const cost = own ?? (sup ? { cents: sup.cents, source: sup.source, eventId: sup.eventId } : null);
     if (!cost) notKnown.push("cost");
-    const marginPercent = cost ? tenth(((priceCents - cost.cents) / priceCents) * 100) : null;
+    const marginPercent = cost ? marginPercentOf(priceCents, cost.cents) : null;
     const tp = cost ? targetPrice(cost.cents, target) : null;
 
     // The price's history on its own system: its last change is the first reading of the current price after another.

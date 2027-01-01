@@ -83,6 +83,8 @@ import {
   OTB_MONTHS_RANGE,
   OTB_STOCK_TO_SALES,
   OTB_STOCK_TO_SALES_RANGE,
+  MEMO_TERM_DAYS,
+  MEMO_TERM_DAYS_RANGE,
   CUSTOMER_VALUE_MIN_COHORT,
   CUSTOMER_VALUE_MIN_COHORT_RANGE,
   MONEY_RESULT_DAYS,
@@ -361,6 +363,8 @@ export const InstanceConfigSchema = z
   OTB_MONTHS: z.coerce.number().int().min(OTB_MONTHS_RANGE.min).max(OTB_MONTHS_RANGE.max).default(OTB_MONTHS),
   /** Stock to carry at the end of a month as a multiple of the next month's planned sales, 0.5 to 12, for open to buy's planned end inventory. See docs/open-to-buy.md. */
   OTB_STOCK_TO_SALES: z.coerce.number().min(OTB_STOCK_TO_SALES_RANGE.min).max(OTB_STOCK_TO_SALES_RANGE.max).default(OTB_STOCK_TO_SALES),
+  /** Days, 7 to 365, a memo runs when its system gives no due-back day: the memo desk's estimate is the memo date + this, labelled as one. See docs/memo-desk.md. */
+  MEMO_TERM_DAYS: z.coerce.number().int().min(MEMO_TERM_DAYS_RANGE.min).max(MEMO_TERM_DAYS_RANGE.max).default(MEMO_TERM_DAYS),
   /** Customers, 3 to 200, behind a cohort's or a channel's figures before customer value judges them; fewer are "too few to judge". See docs/customer-value.md. */
   CUSTOMER_VALUE_MIN_COHORT: z.coerce.number().int().min(CUSTOMER_VALUE_MIN_COHORT_RANGE.min).max(CUSTOMER_VALUE_MIN_COHORT_RANGE.max).default(CUSTOMER_VALUE_MIN_COHORT),
   /** Days, 1 to 60, after a money list entry is marked done within which its outcome (a sale, a payment, an accepted quote, a booking) is credited to it. See docs/money-list-results.md. */
@@ -675,6 +679,7 @@ export type TunableSetting =
   | "GIFT_CARD_NUDGE_DAYS"
   | "OTB_MONTHS"
   | "OTB_STOCK_TO_SALES"
+  | "MEMO_TERM_DAYS"
   | "CUSTOMER_VALUE_MIN_COHORT"
   | "COVERAGE_LOOKBACK_DAYS"
   | RetailLimitSetting;
@@ -739,6 +744,7 @@ export function instanceLimits(
     GIFT_CARD_NUDGE_DAYS: plain(config.GIFT_CARD_NUDGE_DAYS, GIFT_CARD_NUDGE_DAYS),
     OTB_MONTHS: plain(config.OTB_MONTHS, OTB_MONTHS),
     OTB_STOCK_TO_SALES: plain(config.OTB_STOCK_TO_SALES, OTB_STOCK_TO_SALES),
+    MEMO_TERM_DAYS: plain(config.MEMO_TERM_DAYS, MEMO_TERM_DAYS),
     CUSTOMER_VALUE_MIN_COHORT: plain(config.CUSTOMER_VALUE_MIN_COHORT, CUSTOMER_VALUE_MIN_COHORT),
     COVERAGE_LOOKBACK_DAYS: plain(config.COVERAGE_LOOKBACK_DAYS, COVERAGE_LOOKBACK_DAYS),
     ...retail,
