@@ -105,7 +105,7 @@ A question is trimmed and must be 1 to 500 characters. An empty, missing or too 
 
 The response is `{ "answer": { ... } }`. The answer has these fields:
 
-- `question`, `intent` (`store_goals`, `sales`, `pace`, `payouts`, `stock`, `leads`, `lead_scorecard`, `year_review`, `money_results`, `money_list`, `custom_funnel`, `review_desk`, `appointments`, `customer_value`, `audiences`, `season_plan`, `memo`, `open_to_buy`, `pairings`, `site_funnel`, `price_check`, `gift_cards`, `returns`, `marketing_return`, `product_performance`, `catalog_gaps`, `awaiting_reply`, `open_recommendations`, `sync_health`, or null), `timeZone` and `generatedAt`.
+- `question`, `intent` (`store_goals`, `sales`, `pace`, `payouts`, `stock`, `leads`, `lead_scorecard`, `year_review`, `money_results`, `money_list`, `custom_funnel`, `review_desk`, `appointments`, `customer_value`, `audiences`, `season_plan`, `memo`, `open_to_buy`, `pairings`, `site_funnel`, `price_check`, `gift_cards`, `returns`, `repairs`, `marketing_return`, `product_performance`, `catalog_gaps`, `awaiting_reply`, `open_recommendations`, `sync_health`, or null), `timeZone` and `generatedAt`.
 - `status`: `answered`, `no_data`, `unsupported` or `unclear_period`.
 - `text`: the answer in words. Each number is followed by its citation in brackets, with the first three event ids and a count of the rest. The JSON always has every id.
 - `facts`: every number the answer states, each as `{ label, value, unit: "count" | "cents" | "stars", citation: { eventIds, systems } }`. A zero is never listed as a fact. For sales, the facts are the totals and each channel's and system's figures. For findings, they are how many are open, citing every finding's events, and each listed finding's dollar impact.
