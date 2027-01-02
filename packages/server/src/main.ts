@@ -48,9 +48,7 @@ import { createPriceCheck, priceCheckContext } from "./price-check.js";
 import { createReturnsDesk, returnsDeskContext } from "./returns-desk.js";
 import { createRepairDesk, repairDeskContext } from "./repair-desk.js";
 import { createGoldBuyingDesk, goldBuyingContext } from "./gold-buying-desk.js";
-
 import { createVendorDesk, vendorDeskContext } from "./vendor-desk.js";
-
 import { createGiftCardDesk, giftCardsContext } from "./gift-cards.js";
 import { combinedContext, marketingReturnContext, readBriefMarketing, readMarketingReturn } from "./marketing-return.js";
 import { productPerformanceContext, productsForMoneyList, readBriefProducts, readProductPerformance } from "./product-performance.js";
@@ -359,7 +357,6 @@ const vendorDesk = createVendorDesk({
   openToBuy: () => openToBuy.report(),
 });
 
-
 // The money list: the actions most likely to bring in revenue today, worked out from the lead desk, sales pace's
 // recoverable sales, repairs and custom orders ready, invoices, occasions, wish lists, appraisals and CRM deals each time
 // it is read. Only what people marked done or snoozed is kept, in Postgres. Sends nothing. See docs/money-list.md.
@@ -414,9 +411,7 @@ const moneyList = createMoneyList({
   returns: () => returnsDesk.forMoneyList(),
   repairs: () => repairDesk.forMoneyList(),
   goldBuying: () => goldBuyingDesk.forMoneyList(),
-
   vendors: () => vendorDesk.forMoneyList(),
-
   giftCards: () => giftCardDesk.forMoneyList(),
   openToBuy: () => openToBuy.forMoneyList(),
   customerValue: () => customerValue.forMoneyList(),
@@ -620,9 +615,7 @@ const agentRuntime =
           coveredContext("returns", coverage, returnsDeskContext(() => returnsDesk.report())),
           coveredContext("repairs", coverage, repairDeskContext(repairDesk)),
           coveredContext("gold_buying", coverage, goldBuyingContext(goldBuyingDesk)),
-
           coveredContext("vendors", coverage, vendorDeskContext(vendorDesk)),
-
           coveredContext("gift_cards", coverage, giftCardsContext(() => giftCardDesk.report())),
         ),
       })
@@ -744,10 +737,8 @@ const server = createServer(
     repairs: repairDesk,
     // GET /v1/gold-buying, the brief's Gold buying section, the money list's gold_send entries and "what's our margin on gold buying?". Instance key only; sells, sends and pays nothing.
     goldBuying: goldBuyingDesk,
-
     // GET /v1/vendors, the brief's Vendors section, the money list's vendor_action entries and "which purchase orders are late?". Instance key only; orders, disputes and sends nothing, and contacts no vendor.
     vendors: vendorDesk,
-
     // GET /v1/gift-cards, the brief's Gift cards section, the money list's gift card entries and "how are gift cards doing?". Instance key only; issues, adjusts and sends nothing.
     giftCards: giftCardDesk,
     // GET /v1/marketing/return, the brief's marketing section and marketing questions: MARKETING_NO_SALES_DAYS and the store's hours.

@@ -440,9 +440,7 @@ describe("GET /v1/support/status", () => {
         COVERAGE_LOOKBACK_DAYS: { value: 90, default: 90, isDefault: true },
         REPAIR_LATE_GRACE_DAYS: { value: 0, default: 0, isDefault: true },
         GOLD_HOLD_DAYS: { value: 10, default: 10, isDefault: true },
-
         PO_LATE_GRACE_DAYS: { value: 3, default: 3, isDefault: true },
-
         INVENTORY_AGED_DAYS: { value: 270, default: 270, isDefault: true },
         REPAIR_PICKUP_REMINDER_DAYS: { value: 30, default: 30, isDefault: true },
         REPAIR_UNCLAIMED_DAYS: { value: 180, default: 180, isDefault: true },

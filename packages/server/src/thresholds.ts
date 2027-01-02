@@ -83,10 +83,8 @@ import {
   REPAIR_LATE_GRACE_DAYS_RANGE,
   GOLD_HOLD_DAYS,
   GOLD_HOLD_DAYS_RANGE,
-
   PO_LATE_GRACE_DAYS,
   PO_LATE_GRACE_DAYS_RANGE,
-
   GIFT_CARD_NUDGE_DAYS_RANGE,
   OTB_MONTHS,
   OTB_MONTHS_RANGE,
@@ -163,9 +161,7 @@ export const CALIBRATED_SETTINGS = [
   "CUSTOMER_VALUE_MIN_COHORT",
   "REPAIR_LATE_GRACE_DAYS",
   "GOLD_HOLD_DAYS",
-
   "PO_LATE_GRACE_DAYS",
-
   "MEMO_TERM_DAYS",
 ] as const;
 export type CalibratedSetting = (typeof CALIBRATED_SETTINGS)[number];
@@ -1567,7 +1563,6 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
-
   // The vendor desk's grace: how late the store's late purchase orders run. A grace as long as most of them would hide the
   // orders worth chasing, so the suggestion sits under the short tail: nine in ten late orders are still flagged.
   const poLateness = [...(input.poLateness ?? [])];
@@ -1587,7 +1582,6 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
       tooFew: "purchase orders received after their expected date",
     }),
   );
-
 
   return {
     generatedAt: new Date(Date.parse(now)).toISOString(),
@@ -1663,9 +1657,7 @@ export async function readThresholdSuggestions(
     costEvents: costs.filter((e) => e.organizationId === organizationId),
     repairLateness: settings.repairLateness ? await settings.repairLateness(period.from, period.to) : [],
     goldHeld: settings.goldHeld ? await settings.goldHeld(period.from, period.to) : [],
-
     poLateness: settings.poLateness ? await settings.poLateness(period.from, period.to) : [],
-
     giftCardDays: daysToFirstRedemption(giftCardSales.filter((e) => e.organizationId === organizationId), own(giftCardSignals), period.from, new Date(Date.parse(period.to) + 1).toISOString(), now, timeZone),
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
     otbRatios: settings.otbStockToSalesRatios ? await settings.otbStockToSalesRatios(period.startDay, period.endDay, period.from, period.to) : [],

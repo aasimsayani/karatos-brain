@@ -10,9 +10,7 @@ import { agedRecordSides } from "./open-to-buy.js";
 import { REPAIR_EVENT_TYPES, repairMilestones } from "./repair-desk.js";
 import { memoRecordSides } from "./memo-desk.js";
 import { readGoldSettlements } from "./gold-buying-desk.js";
-
 import { vendorKeyOf, vendorRecordSides } from "./vendor-desk.js";
-
 import { CV_RESULT_GRACE_DAYS, type ChannelMeasurer } from "./customer-value.js";
 import { categoryOf } from "./product-performance.js";
 import { CATEGORIES } from "./departments/inventory.js";
@@ -107,9 +105,7 @@ export const MONEY_OUTCOME_KINDS = [
   "repair_completed",
   "memo_left",
   "metal_settled",
-
   "vendor_resolved",
-
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
 
@@ -152,11 +148,9 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   memo_left: "none",
   // The gold buying desk: a refiner settling metal, at its net (else its credit).
   metal_settled: "collected",
-
   // The vendor desk: a late order received, or a credit from the vendor for an over-billed piece. No money is credited:
   // the order's sales are its own, and a credit is money the store was owed.
   vendor_resolved: "none",
-
 };
 
 /**
@@ -230,11 +224,9 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   memo_action: { outcomes: ["memo_left"], match: "memo" },
   // The gold buying desk: metal past the hold is followed by a refiner settlement line of that metal, by the metal.
   gold_send: { outcomes: ["metal_settled"], match: "record" },
-
   // The vendor desk: a late order chased is followed by its receipt (or its system marking it received), an over-billed
   // line disputed by a credit line from the same vendor for the same piece.
   vendor_action: { outcomes: ["vendor_resolved"], match: "vendor" },
-
 };
 
 /** Purchase order states that mean it came in, as Cin7 Core's and NetSuite's connectors write them. */

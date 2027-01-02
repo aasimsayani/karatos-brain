@@ -21,9 +21,7 @@ import { YEAR_REVIEW_EVENT_TYPES } from "./year-review.js";
 import { CV_AD_TYPES, CV_SALE_TYPES } from "./customer-value.js";
 import { REPAIR_EVENT_TYPES, REPAIR_SALE_TYPES } from "./repair-desk.js";
 import { GOLD_EVENT_TYPES, GOLD_METAL_TYPES } from "./gold-buying-desk.js";
-
 import { VENDOR_INVOICE_TYPES, VENDOR_ORDER_TYPES, VENDOR_SALE_TYPES, VENDOR_STOCK_TYPES } from "./vendor-desk.js";
-
 import { MEMO_APPOINTMENT_TYPES, MEMO_SALE_TYPES, MEMO_STOCK_TYPES, MEMO_TYPES } from "./memo-desk.js";
 
 /**
@@ -304,12 +302,10 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...MEMO_APPOINTMENT_TYPES,
     ...GOLD_EVENT_TYPES,
     ...GOLD_METAL_TYPES,
-
     ...VENDOR_ORDER_TYPES,
     ...VENDOR_INVOICE_TYPES,
     ...VENDOR_STOCK_TYPES,
     ...VENDOR_SALE_TYPES,
-
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

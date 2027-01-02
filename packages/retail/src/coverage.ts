@@ -91,10 +91,8 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   // The gold buying desk: refiner and scrap settlement statements. Gold purchases have no connector; sent to
   // POST /v1/events, they count as connected by the events themselves (COVERAGE_LOOKBACK_DAYS).
   refiner: { id: "refiner", label: "refiner statements", integrations: ["refiner_statements"] },
-
   // The vendor desk: the systems whose connectors read purchase orders (Cin7 Core, NetSuite) or supplier invoice lines.
   vendors: { id: "vendors", label: "a stock system that reads purchase orders (Cin7 Core or NetSuite), or supplier invoice exports", integrations: ["cin7", "netsuite", "supplier_invoices"] },
-
 };
 
 export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details" | "open_to_buy" | "stock" | "on_order" | "customer_value" | "ad_spend" | "repairs" | "memo" | "gold_buying" | "vendors";
@@ -177,10 +175,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   memo: { id: "memo", label: "Memo stock", groups: ["memo"], eventTypes: ["inventory.received", "memo.received"] },
   // The gold buying desk: purchases from the public (POST /v1/events) and refiner settlement lines.
   gold_buying: { id: "gold_buying", label: "Gold buying", groups: ["refiner"], eventTypes: ["gold_purchase.completed", "refining.settlement_line_imported"] },
-
   // The vendor desk: purchase orders and supplier invoice lines, from the systems that read them (or POST /v1/events).
   vendors: { id: "vendors", label: "Vendor desk", groups: ["vendors"], eventTypes: ["purchase_order.created", "accounting.purchase_order_updated", "supplier_invoice.line_imported"] },
-
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -584,10 +580,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   memo_action: ["memo"],
   // The gold buying desk: metal past the hold, followed by a refiner's settlement.
   gold_send: ["refiner"],
-
   // The vendor desk: purchase orders and supplier invoice lines.
   vendor_action: ["vendors"],
-
 };
 
 /**

@@ -410,7 +410,6 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
   group("report readiness", async (d) => {
     const [prices, audiences, otb, cv, funnel, returns, repairs, memo, vendors] = await Promise.all([d.prices(), d.audiences.report(), d.openToBuy.report(null), d.customerValue.report(), d.funnelReport(), d.returnsDesk.report(), d.repairDesk.report(), d.memoDesk.report(), d.vendorDesk.report()]);
     const gold = await d.goldBuying.report();
-
     const probes = {
       price_check: priceCheckProbe(prices, undefined, undefined),
       product_details: productDetailsProbe(prices, undefined),

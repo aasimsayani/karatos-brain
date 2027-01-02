@@ -203,9 +203,7 @@ Once the store has some history, [threshold calibration](../thresholds.md) sugge
 | `RETURN_RATE_ALERT_PERCENT` | `100` | Percent, 25 to 400, above the store's own return rate at which a piece with 5 or more sold in 90 days is a [returns desk](../returns-desk.md) hotspot |
 | `REPAIR_LATE_GRACE_DAYS` | `0` | Days, 0 to 30, past its promised day before an open repair counts as late on the [repair desk](../repair-desk.md#settings), and that a finished one may run and still be on time. An out-of-range value stops the instance and names the setting |
 | `GOLD_HOLD_DAYS` | `10` | Days, 0 to 60, metal bought from the public is held before the [gold buying desk](../gold-buying-desk.md#the-hold) lists it as past the hold and ready to send to a refiner. Set it to at least your state's hold period for secondhand goods. An out-of-range value stops the instance and names the setting |
-
 | `PO_LATE_GRACE_DAYS` | `3` | Days, 0 to 30, past its due day before an open purchase order counts as late on the [vendor desk](../vendor-desk.md#settings), and that a received one may run and still be on time. An out-of-range value stops the instance and names the setting |
-
 | `GIFT_CARD_NUDGE_DAYS` | `30` | Days, 7 to 180, after a gift card is sold unredeemed before the [gift card desk](../gift-cards.md) lists it to nudge |
 | `CATALOG_GAP_MIN_CENTS` | `50000` | Cents, 5000 to 1000000 ($50 to $10,000), of retail stock at or over which [catalog gaps](../catalog-gaps.md#catalog_gap_min_cents) raises a piece in stock but not on the website for 7 days |
 | `PRODUCT_COVER_DAYS` | `14` | Days of cover, 3 to 90, under which [product performance](../product-performance.md#product_cover_days) calls a strong seller out to restock and the selling-out rule raises it |

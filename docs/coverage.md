@@ -24,9 +24,7 @@ Each set of figures (a **feed**) is fed by kinds of system. Each kind lists the 
 | Returns | Shopify (any storefront), point of sale |
 | Repairs | repair tickets (RepairShopr, inventory and POS exports, custom forms) |
 | Gold buying | refiner statements; gold purchases sent to `POST /v1/events` count as connected by themselves |
-
 | Vendors | purchase orders or supplier invoices (Cin7 Core, NetSuite, supplier invoice files) |
-
 | Gift cards | a store or point of sale that reports gift cards (Shopify, Square, Lightspeed X-Series, point-of-sale and SFTP exports, Squarespace, WooCommerce, BigCommerce or Clover). The [gift card desk](gift-cards.md) also names the connected platforms that say nothing of gift cards |
 | Website funnel | Google Analytics, a website store (Shopify, WooCommerce, BigCommerce, Wix or Squarespace) |
 | Campaign sends | Mailchimp or Attentive (campaign sends that say who they reached) |

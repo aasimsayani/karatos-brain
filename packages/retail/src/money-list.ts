@@ -17,9 +17,7 @@ import { agedRecordId, type OtbForMoneyList } from "./open-to-buy.js";
 import { REPAIR_JOB_TYPE_WORDS, REPAIR_STAGE_WORDS, repairLateRecordId, type RepairsForMoneyList } from "./repair-desk.js";
 import type { MemoForMoneyList } from "./memo-desk.js";
 import type { GoldForMoneyList } from "./gold-buying-desk.js";
-
 import type { VendorsForMoneyList } from "./vendor-desk.js";
-
 import type { CustomerValueForMoneyList } from "./customer-value.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
 import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
@@ -164,10 +162,8 @@ export type MoneyRateName =
   | "channelValue"
   | "repairLate"
   | "goldSend"
-
   | "vendorChase"
   | "vendorDispute"
-
   | ReturnRateName
   | GiftCardRateName
   | CustomRateName
@@ -215,12 +211,10 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   repairLate: { rate: 0.3, label: "of a late repair's value is kept by calling the customer with a new date before they ask", from: "default" },
   // The gold buying desk: metal sent while spot is up keeps part of the rise; spot can fall back before it settles.
   goldSend: { rate: 0.5, label: "of the spot rise on metal past the hold is kept by sending it while spot is up", from: "default" },
-
   // The vendor desk: a late order chased comes in sooner, so some of it sells that would otherwise sit on order; an
   // over-billed line disputed with its purchase order beside it is mostly credited.
   vendorChase: { rate: 0.1, label: "of a late order's value at cost is kept selling by getting it in sooner", from: "default" },
   vendorDispute: { rate: 0.8, label: "of an over-billed amount is credited once it is disputed with the order beside it", from: "default" },
-
   ...RETURN_RATES,
   ...GIFT_CARD_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
@@ -276,9 +270,7 @@ export const MONEY_SOURCES = [
   "repair_pickup",
   "repair_late",
   "gold_send",
-
   "vendor_action",
-
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -1682,7 +1674,6 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     });
   }
 
-
   // The vendor desk: each late order keyed by its vendor and id, so one marked done stays done; each over-billed line by
   // its line. Followed by the order received and by a credit from the vendor for the piece (money results).
   if (input.vendors !== undefined) seen("vendor_action");
@@ -1718,7 +1709,6 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
       eventIds: a.eventIds,
     });
   }
-
 
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
@@ -1895,9 +1885,7 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   repair_pickup: "the repair picked up",
   repair_late: "the repair finished",
   gold_send: "a refiner settlement of that metal",
-
   vendor_action: "the order received, or a credit from the vendor for the piece",
-
 };
 
 /** A short phrase for each source, used when one customer has more than one. */
@@ -1942,9 +1930,7 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   repair_pickup: "a repair waiting for pickup with a balance due",
   repair_late: "a repair past its promised date",
   gold_send: "metal past the hold to send while spot is up",
-
   vendor_action: "a late purchase order to chase or an over-billed invoice line to dispute",
-
 };
 
 /** Where each source is read from, for the docs and the response. */

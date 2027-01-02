@@ -104,9 +104,7 @@ describe("main: the running instance", () => {
       COVERAGE_LOOKBACK_DAYS: "120",
       REPAIR_LATE_GRACE_DAYS: "2",
       GOLD_HOLD_DAYS: "14",
-
       PO_LATE_GRACE_DAYS: "5",
-
       FILE_SEARCH_EXCLUDE: "dropbox, google_workspace:HR",
       BACKUP_MAX_AGE_HOURS: "48",
       // The store's own detail metafields, and shipping weights let in: the support status says so.
@@ -381,9 +379,7 @@ describe("main: clienteling, buying and finance day limits", () => {
       COVERAGE_LOOKBACK_DAYS: tuned(120, 90),
       REPAIR_LATE_GRACE_DAYS: tuned(2, 0),
       GOLD_HOLD_DAYS: tuned(14, 10),
-
       PO_LATE_GRACE_DAYS: tuned(5, 3),
-
       INVENTORY_AGED_DAYS: tuned(90, 270),
       REPAIR_PICKUP_REMINDER_DAYS: tuned(5, 30),
       REPAIR_UNCLAIMED_DAYS: tuned(60, 180),
