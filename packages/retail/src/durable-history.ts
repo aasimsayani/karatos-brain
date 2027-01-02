@@ -21,6 +21,9 @@ import { YEAR_REVIEW_EVENT_TYPES } from "./year-review.js";
 import { CV_AD_TYPES, CV_SALE_TYPES } from "./customer-value.js";
 import { REPAIR_EVENT_TYPES, REPAIR_SALE_TYPES } from "./repair-desk.js";
 import { GOLD_EVENT_TYPES, GOLD_METAL_TYPES } from "./gold-buying-desk.js";
+
+import { VENDOR_INVOICE_TYPES, VENDOR_ORDER_TYPES, VENDOR_SALE_TYPES, VENDOR_STOCK_TYPES } from "./vendor-desk.js";
+
 import { MEMO_APPOINTMENT_TYPES, MEMO_SALE_TYPES, MEMO_STOCK_TYPES, MEMO_TYPES } from "./memo-desk.js";
 
 /**
@@ -51,9 +54,12 @@ import { MEMO_APPOINTMENT_TYPES, MEMO_SALE_TYPES, MEMO_STOCK_TYPES, MEMO_TYPES }
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
  * won, reviews written and answered, new bookings, listings live and stock, memo pieces bought or sent back), and the
  * memo desk two years of memo stock (receipts marked on memo with their vendor, memo and due-back dates, memo lines and
- * settlements, returns to vendors), sales and the SKUs a booking names, and the gold buying desk two years of purchases
+ * settlements, returns to vendors), sales and the SKUs a booking names, the gold buying desk two years of purchases
  * from the public (each item's metal, karat and weight, what was paid and how, whether the seller's ID was verified and
- * the refiner lot; never the seller or an item's description), refiner settlement lines and spot prices.
+ * the refiner lot; never the seller or an item's description), refiner settlement lines and spot prices, and the vendor
+ * desk two years of purchase orders (the vendor, a business; its expected date, total and lines; each receipt's lines and
+ * whether it closed short), supplier invoice and memo lines (the supplier, the document, the SKU, units and cost, the
+ * diamond kind and warranty statement) and receipts naming their vendor, and a year of sales.
  *
  * For each event type one of them reads, only the fields it reads are kept:
  * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
@@ -130,9 +136,11 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "inventory.counted": ["sku", "title", "onHand", "locationId", "location", "bin", "batch", "onOrder"],
   // Open to buy's purchase orders not split by piece: the buying desk's and the books' own. Ids, dates, totals and
   // states only; never the vendor, a person or a note.
-  "purchase_order.created": ["poId", "expectedBy", "totalCents"],
-  "purchase_order.received": ["poId"],
-  "accounting.purchase_order_updated": ["purchaseOrderId", "status", "requiredBy", "totalCents"],
+  // The vendor desk: the vendor (a business, never a person), the order's lines, and each receipt's lines and whether
+  // the order closed short.
+  "purchase_order.created": ["poId", "vendorId", "vendorName", "expectedBy", "totalCents", { field: "lines", fields: ["sku", "quantity", "unitCostCents", "category"] }],
+  "purchase_order.received": ["poId", "closedShort", { field: "lines", fields: ["sku", "quantity"] }],
+  "accounting.purchase_order_updated": ["purchaseOrderId", "status", "requiredBy", "totalCents", "vendorId", "vendorName", "orderDate"],
   // The price check: a piece's karat and weight, for its metal value. The memo desk: whether it came in on memo, from
   // which vendor (a business, never a person), and its memo and due-back days.
   "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal", "karat", "weightGrams", "onMemo", "vendorId", "memoVendor", "memoDate", "memoDueAt"],
@@ -143,7 +151,9 @@ export const DURABLE_FIELDS: KeepPolicy = {
   "metal.price_updated": ["metal", "spotPerTroyOunceCents"],
   // The price check: a supplier's cost of a piece, by SKU (or Stuller's item number), units and amounts only: never a
   // description, note, address or tracking number. Each is dated by its event.
-  "supplier_invoice.line_imported": ["sku", "documentType", "quantity", "unitCostCents", "amountCents"],
+  // The vendor desk: which supplier (a business) and document a line is on, its purchase order, and what the
+  // compliance check reads of it (the diamond kind and the warranty statement).
+  "supplier_invoice.line_imported": ["sku", "documentType", "quantity", "unitCostCents", "amountCents", "lineId", "supplier", "documentNumber", "documentDate", "poId", "diamond", "warrantyStatement"],
   "vendor_invoice.received": ["vendor", { field: "lines", fields: ["itemNumber", "shipQuantity", "lineTotalCents"] }],
   "inventory.adjusted": ["sku", "delta", "reason"],
   // Sales pace's recoverable sales, for an instance whose window is shorter than the two weeks they look back.
@@ -294,6 +304,12 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...MEMO_APPOINTMENT_TYPES,
     ...GOLD_EVENT_TYPES,
     ...GOLD_METAL_TYPES,
+
+    ...VENDOR_ORDER_TYPES,
+    ...VENDOR_INVOICE_TYPES,
+    ...VENDOR_STOCK_TYPES,
+    ...VENDOR_SALE_TYPES,
+
     ...VIEW_MEASURES.flatMap((m) => m.eventTypes),
   ]),
 ].sort();

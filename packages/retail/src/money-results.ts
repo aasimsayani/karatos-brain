@@ -10,6 +10,9 @@ import { agedRecordSides } from "./open-to-buy.js";
 import { REPAIR_EVENT_TYPES, repairMilestones } from "./repair-desk.js";
 import { memoRecordSides } from "./memo-desk.js";
 import { readGoldSettlements } from "./gold-buying-desk.js";
+
+import { vendorKeyOf, vendorRecordSides } from "./vendor-desk.js";
+
 import { CV_RESULT_GRACE_DAYS, type ChannelMeasurer } from "./customer-value.js";
 import { categoryOf } from "./product-performance.js";
 import { CATEGORIES } from "./departments/inventory.js";
@@ -76,7 +79,7 @@ export const MONEY_RESULT_SIGNAL_KINDS = [
   "sale.credit_redeemed",
 ] as const;
 /** Events outcomes are read from; each keeps what is read past retention (DURABLE_FIELDS). */
-export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted", "inventory.received", "inventory.adjusted", "memo.settled", ...REPAIR_EVENT_TYPES, "refining.settlement_line_imported"] as const;
+export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted", "inventory.received", "inventory.adjusted", "memo.settled", ...REPAIR_EVENT_TYPES, "refining.settlement_line_imported", "purchase_order.received", "accounting.purchase_order_updated", "supplier_invoice.line_imported"] as const;
 
 export const MONEY_OUTCOME_KINDS = [
   "sale",
@@ -104,6 +107,9 @@ export const MONEY_OUTCOME_KINDS = [
   "repair_completed",
   "memo_left",
   "metal_settled",
+
+  "vendor_resolved",
+
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
 
@@ -146,6 +152,11 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   memo_left: "none",
   // The gold buying desk: a refiner settling metal, at its net (else its credit).
   metal_settled: "collected",
+
+  // The vendor desk: a late order received, or a credit from the vendor for an over-billed piece. No money is credited:
+  // the order's sales are its own, and a credit is money the store was owed.
+  vendor_resolved: "none",
+
 };
 
 /**
@@ -153,7 +164,7 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
  * deal, review), by the piece, or by the piece and the customer. "none": the entry isn't followed here, because it names
  * no one customer or record and its outcome is measured where it comes from (an audience campaign's sales, by audiences).
  */
-export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price" | "any_sku" | "channel" | "memo";
+export type MoneyResultMatch = "customer" | "record" | "sku" | "sku_customer" | "record_or_customer" | "none" | "pair" | "funnel" | "price" | "any_sku" | "channel" | "memo" | "vendor";
 
 /** What each source counts as its outcome, and how it is matched. */
 export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readonly MoneyOutcomeKind[]; match: MoneyResultMatch }>> = {
@@ -219,7 +230,28 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   memo_action: { outcomes: ["memo_left"], match: "memo" },
   // The gold buying desk: metal past the hold is followed by a refiner settlement line of that metal, by the metal.
   gold_send: { outcomes: ["metal_settled"], match: "record" },
+
+  // The vendor desk: a late order chased is followed by its receipt (or its system marking it received), an over-billed
+  // line disputed by a credit line from the same vendor for the same piece.
+  vendor_action: { outcomes: ["vendor_resolved"], match: "vendor" },
+
 };
+
+/** Purchase order states that mean it came in, as Cin7 Core's and NetSuite's connectors write them. */
+const PO_DONE: ReadonlySet<string> = new Set(["received", "completed", "complete", "closed", "closed_short", "fully_billed", "billed", "invoiced", "pending_billing", "pending_bill"]);
+
+/** What a vendor desk entry waits for: its order's receipt, or a credit for its piece from its vendor. */
+function vendorResultKey(kind: string, id: string): string[] | null {
+  if (kind === "purchase_order") {
+    const sides = vendorRecordSides(id, 2);
+    return sides ? [`po:${sides[1]}`] : null;
+  }
+  if (kind === "supplier_invoice_line") {
+    const sides = vendorRecordSides(id, 3);
+    return sides ? [`credit:${sides[0]}|${stockSkuKey(sides[1]!)}`] : null;
+  }
+  return null;
+}
 
 /** The key a record kind is matched by, in an outcome's keys; kinds not named here are matched by the customer. */
 const RECORD_KEYS: Readonly<Record<string, string>> = {
@@ -563,6 +595,24 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
     if (sku && str(e.payload.reason) === "returned_to_vendor" && typeof delta === "number" && delta < 0) out.push({ kind: "memo_left", ref: `returned:${e.id}`, at, cents: 0, keys: [`sku:${sku}`], customers: [] });
   }
 
+  // The vendor desk's outcomes: purchase orders received (their receipt, or their system's status saying so), and
+  // credits from a vendor (a supplier line with a negative amount) for a piece.
+  for (const { e, at } of sortedEvents(input.events, "purchase_order.received")) {
+    const poId = str(e.payload.poId);
+    if (poId) out.push({ kind: "vendor_resolved", ref: `po_in:${e.id}`, at, cents: 0, keys: [`po:${poId}`], customers: [] });
+  }
+  for (const { e, at } of sortedEvents(input.events, "accounting.purchase_order_updated")) {
+    const poId = str(e.payload.purchaseOrderId);
+    const status = str(e.payload.status)?.toLowerCase() ?? "";
+    if (poId && PO_DONE.has(status)) out.push({ kind: "vendor_resolved", ref: `po_in:${e.id}`, at, cents: 0, keys: [`po:${poId}`], customers: [] });
+  }
+  for (const { e, at } of sortedEvents(input.events, "supplier_invoice.line_imported")) {
+    const supplier = str(e.payload.supplier);
+    const sku = str(e.payload.sku);
+    const amount = e.payload.amountCents;
+    if (supplier && sku && typeof amount === "number" && amount < 0) out.push({ kind: "vendor_resolved", ref: `credit:${e.id}`, at, cents: 0, keys: [`credit:${vendorKeyOf(supplier)}|${stockSkuKey(sku)}`], customers: [] });
+  }
+
   // CRM deals won, at their amount.
   const won = new Set<string>();
   for (const { e, at } of sortedEvents(input.events, "crm.deal_updated")) {
@@ -700,6 +750,7 @@ export function resultNeeds(r: Pick<MoneyResultRecord, "source" | "recordKind" |
     const sides = r.recordKind === "memo_piece" ? memoRecordSides(r.recordId) : null;
     return sides ? [`sku:${sides.sku}`] : null;
   }
+  if (rule.match === "vendor") return vendorResultKey(r.recordKind, r.recordId);
   if (rule.match === "pair") {
     const sides = r.recordKind === "pair" ? pairRecordSides(r.recordId) : null;
     if (!sides) return null;

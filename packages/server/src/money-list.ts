@@ -76,6 +76,8 @@ export interface MoneyListOptions {
   openToBuy?: () => Promise<MoneyListInput["openToBuy"]>;
   /** The memo desk's overdue returns and top conversions. Absent: the list has none of them in it. */
   memo?: () => Promise<MoneyListInput["memo"]>;
+  /** The vendor desk's late orders to chase and over-billed lines to dispute. Absent: the list has none of them in it. */
+  vendors?: () => Promise<MoneyListInput["vendors"]>;
   /** Customer value's budget shift toward the channel that pays back best. Absent: the list has none in it. */
   customerValue?: () => Promise<MoneyListInput["customerValue"]>;
   /** Product performance's pieces to push and to restock. Absent: the list has none of them in it. */
@@ -128,7 +130,7 @@ export function createMoneyList(options: MoneyListOptions) {
   async function build(at: Date, actions: readonly MoneyListAction[], limit: number): Promise<MoneyList> {
     const nowMs = at.getTime();
     const today = localDay(nowMs, tz);
-    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, siteFunnel, priceCheck, returns, giftCards, openToBuy, customerValue, repairs, goldBuying, memo, measuredRates] = await Promise.all([
+    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, siteFunnel, priceCheck, returns, giftCards, openToBuy, customerValue, repairs, goldBuying, memo, vendors, measuredRates] = await Promise.all([
       readSalesPace({ memory: options.memory, organizationId: org, timeZone: tz, now: () => at, recoverableShown: Number.MAX_SAFE_INTEGER, ...(options.pace ? { settings: options.pace } : {}) }, today),
       // Sales by their signals, which outlast raw-data retention: a year-old purchase still counts.
       options.memory.recentSignals(org, MONEY_SALE_SIGNAL_LIMIT + 1, MONEY_SALE_SIGNAL_KINDS),
@@ -154,6 +156,7 @@ export function createMoneyList(options: MoneyListOptions) {
       options.repairs ? options.repairs() : Promise.resolve(undefined),
       options.goldBuying ? options.goldBuying() : Promise.resolve(undefined),
       options.memo ? options.memo() : Promise.resolve(undefined),
+      options.vendors ? options.vendors() : Promise.resolve(undefined),
       options.results ? options.results.measuredRates() : Promise.resolve(undefined),
     ]);
     const links = customerLinks(identities);
@@ -185,6 +188,7 @@ export function createMoneyList(options: MoneyListOptions) {
       ...(options.openToBuy ? { openToBuy: openToBuy ?? null } : {}),
       ...(options.customerValue ? { customerValue: customerValue ?? null } : {}),
       ...(options.memo ? { memo: memo ?? null } : {}),
+      ...(options.vendors ? { vendors: vendors ?? null } : {}),
       customerOf: (ref) => links.find(ref),
       actions,
       ...(measuredRates ? { measuredRates } : {}),

@@ -48,6 +48,9 @@ import { createPriceCheck, priceCheckContext } from "./price-check.js";
 import { createReturnsDesk, returnsDeskContext } from "./returns-desk.js";
 import { createRepairDesk, repairDeskContext } from "./repair-desk.js";
 import { createGoldBuyingDesk, goldBuyingContext } from "./gold-buying-desk.js";
+
+import { createVendorDesk, vendorDeskContext } from "./vendor-desk.js";
+
 import { createGiftCardDesk, giftCardsContext } from "./gift-cards.js";
 import { combinedContext, marketingReturnContext, readBriefMarketing, readMarketingReturn } from "./marketing-return.js";
 import { productPerformanceContext, productsForMoneyList, readBriefProducts, readProductPerformance } from "./product-performance.js";
@@ -341,6 +344,22 @@ const repairDesk = createRepairDesk({
 // and names no seller. See docs/gold-buying-desk.md.
 const goldBuyingDesk = createGoldBuyingDesk({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, settings: { holdDays: config.GOLD_HOLD_DAYS } });
 
+// The vendor desk: by vendor, open purchase orders at cost and the late ones past PO_LATE_GRACE_DAYS, lead time, fill
+// rate, invoice accuracy against purchase order cost, the compliance check's warranty gaps (WARRANTY_REVIEW_DAYS),
+// sell-through (product performance's stock on hand, the memo desk's memo sell-through), spend and a reliability ranking,
+// from the purchase orders, supplier invoice lines, receipts and sales the connectors already bring in, with open to
+// buy's reorders. Worked out each time it is read; orders, disputes and sends nothing. See docs/vendor-desk.md.
+const vendorDesk = createVendorDesk({
+  memory,
+  organizationId: config.ORGANIZATION_ID,
+  timeZone: config.STORE_TIME_ZONE,
+  settings: { lateGraceDays: config.PO_LATE_GRACE_DAYS, warrantyReviewDays: config.WARRANTY_REVIEW_DAYS },
+  products: () => readProductPerformance(productSources, { piecesShown: Number.MAX_SAFE_INTEGER }),
+  memo: () => memoDesk.report(),
+  openToBuy: () => openToBuy.report(),
+});
+
+
 // The money list: the actions most likely to bring in revenue today, worked out from the lead desk, sales pace's
 // recoverable sales, repairs and custom orders ready, invoices, occasions, wish lists, appraisals and CRM deals each time
 // it is read. Only what people marked done or snoozed is kept, in Postgres. Sends nothing. See docs/money-list.md.
@@ -395,6 +414,9 @@ const moneyList = createMoneyList({
   returns: () => returnsDesk.forMoneyList(),
   repairs: () => repairDesk.forMoneyList(),
   goldBuying: () => goldBuyingDesk.forMoneyList(),
+
+  vendors: () => vendorDesk.forMoneyList(),
+
   giftCards: () => giftCardDesk.forMoneyList(),
   openToBuy: () => openToBuy.forMoneyList(),
   customerValue: () => customerValue.forMoneyList(),
@@ -567,7 +589,8 @@ const agentRuntime =
         // customer), one about where website shoppers drop off the website funnel (steps, rates and fixes), one about whether
         // pieces are priced right the price check (pieces and prices only), one about returns, refunds or exchanges the returns desk's counts and dollars (never a customer), one about
         // repairs (late jobs, pickups, turnaround) the repair desk's tickets, days and dollars (never a customer), one about
-        // buying gold, scrap or refiners the gold buying desk's grams, counts and dollars (never a seller), and
+        // buying gold, scrap or refiners the gold buying desk's grams, counts and dollars (never a seller), one about
+        // vendors or purchase orders the vendor desk's vendors (businesses), orders, days and dollars (never a person), and
         // one about gift cards the gift card desk's counts and dollars (never a customer or a card), and one about the store's goals
         // ("are we on track?") each goal's counts, dollars and status, read-only.
         // Every request gets what is connected first, and a report nothing connected feeds is replaced by that line.
@@ -597,6 +620,9 @@ const agentRuntime =
           coveredContext("returns", coverage, returnsDeskContext(() => returnsDesk.report())),
           coveredContext("repairs", coverage, repairDeskContext(repairDesk)),
           coveredContext("gold_buying", coverage, goldBuyingContext(goldBuyingDesk)),
+
+          coveredContext("vendors", coverage, vendorDeskContext(vendorDesk)),
+
           coveredContext("gift_cards", coverage, giftCardsContext(() => giftCardDesk.report())),
         ),
       })
@@ -718,6 +744,10 @@ const server = createServer(
     repairs: repairDesk,
     // GET /v1/gold-buying, the brief's Gold buying section, the money list's gold_send entries and "what's our margin on gold buying?". Instance key only; sells, sends and pays nothing.
     goldBuying: goldBuyingDesk,
+
+    // GET /v1/vendors, the brief's Vendors section, the money list's vendor_action entries and "which purchase orders are late?". Instance key only; orders, disputes and sends nothing, and contacts no vendor.
+    vendors: vendorDesk,
+
     // GET /v1/gift-cards, the brief's Gift cards section, the money list's gift card entries and "how are gift cards doing?". Instance key only; issues, adjusts and sends nothing.
     giftCards: giftCardDesk,
     // GET /v1/marketing/return, the brief's marketing section and marketing questions: MARKETING_NO_SALES_DAYS and the store's hours.
@@ -731,7 +761,7 @@ const server = createServer(
     // /v1/views and /v1/dashboards: self-serve dashboards, read-only, instance key only.
     dashboards: dashboardOptions,
     // GET /v1/thresholds/suggestions: what the store's own history suggests each rule's threshold could be. Read-only.
-    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS, catalogGapMinCents: config.CATALOG_GAP_MIN_CENTS, appointmentConversionDays: config.APPOINTMENT_CONVERSION_DAYS, audienceCooldownDays: config.AUDIENCE_COOLDOWN_DAYS, seasonLeadDays: config.SEASON_LEAD_DAYS, seasonCalendar: seasonPlan.calendar, pairingMinOrders: config.PAIRING_MIN_ORDERS, pairingWindowDays: config.PAIRING_WINDOW_DAYS, funnelDropAlertPercent: config.FUNNEL_DROP_ALERT_PERCENT, qualityLeadMinCents: config.QUALITY_LEAD_MIN_CENTS, priceTargetMarginPercent: config.PRICE_TARGET_MARGIN_PERCENT, moneyResultDays: config.MONEY_RESULT_DAYS, returnRateAlertPercent: config.RETURN_RATE_ALERT_PERCENT, giftCardNudgeDays: config.GIFT_CARD_NUDGE_DAYS, otbStockToSales: config.OTB_STOCK_TO_SALES, otbMonths: config.OTB_MONTHS, otbStockToSalesRatios: (fromDay, toDay, from, to) => openToBuy.stockToSales(fromDay, toDay, from, to), otbLeadDays: (from, to) => openToBuy.leadDays(from, to), memoTermDays: config.MEMO_TERM_DAYS, memoTerms: (from, to) => memoDesk.termDays(from, to), customerValueMinCohort: config.CUSTOMER_VALUE_MIN_COHORT, customerValueCohorts: (fromDay, toDay) => customerValue.cohortSizes(fromDay, toDay), repairLateGraceDays: config.REPAIR_LATE_GRACE_DAYS, repairLateness: (from, to) => repairDesk.lateness(from, to), goldHoldDays: config.GOLD_HOLD_DAYS, goldHeld: (from, to) => goldBuyingDesk.holdDays(from, to) },
+    thresholds: { storeHours, awaitingReplyHours: config.AWAITING_REPLY_HOURS, bench: instanceBenchSettings(config), retailLimits: instanceRetailLimits(config), salesPaceAlertPercent: config.SALES_PACE_ALERT_PERCENT, leadReplyTargetHours: config.LEAD_REPLY_TARGET_HOURS, marketingNoSalesDays: config.MARKETING_NO_SALES_DAYS, reviewAskDays: config.REVIEW_ASK_DAYS, productCoverDays: config.PRODUCT_COVER_DAYS, catalogGapMinCents: config.CATALOG_GAP_MIN_CENTS, appointmentConversionDays: config.APPOINTMENT_CONVERSION_DAYS, audienceCooldownDays: config.AUDIENCE_COOLDOWN_DAYS, seasonLeadDays: config.SEASON_LEAD_DAYS, seasonCalendar: seasonPlan.calendar, pairingMinOrders: config.PAIRING_MIN_ORDERS, pairingWindowDays: config.PAIRING_WINDOW_DAYS, funnelDropAlertPercent: config.FUNNEL_DROP_ALERT_PERCENT, qualityLeadMinCents: config.QUALITY_LEAD_MIN_CENTS, priceTargetMarginPercent: config.PRICE_TARGET_MARGIN_PERCENT, moneyResultDays: config.MONEY_RESULT_DAYS, returnRateAlertPercent: config.RETURN_RATE_ALERT_PERCENT, giftCardNudgeDays: config.GIFT_CARD_NUDGE_DAYS, otbStockToSales: config.OTB_STOCK_TO_SALES, otbMonths: config.OTB_MONTHS, otbStockToSalesRatios: (fromDay, toDay, from, to) => openToBuy.stockToSales(fromDay, toDay, from, to), otbLeadDays: (from, to) => openToBuy.leadDays(from, to), memoTermDays: config.MEMO_TERM_DAYS, memoTerms: (from, to) => memoDesk.termDays(from, to), customerValueMinCohort: config.CUSTOMER_VALUE_MIN_COHORT, customerValueCohorts: (fromDay, toDay) => customerValue.cohortSizes(fromDay, toDay), repairLateGraceDays: config.REPAIR_LATE_GRACE_DAYS, repairLateness: (from, to) => repairDesk.lateness(from, to), goldHoldDays: config.GOLD_HOLD_DAYS, goldHeld: (from, to) => goldBuyingDesk.holdDays(from, to), poLateGraceDays: config.PO_LATE_GRACE_DAYS, poLateness: (from, to) => vendorDesk.lateness(from, to) },
     // GET /v1/readiness: whether the instance is ready to go live and what's missing, from what it already has, with each
     // report's readiness (GET /v1/readiness/reports: what each report is missing, from the reports above). Instance key only.
     readiness: {
@@ -822,7 +852,7 @@ const brief = createBriefRunner({
   organizationId: config.ORGANIZATION_ID,
   timeZone: config.STORE_TIME_ZONE,
   hour: config.BRIEF_HOUR,
-  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), season: (day) => seasonPlan.brief(day), openToBuy: (day) => openToBuy.brief(day), customerValue: (day) => customerValue.brief(day), pairings: (day) => pairings.brief(day), siteFunnel: (day) => siteFunnel.brief(day), goals: (day) => storeGoals.brief(day), yearReview: (day) => yearReview.brief(day), priceCheck: () => priceCheck.brief(), returns: () => returnsDesk.brief(), repairs: () => repairDesk.brief(), goldBuying: () => goldBuyingDesk.brief(), giftCards: () => giftCardDesk.brief(), memo: () => memoDesk.brief(), coverage }, date),
+  build: (date) => readDailyBrief({ memory, organizationId: config.ORGANIZATION_ID, timeZone: config.STORE_TIME_ZONE, sync: briefSync, pace: instancePaceSettings(config), leads: () => leadDesk.summary(), leadScorecard: (day) => leadDesk.briefScorecard(day), marketing: (day) => readBriefMarketing(marketingSources, day, storeHours), moneyList: () => moneyList.brief(), moneyResults: (day) => moneyResults.brief(day, storeHours), customFunnel: () => customFunnel.brief(), reviewDesk: () => reviewDesk.brief(), products: () => readBriefProducts(productSources), catalog: () => readBriefCatalog(catalogSources), appointments: (day) => appointmentDesk.brief(day), audiences: (day) => audiences.brief(day), season: (day) => seasonPlan.brief(day), openToBuy: (day) => openToBuy.brief(day), customerValue: (day) => customerValue.brief(day), pairings: (day) => pairings.brief(day), siteFunnel: (day) => siteFunnel.brief(day), goals: (day) => storeGoals.brief(day), yearReview: (day) => yearReview.brief(day), priceCheck: () => priceCheck.brief(), returns: () => returnsDesk.brief(), repairs: () => repairDesk.brief(), goldBuying: () => goldBuyingDesk.brief(), giftCards: () => giftCardDesk.brief(), memo: () => memoDesk.brief(), vendors: () => vendorDesk.brief(), coverage }, date),
   // Findings are refreshed first, unless a run has just done it, so the morning brief never reports stale reasoning.
   ...(scheduledReasoning ? { beforeBuild: () => scheduledReasoning.beforeBrief() } : {}),
   ...(config.BRIEF_WEBHOOK_URL ? { deliver: webhookDelivery(config.BRIEF_WEBHOOK_URL) } : {}),

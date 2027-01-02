@@ -136,23 +136,34 @@ export function structuringWatchReasoner(reviewDays: number = STRUCTURING_REVIEW
  * Compliance's diamond-warranty rule: a supplier invoice or memo dated in the last `reviewDays` calendar days
  * that lists a natural diamond but carries no System of Warranties statement. WARRANTY_REVIEW_DAYS sets the days.
  */
+/**
+ * The diamond-warranty check itself, on plain lines: the supplier documents dated in the last `reviewDays` calendar days
+ * (to `now`) that list a natural diamond and carry no System of Warranties statement on any of their lines, each with its
+ * lines in the order given. The rule below and the vendor desk both read it, so they always agree.
+ */
+export function warrantyGaps<L extends SupplierLine>(lines: readonly L[], reviewDays: number, now: string): L[][] {
+  const documents = new Map<string, L[]>();
+  for (const l of lines) {
+    if (l.diamond !== "natural" || calendarDaysSince(l.documentDate, now) > reviewDays) continue;
+    const key = `${l.supplier}|${l.documentType}|${l.documentNumber}`;
+    documents.set(key, [...(documents.get(key) ?? []), l]);
+  }
+  // A document is one statement: if any of its lines carries it, they all do.
+  return [...documents.values()].filter((doc) => !doc.some((l) => l.warrantyStatement !== "none"));
+}
+
+export type WarrantyLine = SupplierLine;
+
 export function diamondWarrantyReasoner(reviewDays: number = WARRANTY_REVIEW_DAYS): Reasoner {
   if (!(reviewDays >= 1)) throw new RangeError("the warranty review window must be at least 1 day");
   return {
     name: DIAMOND_WARRANTY_RULE,
     reason: ({ organizationId, signals, now }) => {
       // The latest version of each line, grouped by its document.
-      const documents = new Map<string, Signal[]>();
-      for (const s of latestBySubject(signals, ["supplier.line"]).values()) {
-        const l = value<SupplierLine>(s);
-        if (l.diamond !== "natural" || calendarDaysSince(l.documentDate, now) > reviewDays) continue;
-        const key = `${l.supplier}|${l.documentType}|${l.documentNumber}`;
-        documents.set(key, [...(documents.get(key) ?? []), s]);
-      }
-      return [...documents.values()].flatMap((lines) => {
-        // A document is one statement: if any of its lines carries it, they all do.
-        if (lines.some((s) => value<SupplierLine>(s).warrantyStatement !== "none")) return [];
-        const l = value<SupplierLine>(lines[0]!);
+      const latest = [...latestBySubject(signals, ["supplier.line"]).values()].map((s) => ({ ...value<SupplierLine>(s), signal: s }));
+      return warrantyGaps(latest, reviewDays, now).flatMap((doc) => {
+        const lines = doc.map((l) => l.signal);
+        const l = doc[0]!;
         const kind = l.documentType === "memo" ? "Memo" : "Invoice";
         return [
           recommend({

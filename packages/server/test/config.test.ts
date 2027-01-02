@@ -380,6 +380,9 @@ describe("tunable limits for support", () => {
       "COVERAGE_LOOKBACK_DAYS",
       "REPAIR_LATE_GRACE_DAYS",
       "GOLD_HOLD_DAYS",
+
+      "PO_LATE_GRACE_DAYS",
+
       "INVENTORY_AGED_DAYS",
       "REPAIR_PICKUP_REMINDER_DAYS",
       "REPAIR_UNCLAIMED_DAYS",

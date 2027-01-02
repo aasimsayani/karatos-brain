@@ -17,6 +17,9 @@ import { agedRecordId, type OtbForMoneyList } from "./open-to-buy.js";
 import { REPAIR_JOB_TYPE_WORDS, REPAIR_STAGE_WORDS, repairLateRecordId, type RepairsForMoneyList } from "./repair-desk.js";
 import type { MemoForMoneyList } from "./memo-desk.js";
 import type { GoldForMoneyList } from "./gold-buying-desk.js";
+
+import type { VendorsForMoneyList } from "./vendor-desk.js";
+
 import type { CustomerValueForMoneyList } from "./customer-value.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
 import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
@@ -161,6 +164,10 @@ export type MoneyRateName =
   | "channelValue"
   | "repairLate"
   | "goldSend"
+
+  | "vendorChase"
+  | "vendorDispute"
+
   | ReturnRateName
   | GiftCardRateName
   | CustomRateName
@@ -208,6 +215,12 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   repairLate: { rate: 0.3, label: "of a late repair's value is kept by calling the customer with a new date before they ask", from: "default" },
   // The gold buying desk: metal sent while spot is up keeps part of the rise; spot can fall back before it settles.
   goldSend: { rate: 0.5, label: "of the spot rise on metal past the hold is kept by sending it while spot is up", from: "default" },
+
+  // The vendor desk: a late order chased comes in sooner, so some of it sells that would otherwise sit on order; an
+  // over-billed line disputed with its purchase order beside it is mostly credited.
+  vendorChase: { rate: 0.1, label: "of a late order's value at cost is kept selling by getting it in sooner", from: "default" },
+  vendorDispute: { rate: 0.8, label: "of an over-billed amount is credited once it is disputed with the order beside it", from: "default" },
+
   ...RETURN_RATES,
   ...GIFT_CARD_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
@@ -263,6 +276,9 @@ export const MONEY_SOURCES = [
   "repair_pickup",
   "repair_late",
   "gold_send",
+
+  "vendor_action",
+
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -473,6 +489,12 @@ export interface MoneyListInput {
    * it is not counted again as a reorder.
    */
   memo?: MemoForMoneyList | null;
+  /**
+   * The vendor desk (see vendor-desk.ts): late purchase orders to chase and over-billed invoice lines to dispute, each
+   * with its money. Null (or absent) without purchase orders or supplier lines. A reorder from the more reliable vendor is
+   * open to buy's reorder, listed there once; a warranty statement to ask for carries no money.
+   */
+  vendors?: VendorsForMoneyList | null;
   /**
    * Customer value (see customer-value.ts): a paid channel whose customers' 365-day value-to-cost beats every other's by
    * CV_RATIO_MARGIN while it has CV_SMALL_SPEND_SHARE or less of the budget. Null (or absent) without the report or a shift.
@@ -1660,6 +1682,44 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     });
   }
 
+
+  // The vendor desk: each late order keyed by its vendor and id, so one marked done stays done; each over-billed line by
+  // its line. Followed by the order received and by a credit from the vendor for the piece (money results).
+  if (input.vendors !== undefined) seen("vendor_action");
+  for (const a of input.vendors?.chases ?? []) {
+    drafts.push({
+      source: "vendor_action",
+      key: `chase:${a.recordId}`,
+      record: { kind: "purchase_order", id: a.recordId, system: null },
+      customerRef: null,
+      why: `${a.evidence.join("; ")}.`,
+      nextStep: `${a.nextStep} KaratOS contacts no vendor itself.`,
+      baseCents: a.valueCents!,
+      baseLabel: `the order at cost (${a.formula})`,
+      rateName: "vendorChase",
+      dueAt: a.dueDay ? Date.parse(`${a.dueDay}T23:59:59Z`) : null,
+      words: { overdue: "was due", due: "due", open: "" },
+      eventIds: a.eventIds,
+    });
+  }
+  for (const a of input.vendors?.disputes ?? []) {
+    drafts.push({
+      source: "vendor_action",
+      key: `dispute:${a.recordId}`,
+      record: { kind: "supplier_invoice_line", id: a.recordId, system: null },
+      customerRef: null,
+      why: `${a.evidence.join("; ")}.`,
+      nextStep: `${a.nextStep} KaratOS disputes nothing itself.`,
+      baseCents: a.valueCents!,
+      baseLabel: `the money over-billed (${a.formula})`,
+      rateName: "vendorDispute",
+      dueAt: null,
+      words: { overdue: "", due: "", open: "" },
+      eventIds: a.eventIds,
+    });
+  }
+
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1835,6 +1895,9 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   repair_pickup: "the repair picked up",
   repair_late: "the repair finished",
   gold_send: "a refiner settlement of that metal",
+
+  vendor_action: "the order received, or a credit from the vendor for the piece",
+
 };
 
 /** A short phrase for each source, used when one customer has more than one. */
@@ -1879,6 +1942,9 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   repair_pickup: "a repair waiting for pickup with a balance due",
   repair_late: "a repair past its promised date",
   gold_send: "metal past the hold to send while spot is up",
+
+  vendor_action: "a late purchase order to chase or an over-billed invoice line to dispute",
+
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1920,6 +1986,7 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   return_save: "the returns desk: sale.returned from the last 30 days with no exchange, store credit spent or repair from the same customer yet, valued at the refund times the save rate for its reason",
   return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",
   repair_pickup: "the repair desk: the 5 largest balances on finished repairs waiting for pickup (RepairShopr tickets and invoices, point-of-sale exports and repair forms) that the follow-up rule hasn't raised a recommendation for and repair_ready doesn't already list, valued at the balance due",
+  vendor_action: "the vendor desk: up to 10 open purchase orders more than PO_LATE_GRACE_DAYS past their expected date (or the vendor's median lead time), valued at the order's total at cost, and up to 10 invoice lines billed above their purchase order's unit cost, valued at units × (invoiced − ordered unit cost)",
   repair_late: "the repair desk: up to 10 open repairs more than REPAIR_LATE_GRACE_DAYS past their promised date, the most valuable first, valued at the job's value (else the average repair)",
   gold_send: "the gold buying desk: metal bought from the public (gold_purchase.completed) GOLD_HOLD_DAYS or more ago that no refiner settlement has, when its spot is up METAL_PRICE_MOVE (5%) or more between its two latest readings; one entry a metal, valued at its fine ounces × the rise × the payable its refiners pay",
   gift_card_nudge: "the gift card desk: gift cards sold (sale.completed gift card lines, Squarespace GIFT_CARD lines) never redeemed (sale.credit_redeemed) and GIFT_CARD_NUDGE_DAYS or more old, the 10 biggest balances, valued at the balance with the spend over the card times the nudge rate",

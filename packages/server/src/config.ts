@@ -83,6 +83,10 @@ import {
   REPAIR_LATE_GRACE_DAYS_RANGE,
   GOLD_HOLD_DAYS,
   GOLD_HOLD_DAYS_RANGE,
+
+  PO_LATE_GRACE_DAYS,
+  PO_LATE_GRACE_DAYS_RANGE,
+
   OTB_MONTHS,
   OTB_MONTHS_RANGE,
   OTB_STOCK_TO_SALES,
@@ -381,6 +385,10 @@ export const InstanceConfigSchema = z
   REPAIR_LATE_GRACE_DAYS: z.coerce.number().int().min(REPAIR_LATE_GRACE_DAYS_RANGE.min).max(REPAIR_LATE_GRACE_DAYS_RANGE.max).default(REPAIR_LATE_GRACE_DAYS),
   /** Days, 0 to 60, metal bought from the public is held before the gold buying desk lists it to send. See docs/gold-buying-desk.md. */
   GOLD_HOLD_DAYS: z.coerce.number().int().min(GOLD_HOLD_DAYS_RANGE.min).max(GOLD_HOLD_DAYS_RANGE.max).default(GOLD_HOLD_DAYS),
+
+  /** Days, 0 to 30, an open purchase order may run past its expected date (or the vendor's median lead time) before the vendor desk calls it late. See docs/vendor-desk.md. */
+  PO_LATE_GRACE_DAYS: z.coerce.number().int().min(PO_LATE_GRACE_DAYS_RANGE.min).max(PO_LATE_GRACE_DAYS_RANGE.max).default(PO_LATE_GRACE_DAYS),
+
   COVERAGE_LOOKBACK_DAYS: z.coerce.number().int().min(COVERAGE_LOOKBACK_DAYS_RANGE.min).max(COVERAGE_LOOKBACK_DAYS_RANGE.max).default(COVERAGE_LOOKBACK_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
   SALES_PACE_ALERT_PERCENT: z.coerce.number().int().min(10).max(90).default(PACE_ALERT_SHARE * 100),
@@ -692,6 +700,9 @@ export type TunableSetting =
   | "COVERAGE_LOOKBACK_DAYS"
   | "REPAIR_LATE_GRACE_DAYS"
   | "GOLD_HOLD_DAYS"
+
+  | "PO_LATE_GRACE_DAYS"
+
   | RetailLimitSetting;
 
 /** STORE_GOALS for the support status: each goal's target (and a range's top under metric.high), in its unit. Settings only. */
@@ -759,6 +770,9 @@ export function instanceLimits(
     COVERAGE_LOOKBACK_DAYS: plain(config.COVERAGE_LOOKBACK_DAYS, COVERAGE_LOOKBACK_DAYS),
     REPAIR_LATE_GRACE_DAYS: plain(config.REPAIR_LATE_GRACE_DAYS, REPAIR_LATE_GRACE_DAYS),
     GOLD_HOLD_DAYS: plain(config.GOLD_HOLD_DAYS, GOLD_HOLD_DAYS),
+
+    PO_LATE_GRACE_DAYS: plain(config.PO_LATE_GRACE_DAYS, PO_LATE_GRACE_DAYS),
+
     ...retail,
   };
 }
