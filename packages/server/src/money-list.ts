@@ -68,6 +68,8 @@ export interface MoneyListOptions {
   returns?: () => Promise<MoneyListInput["returns"]>;
   /** The repair desk's largest pickups waiting and its late jobs. Absent: the list has none of them in it. */
   repairs?: () => Promise<MoneyListInput["repairs"]>;
+  /** The gold buying desk's metal past the hold to send while spot is up. Absent: the list has none of them in it. */
+  goldBuying?: () => Promise<MoneyListInput["goldBuying"]>;
   /** The gift card desk's biggest cards unredeemed past the nudge age. Absent: the list has none of them in it. */
   giftCards?: () => Promise<MoneyListInput["giftCards"]>;
   /** Open to buy's reorders inside the budget and its largest aged category. Absent: the list has none of them in it. */
@@ -126,7 +128,7 @@ export function createMoneyList(options: MoneyListOptions) {
   async function build(at: Date, actions: readonly MoneyListAction[], limit: number): Promise<MoneyList> {
     const nowMs = at.getTime();
     const today = localDay(nowMs, tz);
-    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, siteFunnel, priceCheck, returns, giftCards, openToBuy, customerValue, repairs, memo, measuredRates] = await Promise.all([
+    const [pace, sales, products, deals, signals, identities, leads, customFunnel, reviewDesk, productPerformance, catalogGaps, appointmentDesk, audiences, season, pairings, siteFunnel, priceCheck, returns, giftCards, openToBuy, customerValue, repairs, goldBuying, memo, measuredRates] = await Promise.all([
       readSalesPace({ memory: options.memory, organizationId: org, timeZone: tz, now: () => at, recoverableShown: Number.MAX_SAFE_INTEGER, ...(options.pace ? { settings: options.pace } : {}) }, today),
       // Sales by their signals, which outlast raw-data retention: a year-old purchase still counts.
       options.memory.recentSignals(org, MONEY_SALE_SIGNAL_LIMIT + 1, MONEY_SALE_SIGNAL_KINDS),
@@ -150,6 +152,7 @@ export function createMoneyList(options: MoneyListOptions) {
       options.openToBuy ? options.openToBuy() : Promise.resolve(undefined),
       options.customerValue ? options.customerValue() : Promise.resolve(undefined),
       options.repairs ? options.repairs() : Promise.resolve(undefined),
+      options.goldBuying ? options.goldBuying() : Promise.resolve(undefined),
       options.memo ? options.memo() : Promise.resolve(undefined),
       options.results ? options.results.measuredRates() : Promise.resolve(undefined),
     ]);
@@ -177,6 +180,7 @@ export function createMoneyList(options: MoneyListOptions) {
       ...(options.priceCheck ? { priceCheck: priceCheck ?? null } : {}),
       ...(options.returns ? { returns: returns ?? null } : {}),
       ...(options.repairs ? { repairs: repairs ?? null } : {}),
+      ...(options.goldBuying ? { goldBuying: goldBuying ?? null } : {}),
       ...(options.giftCards ? { giftCards: giftCards ?? null } : {}),
       ...(options.openToBuy ? { openToBuy: openToBuy ?? null } : {}),
       ...(options.customerValue ? { customerValue: customerValue ?? null } : {}),

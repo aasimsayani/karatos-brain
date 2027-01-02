@@ -154,6 +154,7 @@ export const COVERAGE_ZERO_TEXT = {
   customerValue: "Customer value: 0 sales with a customer have come in, so no customer can be followed over time yet.",
   repairs: "Repair desk: 0 repair tickets have come in, so there are no jobs to follow yet.",
   memo: "Memo desk: 0 pieces have come in on memo, so there is nothing to buy or send back.",
+  goldBuying: "Gold buying desk: 0 gold purchases and 0 refiner settlements have come in, so there is no buy margin or metal on hand yet.",
 } as const;
 
 /**

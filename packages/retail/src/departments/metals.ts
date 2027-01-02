@@ -22,6 +22,8 @@ const GoldPurchaseCompleted = z.object({
   paidCents: z.number().int().positive(),
   paymentMethod: z.enum(["cash", "check", "transfer", "store_credit"]),
   sellerIdVerified: z.boolean(),
+  /** The refiner lot the metal went into, when the store records it: the gold buying desk matches its settlement by it. */
+  lot: z.string().min(1).max(80).optional(),
 });
 
 const grams = z.number().positive();
@@ -60,11 +62,12 @@ export function metalPriceMove(fromCents: number, toCents: number): number | nul
   const change = (toCents - fromCents) / fromCents;
   return Math.abs(change) < METAL_PRICE_MOVE ? null : change;
 }
-const THIN_MARGIN = 0.85;
+/** A purchase that paid more than this share of its melt value at spot leaves a thin margin. */
+export const THIN_MARGIN = 0.85;
 /** Refiners commonly pay 95 to 99 percent of spot on fine metal; under 90 is worth a second quote. */
-const LOW_PAYABLE = 0.9;
+export const LOW_PAYABLE = 0.9;
 /** A spot price older than this says little about the settlement day. */
-const SPOT_MAX_AGE_MS = 7 * 86_400_000;
+export const SPOT_MAX_AGE_MS = 7 * 86_400_000;
 
 const g = (n: number) => `${n.toFixed(2)} g`;
 const percent = (fraction: number) => `${Math.round(fraction * 1000) / 10}%`;

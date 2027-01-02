@@ -17,6 +17,7 @@ import {
   productPerformanceProbe,
   returnsProbe,
   repairDeskProbe,
+  goldBuyingProbe,
   salesPaceProbe,
   seasonPlanProbe,
   siteFunnelProbe,
@@ -37,6 +38,7 @@ import {
   type ProbedProductPerformance,
   type ProbedReturns,
   type ProbedRepairDesk,
+  type ProbedGoldBuying,
   type ProbedSalesPace,
   type ProbedSeasonPlan,
   type ProbedSiteFunnel,
@@ -55,6 +57,7 @@ export interface ReportOps {
   audiences(): Served<"audiences", ProbedAudiences>;
   returns(): Served<"returns", ProbedReturns>;
   repairs(): Served<"repairs", ProbedRepairDesk>;
+  goldBuying(): Served<"goldBuying", ProbedGoldBuying>;
   season(event: string | null): Served<"season", ProbedSeasonPlan>;
   giftCards(): Served<"giftCards", ProbedGiftCards>;
   pairings(): Served<"pairings", ProbedPairings>;
@@ -115,6 +118,12 @@ export function reportProbes(options: BrainAppOptions, ops: ReportOps, feeds: Fe
     probes.repair_desk = async () => {
       const r = await ops.repairs();
       return repairDeskProbe(r.repairs, r.coverage);
+    };
+  }
+  if (options.goldBuying) {
+    probes.gold_buying_desk = async () => {
+      const r = await ops.goldBuying();
+      return goldBuyingProbe(r.goldBuying, r.coverage);
     };
   }
   if (options.season) {

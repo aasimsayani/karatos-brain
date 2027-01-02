@@ -16,6 +16,7 @@ import type { SeasonForMoneyList } from "./season-plan.js";
 import { agedRecordId, type OtbForMoneyList } from "./open-to-buy.js";
 import { REPAIR_JOB_TYPE_WORDS, REPAIR_STAGE_WORDS, repairLateRecordId, type RepairsForMoneyList } from "./repair-desk.js";
 import type { MemoForMoneyList } from "./memo-desk.js";
+import type { GoldForMoneyList } from "./gold-buying-desk.js";
 import type { CustomerValueForMoneyList } from "./customer-value.js";
 import { stockSkuKey } from "./departments/stock-agreement.js";
 import { anotherPiece, categoryWords, pairRecordId, type PairingsForMoneyList } from "./pairings.js";
@@ -159,6 +160,7 @@ export type MoneyRateName =
   | "memoConvert"
   | "channelValue"
   | "repairLate"
+  | "goldSend"
   | ReturnRateName
   | GiftCardRateName
   | CustomRateName
@@ -204,6 +206,8 @@ export const MONEY_RATES: Readonly<Record<MoneyRateName, MoneyRate>> = {
   channelValue: { rate: 1, label: "of the measured 365-day difference on the amount moved, taken in full", from: "store" },
   // The repair desk: a late job's customer called with a new date mostly waits for it rather than taking the piece back.
   repairLate: { rate: 0.3, label: "of a late repair's value is kept by calling the customer with a new date before they ask", from: "default" },
+  // The gold buying desk: metal sent while spot is up keeps part of the rise; spot can fall back before it settles.
+  goldSend: { rate: 0.5, label: "of the spot rise on metal past the hold is kept by sending it while spot is up", from: "default" },
   ...RETURN_RATES,
   ...GIFT_CARD_RATES,
   quoteClose: CUSTOM_FUNNEL_RATES.quoteClose,
@@ -258,6 +262,7 @@ export const MONEY_SOURCES = [
   "gift_card_nudge",
   "repair_pickup",
   "repair_late",
+  "gold_send",
 ] as const;
 export type MoneySource = (typeof MONEY_SOURCES)[number];
 
@@ -484,6 +489,11 @@ export interface MoneyListInput {
    * repair_ready already lists (the same ticket) is left to it, so it is listed once.
    */
   repairs?: RepairsForMoneyList | null;
+  /**
+   * The gold buying desk's metal past GOLD_HOLD_DAYS to send while spot is up, one entry a metal (see
+   * gold-buying-desk.ts), or null (or absent) when no purchase or settlement has come in.
+   */
+  goldBuying?: GoldForMoneyList | null;
   /**
    * The gift card desk's biggest cards unredeemed past GIFT_CARD_NUDGE_DAYS, with the rate they were valued with (see
    * gift-cards.ts), or null (or absent) when no gift card has been sold or spent.
@@ -1630,6 +1640,26 @@ export function buildMoneyList(input: MoneyListInput): MoneyList {
     }
   }
 
+  // The gold buying desk: one entry a metal and spot reading day, so one marked done stays done until the next reading.
+  // Followed by a refiner settling metal of that kind (results). Names no seller.
+  if (input.goldBuying !== undefined) seen("gold_send");
+  for (const s of input.goldBuying?.sends ?? []) {
+    drafts.push({
+      source: "gold_send",
+      key: `${s.metal}:${s.spotDay}`,
+      record: { kind: "gold_metal", id: s.metal, system: null },
+      customerRef: null,
+      why: `${s.fineGrams.toFixed(2)} g of fine ${s.metal} from ${plural(s.purchases, "purchase")} is past the hold (GOLD_HOLD_DAYS) and not yet sent, and ${s.metal} spot is up ${s.movePercent}%.`,
+      nextStep: `Check your state's hold period for secondhand goods has passed, then send the ${s.metal} to your refiner while spot is up. KaratOS sends nothing.`,
+      baseCents: s.riseCents,
+      baseLabel: `the spot rise at its payable (${s.riseFormula})`,
+      rateName: "goldSend",
+      dueAt: null,
+      words: { overdue: "", due: "", open: "no due date: send while spot is up" },
+      eventIds: s.eventIds,
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // Valuing, ranking and listing once per customer
 
@@ -1804,6 +1834,7 @@ export const MONEY_RESULT_WORDS: Readonly<Record<MoneySource, string>> = {
   gift_card_nudge: "the card redeemed, by the card or its holder",
   repair_pickup: "the repair picked up",
   repair_late: "the repair finished",
+  gold_send: "a refiner settlement of that metal",
 };
 
 /** A short phrase for each source, used when one customer has more than one. */
@@ -1847,6 +1878,7 @@ export const MONEY_SOURCE_WORDS: Readonly<Record<MoneySource, string>> = {
   gift_card_nudge: "a gift card not yet spent",
   repair_pickup: "a repair waiting for pickup with a balance due",
   repair_late: "a repair past its promised date",
+  gold_send: "metal past the hold to send while spot is up",
 };
 
 /** Where each source is read from, for the docs and the response. */
@@ -1889,6 +1921,7 @@ const READ_FROM: Readonly<Record<MoneySource, string>> = {
   return_hotspot: "the returns desk: the SKU most refunded among those with 5 or more sold in 90 days and a return rate RETURN_RATE_ALERT_PERCENT or more above the store's, one entry a week",
   repair_pickup: "the repair desk: the 5 largest balances on finished repairs waiting for pickup (RepairShopr tickets and invoices, point-of-sale exports and repair forms) that the follow-up rule hasn't raised a recommendation for and repair_ready doesn't already list, valued at the balance due",
   repair_late: "the repair desk: up to 10 open repairs more than REPAIR_LATE_GRACE_DAYS past their promised date, the most valuable first, valued at the job's value (else the average repair)",
+  gold_send: "the gold buying desk: metal bought from the public (gold_purchase.completed) GOLD_HOLD_DAYS or more ago that no refiner settlement has, when its spot is up METAL_PRICE_MOVE (5%) or more between its two latest readings; one entry a metal, valued at its fine ounces × the rise × the payable its refiners pay",
   gift_card_nudge: "the gift card desk: gift cards sold (sale.completed gift card lines, Squarespace GIFT_CARD lines) never redeemed (sale.credit_redeemed) and GIFT_CARD_NUDGE_DAYS or more old, the 10 biggest balances, valued at the balance with the spend over the card times the nudge rate",
 };
 

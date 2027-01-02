@@ -16,6 +16,7 @@ export const REPORT_IDS = [
   "audiences",
   "returns_desk",
   "repair_desk",
+  "gold_buying_desk",
   "season_plan",
   "gift_cards",
   "pairings",
@@ -102,6 +103,7 @@ export const REPORTS: Readonly<Record<ReportId, { name: string; route: string; d
   money_results: { name: "Money list results", route: "GET /v1/money-list/results", doc: "docs/money-list-results.md", settings: ["MONEY_RESULT_DAYS"] },
   audiences: { name: "Audiences", route: "GET /v1/audiences", doc: "docs/audiences.md", settings: ["AUDIENCE_COOLDOWN_DAYS"] },
   repair_desk: { name: "Repair desk", route: "GET /v1/repairs", doc: "docs/repair-desk.md", settings: ["REPAIR_LATE_GRACE_DAYS", "REPAIR_PICKUP_REMINDER_DAYS", "REPAIR_UNCLAIMED_DAYS"] },
+  gold_buying_desk: { name: "Gold buying desk", route: "GET /v1/gold-buying", doc: "docs/gold-buying-desk.md", settings: ["GOLD_HOLD_DAYS"] },
   returns_desk: { name: "Returns desk", route: "GET /v1/returns", doc: "docs/returns-desk.md", settings: ["RETURN_RATE_ALERT_PERCENT"] },
   season_plan: { name: "Season plan", route: "GET /v1/season", doc: "docs/season-plan.md", settings: ["SEASON_EVENTS", "SEASON_LEAD_DAYS", "SEASON_SHIP_DAYS"] },
   gift_cards: { name: "Gift cards", route: "GET /v1/gift-cards", doc: "docs/gift-cards.md", settings: ["GIFT_CARD_NUDGE_DAYS"] },
@@ -306,6 +308,46 @@ export function repairDeskProbe(report: ProbedRepairDesk, coverage: FeedCoverage
       }),
     ],
     valueCents: report.pickups.valueWaitingCents,
+  };
+}
+
+export interface ProbedGoldBuying {
+  purchases: { last365: { purchases: N; byMetal: readonly { metal: string; items: N; fineUnknown: N }[]; melt: { valued: N } } };
+  onHand: { expectedPayableCents: N };
+  settlements: { lots: readonly { costFrom: string | null }[] };
+}
+export function goldBuyingProbe(report: ProbedGoldBuying, coverage: FeedCoverage | undefined): ProbeResult {
+  const p = report.purchases.last365;
+  const gold = p.byMetal.find((m) => m.metal === "gold");
+  const goldItems = gold?.items ?? 0;
+  const karats = gold ? goldItems - (gold.fineUnknown ?? 0) : 0;
+  const purchases = p.purchases ?? 0;
+  const valued = p.melt.valued ?? 0;
+  const lots = report.settlements.lots;
+  const matched = lots.filter((l) => l.costFrom === "lot").length;
+  return {
+    inputs: [
+      feedInput("coverage", "the systems that send gold purchases and refiner statements", coverage),
+      input("karats", "gold items with a karat", shareOf(karats, goldItems), REPORT_READY_SHARE, {
+        pass: `${karats} of ${goldItems} gold items bought in 365 days have a karat`,
+        warn: `only ${karats} of ${goldItems} gold items bought in 365 days have a karat, so the rest have no fine grams or melt value`,
+        none: "no gold was bought in the last 365 days",
+        step: "record the karat of each gold item on the purchase",
+      }),
+      input("melt", "purchases valued at that day's spot", shareOf(valued, purchases), REPORT_READY_SHARE, {
+        pass: `${valued} of ${purchases} purchases in 365 days are set against melt`,
+        warn: `only ${valued} of ${purchases} purchases in 365 days are set against melt, so the rest aren't in the buy margin`,
+        none: "no purchase in the last 365 days",
+        step: "connect a metal price feed (Metals-API or nFusion) so each purchase day has a spot price, and record each gold item's karat",
+      }),
+      input("lots", "settled lots matched to their purchases", shareOf(matched, lots.length), REPORT_READY_SHARE, {
+        pass: `${matched} of ${lots.length} settled lots match their purchases by lot`,
+        warn: `only ${matched} of ${lots.length} settled lots match their purchases by lot, so the rest are costed at the average paid per fine gram (an estimate)`,
+        none: "no lot settled in the last 365 days",
+        step: "record the refiner lot on each purchase (the purchase's lot field), as the refiner's statement names it",
+      }),
+    ],
+    valueCents: report.onHand.expectedPayableCents,
   };
 }
 

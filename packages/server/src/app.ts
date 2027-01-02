@@ -34,6 +34,7 @@ import type { AppointmentDeskService } from "./appointment-desk.js";
 import { AudienceExportLimitError, coverAudienceSegments, type AudiencesService } from "./audiences.js";
 import type { ReturnsDeskService } from "./returns-desk.js";
 import type { RepairDeskService } from "./repair-desk.js";
+import type { GoldBuyingService } from "./gold-buying-desk.js";
 import type { GiftCardDeskService } from "./gift-cards.js";
 import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
@@ -270,6 +271,14 @@ export interface BrainAppOptions {
    * only; no ticket is changed and nothing is sent. Without it the route answers 503. See docs/repair-desk.md.
    */
   repairs?: RepairDeskService;
+  /**
+   * The gold buying desk at GET /v1/gold-buying: purchases from the public over 30, 90 and 365 days with the buy margin
+   * against melt, metal on hand not yet settled (past GOLD_HOLD_DAYS or not), settlements by lot and refiner with the
+   * realized margin and payable, compliance facts and the actions with their rules; a Gold buying section in the daily
+   * brief, the money list's gold_send entries and "what's our margin on gold buying?" in /v1/ask. Instance key only;
+   * nothing is sold, sent or paid, and no seller is named. Without it the route answers 503. See docs/gold-buying-desk.md.
+   */
+  goldBuying?: GoldBuyingService;
   /**
    * The gift card desk at GET /v1/gift-cards, a Gift cards section in the daily brief (when holiday cards are unredeemed
    * past GIFT_CARD_NUDGE_DAYS), the money list's gift_card_nudge entries, the "gift card holders yet to visit" audience
@@ -805,6 +814,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/returns$/, async () => [200, await ops.returns()]],
     // Instance key only: it is worked out from the store's own repair tickets and sales. Counts, days and dollars.
     ["GET", /^\/v1\/repairs$/, async () => [200, await ops.repairs()]],
+    // Instance key only: it is worked out from the store's own gold purchases, refiner settlements and spot prices.
+    ["GET", /^\/v1\/gold-buying$/, async () => [200, await ops.goldBuying()]],
     // Instance key only: it is worked out from the store's own sales, gift card lines and redemptions.
     ["GET", /^\/v1\/gift-cards$/, async () => [200, await ops.giftCards()]],
     // Instance key only, never the support key: an export carries customers' contact details. Each export is audited.
@@ -1004,6 +1015,7 @@ export function brainOperations(options: BrainAppOptions) {
     ...(options.priceCheck ? { priceCheckReport: () => options.priceCheck!.report() } : {}),
     ...(options.returns ? { returnsReport: () => options.returns!.report() } : {}),
     ...(options.repairs ? { repairsReport: () => options.repairs!.report() } : {}),
+    ...(options.goldBuying ? { goldBuyingReport: () => options.goldBuying!.report() } : {}),
     ...(options.giftCards ? { giftCardsReport: () => options.giftCards!.report() } : {}),
     marketingReport: () => readMarketingReturn(marketingSources()),
     productReport: () => readProductPerformance(productSources()),
@@ -1091,6 +1103,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.priceCheck ? { priceCheck: () => options.priceCheck!.brief() } : {}),
           ...(options.returns ? { returns: () => options.returns!.brief() } : {}),
           ...(options.repairs ? { repairs: () => options.repairs!.brief() } : {}),
+          ...(options.goldBuying ? { goldBuying: () => options.goldBuying!.brief() } : {}),
           ...(options.giftCards ? { giftCards: () => options.giftCards!.brief() } : {}),
           marketing: (day: string) => readBriefMarketing(marketingSources(at), day, options.marketing?.storeHours ?? options.leads?.storeHours),
           products: () => readBriefProducts(productSources(at)),
@@ -1202,6 +1215,15 @@ export function brainOperations(options: BrainAppOptions) {
      * The repair desk: open jobs, late jobs, turnaround, pickups waiting, repair revenue and repair to sale. Withheld, never
      * 0, when nothing that sends repair tickets is connected. Read-only.
      */
+    /**
+     * The gold buying desk: purchases, metal on hand, settlements, compliance facts and actions. Withheld, never 0, when
+     * nothing that feeds it is connected. Read-only.
+     */
+    async goldBuying() {
+      if (!options.goldBuying) throw new HttpError(503, "the gold buying desk isn't set up on this instance");
+      const [goldBuying, coverage] = await Promise.all([options.goldBuying.report(), feed("gold_buying")]);
+      return { goldBuying: coverReport(goldBuying, coverage, COVERAGE_ZERO_TEXT.goldBuying), ...(coverage ? { coverage } : {}) };
+    },
     async repairs() {
       if (!options.repairs) throw new HttpError(503, "the repair desk isn't set up on this instance");
       const [repairs, coverage] = await Promise.all([options.repairs.report(), feed("repairs")]);

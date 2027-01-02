@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { DepartmentModule } from "../department.js";
 import { calendarDaysSince, daysBetween, dollars, extractor, latestBySubject, recommend, signalFrom, value } from "../department.js";
 
-const FORM_8300_THRESHOLD_CENTS = 1_000_000;
+/** Form 8300's $10,000 line for cash received. The law sets it; it isn't a setting. */
+export const FORM_8300_THRESHOLD_CENTS = 1_000_000;
 const RELATED_WINDOW_MS = 24 * 3_600_000;
 /** Days of one customer's cash payments the structuring watch adds up: STRUCTURING_REVIEW_DAYS's default. The store's AML program's choice; no law sets it. */
 export const STRUCTURING_REVIEW_DAYS = 30;

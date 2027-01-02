@@ -9,6 +9,7 @@ import { priceFixRecordSides } from "./price-check.js";
 import { agedRecordSides } from "./open-to-buy.js";
 import { REPAIR_EVENT_TYPES, repairMilestones } from "./repair-desk.js";
 import { memoRecordSides } from "./memo-desk.js";
+import { readGoldSettlements } from "./gold-buying-desk.js";
 import { CV_RESULT_GRACE_DAYS, type ChannelMeasurer } from "./customer-value.js";
 import { categoryOf } from "./product-performance.js";
 import { CATEGORIES } from "./departments/inventory.js";
@@ -75,7 +76,7 @@ export const MONEY_RESULT_SIGNAL_KINDS = [
   "sale.credit_redeemed",
 ] as const;
 /** Events outcomes are read from; each keeps what is read past retention (DURABLE_FIELDS). */
-export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted", "inventory.received", "inventory.adjusted", "memo.settled", ...REPAIR_EVENT_TYPES] as const;
+export const MONEY_RESULT_EVENT_TYPES = ["order.updated", "crm.deal_updated", "review.updated", "appointment.booked", "product.updated", "inventory.counted", "inventory.received", "inventory.adjusted", "memo.settled", ...REPAIR_EVENT_TYPES, "refining.settlement_line_imported"] as const;
 
 export const MONEY_OUTCOME_KINDS = [
   "sale",
@@ -102,6 +103,7 @@ export const MONEY_OUTCOME_KINDS = [
   "repair_picked_up",
   "repair_completed",
   "memo_left",
+  "metal_settled",
 ] as const;
 export type MoneyOutcomeKind = (typeof MONEY_OUTCOME_KINDS)[number];
 
@@ -142,6 +144,8 @@ export const MONEY_OUTCOME_MONEY: Readonly<Record<MoneyOutcomeKind, MoneyResultM
   // The memo desk: a piece leaving memo, bought or sent back. No money is credited: a conversion's margin comes from its
   // later sales, and a return's cash is what isn't spent.
   memo_left: "none",
+  // The gold buying desk: a refiner settling metal, at its net (else its credit).
+  metal_settled: "collected",
 };
 
 /**
@@ -213,6 +217,8 @@ export const MONEY_RESULT_RULES: Readonly<Record<MoneySource, { outcomes: readon
   // The memo desk: a return or a conversion is followed by the piece leaving memo (its memo settled, the piece received
   // again as the store's own, or sent back to the vendor), by its SKU or its memo number.
   memo_action: { outcomes: ["memo_left"], match: "memo" },
+  // The gold buying desk: metal past the hold is followed by a refiner settlement line of that metal, by the metal.
+  gold_send: { outcomes: ["metal_settled"], match: "record" },
 };
 
 /** The key a record kind is matched by, in an outcome's keys; kinds not named here are matched by the customer. */
@@ -226,6 +232,7 @@ const RECORD_KEYS: Readonly<Record<string, string>> = {
   review: "review",
   product: "sku",
   gift_card: "gift_card",
+  gold_metal: "gold_metal",
 };
 
 // ---------------------------------------------------------------------------
@@ -440,6 +447,14 @@ export function readMoneyOutcomes(input: MoneyOutcomeInput): MoneyOutcome[] {
   for (const m of repairMilestones(repairEvents)) {
     if (m.finishedAt !== null) out.push({ kind: "repair_completed", ref: `repair_done:${m.ticketId}`, at: m.finishedAt, cents: 0, keys: [`repair_ticket:${m.ticketId}`], customers: [] });
     if (m.pickedUpAt !== null && m.system === "RepairShopr") out.push({ kind: "repair_picked_up", ref: `repair:${m.ticketId}`, at: m.pickedUpAt, cents: m.valueCents ?? 0, keys: [`repair_ticket:${m.ticketId}`], customers: [] });
+  }
+
+  // The gold buying desk: each refiner settlement line, at its net (else its credit), by its metal, when it came in.
+  const settledAt = new Map(input.events.map((e) => [e.id, Date.parse(e.occurredAt)]));
+  for (const l of readGoldSettlements(input.events)) {
+    const at = settledAt.get(l.eventId);
+    if (at === undefined || Number.isNaN(at)) continue;
+    out.push({ kind: "metal_settled", ref: `refined:${l.lineId}`, at, cents: Math.max(0, l.netKnownCents ?? l.creditCents ?? 0), keys: [`gold_metal:${l.metal}`], customers: [] });
   }
 
   // Store credit spent: the same money as its sale, so it shares the sale's id and is credited once.
