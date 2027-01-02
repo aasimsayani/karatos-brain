@@ -550,7 +550,9 @@ describe("nFusion connector", () => {
     const done = await drain(connector(mock).historicalImport({ organizationId: TEST_ORG, cursor: JSON.stringify({ since: "2026-03-01", through: "2026-09-30", next: 3 }) }));
     expect(done).toEqual([]);
     const before = Date.now();
-    const live = eventsOf(await drain(nfusionConnector({ token: TOKEN, fetch: nfusionDocMock(market("2026-01-01", "2026-12-31")).fetch, sleep: noSleep, historyDays: 1 }).historicalImport({ organizationId: TEST_ORG, cursor: null })));
+    // With no checkpoint the import reads up to today by the real clock, so the market runs to a day past it.
+    const through = new Date(before + 86_400_000).toISOString().slice(0, 10);
+    const live = eventsOf(await drain(nfusionConnector({ token: TOKEN, fetch: nfusionDocMock(market("2026-01-01", through)).fetch, sleep: noSleep, historyDays: 1 }).historicalImport({ organizationId: TEST_ORG, cursor: null })));
     expect(live).toHaveLength(4);
     expect(Date.parse(live[0]!.receivedAt)).toBeGreaterThanOrEqual(before);
   });

@@ -17,3 +17,5 @@
   days between a purchase and its lot's settlement, and listed in the support status. Gold purchases read an optional
   `lot`. Durable history keeps the purchase and settlement fields the desk reads, none of them personal. No vendor
   scope is added.
+- Fixed: an nFusion connector test read its live import up to today by the real clock from a mock market that ended
+  on 2026-12-31, so it failed from 2027-01-02 on. The mock market now runs to a day past today.
