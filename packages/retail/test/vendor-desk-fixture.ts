@@ -85,7 +85,7 @@ export function invoiceEvents(): StoredEvent[] {
   ];
 }
 
-export const sale = (day: string, sku: string, quantity = 1) => ev("sale.completed", day, { saleId: `pos:sale:${++n}`, channel: "store", lines: [{ sku, quantity, unitPriceCents: 25_000, discountCents: 0 }], totalCents: quantity * 25_000 }, "inventory_pos");
+export const sale = (day: string, sku: string, quantity = 1) => ev("sale.completed", day, { saleId: `pos:sale:${++n}`, channel: "store", lines: [{ sku, quantity, unitPriceCents: 25_000, discountCents: 0 }], totalCents: quantity * 25_000, payments: [{ method: "card", amountCents: quantity * 25_000 }] }, "inventory_pos");
 
 export function saleEvents(): StoredEvent[] {
   return [sale("2025-12-01", "O-9"), sale("2026-03-01", "R-1"), sale("2026-11-15", "R-1", 2)];
