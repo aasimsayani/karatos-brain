@@ -164,6 +164,12 @@ describe("the gold buying desk in the brief, ask, the money list and Slack", () 
     expect(JSON.stringify(brief.goldBuying)).not.toMatch(SELLER);
     const none = (await (await start()).call("GET", "/v1/brief?date=2027-01-01")).body.brief;
     expect(none.goldBuying).toBeUndefined();
+    // With refiner statements not connected, the section is withheld, not shown as 0.
+    const off = await start({ coverage: covered([]) });
+    await seed(off);
+    const withheld = (await off.call("GET", "/v1/brief?date=2027-01-01")).body.brief;
+    expect(withheld.goldBuying).toBeUndefined();
+    expect(withheld.text).not.toContain("\nGold buying\n");
   });
 
   it("answers the margin on gold buying and the refiner settlement in /v1/ask, with no seller", async () => {
@@ -201,6 +207,21 @@ describe("the gold buying desk in the brief, ask, the money list and Slack", () 
     expect(after.onHand.items.map((i: { purchaseRef: string }) => i.purchaseRef)).not.toContain("GP-1");
     const bare = (await (await start({ gold: false })).call("GET", "/v1/money-list")).body.moneyList;
     expect(bare.sources.find((s: { source: string }) => s.source === "gold_send")).toMatchObject({ available: false });
+  });
+
+  it("gives the gold_send entry a new id with a new spot reading, so one marked done comes back when spot moves again", async () => {
+    const clock = { now: new Date(NOW) };
+    const t = await start({ clock });
+    await seed(t);
+    const [first] = (await opportunities(t)).filter((o) => o.source === "gold_send");
+    expect((await t.call("POST", `/v1/money-list/${first!.id}/done`, { actor: "Sam" })).status).toBe(200);
+    clock.now = new Date(Date.parse(NOW) + DAY);
+    // Gold up 5% again on 2027-01-03: $2,200 to $2,310.
+    await t.post({ source: "metals_api", type: "metal.price_updated", occurredAt: "2027-01-03T15:00:00.000Z", payload: { metal: "gold", spotPerTroyOunceCents: 231_000 } });
+    const next = (await opportunities(t)).filter((o) => o.source === "gold_send");
+    expect(next).toHaveLength(1);
+    expect(next[0]!.id).not.toBe(first!.id);
+    expect(next[0]!.record).toMatchObject({ kind: "gold_metal", id: "gold" });
   });
 
   it("gives Slack grams, counts and dollars only, and only for a gold buying question", async () => {

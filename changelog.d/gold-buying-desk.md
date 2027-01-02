@@ -4,7 +4,7 @@
   the payment mix; metal still on hand by metal with its value at the latest spot and what the refiners would pay, the
   oldest lot and the purchases past the hold; refiner settlements by lot and refiner with the realized margin (matched
   by lot, else a fine-gram-weighted average cost labelled as an estimate), the payable share with the low-payable flag,
-  fine-weight differences and fees; compliance facts (cash near the Form 8300 threshold, missing seller id checks),
+  fine-weight differences and fees; compliance facts (cash purchases at or over the line Form 8300 uses, purchases without a verified seller ID),
   never legal advice; and four actions, each with a named rule and the evidence. Every money figure carries its
   formula, and a figure not on record is "not known", never 0. Nothing is sold, sent or paid, and no seller name or id
   is kept in the report.

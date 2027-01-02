@@ -414,3 +414,97 @@ describe("asking about gold buying", () => {
     expect(noted.text).toContain("doesn't narrow it");
   });
 });
+
+describe("the gold buying desk: the edges", () => {
+  const { records, metals } = goldEvents();
+  const buy = (id: string, day: string, items: Record<string, unknown>[], paidCents: number, extra: Record<string, unknown> = { paymentMethod: "check", sellerIdVerified: true }) =>
+    stored(`evt_edge_${id}`, "gold_purchase.completed", `${day}T16:00:00.000Z`, { purchaseId: id, items, paidCents, ...extra }, "counter");
+  const line = (id: string, payload: Record<string, unknown>) => stored(`evt_edge_${id}`, "refining.settlement_line_imported", `${payload.settledOn as string}T00:00:00.000Z`, { lineId: id, metal: "gold", fineWeightCheck: "not_checked", ...payload }, "refiner_statements");
+  const with_ = (...extra: StoredEvent[]) => buildGoldBuyingDesk({ organizationId: ORG, timeZone: TZ, now: NOW, records: read([...records, ...extra]), metals: read(metals) });
+
+  it("keeps a revised purchase at its first time", () => {
+    const gp2 = records.find((e) => e.payload.purchaseId === "GP-2")!;
+    const again = stored("evt_gb_v3", "gold_purchase.completed", "2026-12-24T16:00:00.000Z", { ...gp2.payload, paidCents: 28_000 }, "counter");
+    expect(readGoldPurchases([...records, again], TZ).find((x) => x.purchaseRef === "GP-2")!.at).toBe(Date.parse("2026-12-22T16:00:00.000Z"));
+  });
+
+  it("takes a line's net over its credit less fees, reads no negative fee and no day that isn't YYYY-MM-DD", () => {
+    const lines = readGoldSettlements([
+      line("n1", { refiner: "R", lot: "L", settledOn: "2026-12-01", fineGrams: 1, creditCents: 1_000, feeCents: 100, netCents: 850 }),
+      line("n2", { refiner: "R", lot: "L", settledOn: "2026-12-01", fineGrams: 1, creditCents: 1_000, feeCents: -1 }),
+      line("n3", { refiner: "R", lot: "L", settledOn: "+002026-11-25", fineGrams: 1, creditCents: 1_000 }),
+    ]);
+    expect(lines.map((l) => [l.lineId, l.feeCents, l.netKnownCents])).toEqual([
+      ["n1", 100, 850],
+      ["n2", null, null],
+    ]);
+  });
+
+  it("leaves a purchase out of the buy margin when any of its gold has no karat, or its melt rounds to nothing", () => {
+    const mixed = buy("GP-8", "2026-12-22", [{ metal: "gold", karat: 14, weightGrams: 10 }, { metal: "gold", weightGrams: 2 }], 20_000);
+    const tiny = buy("GP-9", "2026-12-22", [{ metal: "gold", karat: 24, weightGrams: 0.00005 }], 1);
+    const m = with_(mixed, tiny).purchases.last30.melt;
+    expect([m.valued, m.notValued, m.meltCents, m.paidCents]).toEqual([2, 4, 88_951, 59_000]);
+  });
+
+  it("lists the thin purchases largest over first", () => {
+    // GP-7 2026-12-31: 2 g 24k at 12-30's $2,200 = $141.46; 85% is $120.24; $140 paid is $19.76 over, more than GP-2's $16.72.
+    const d = with_(buy("GP-7", "2026-12-31", [{ metal: "gold", karat: 24, weightGrams: 2 }], 14_000));
+    expect(d.purchases.last30.thin.items.map((t) => [t.purchaseRef, t.overCents])).toEqual([
+      ["GP-7", 1_976],
+      ["GP-2", 1_672],
+    ]);
+  });
+
+  it("counts a seller ID not on record apart from one not verified", () => {
+    const d = with_(buy("GP-10", "2026-12-30", [{ metal: "silver", weightGrams: 10 }], 500, { paymentMethod: "cash" }));
+    expect(d.compliance.last30.unverifiedId).toEqual({ count: 1, purchaseRefs: ["GP-2"], notRecorded: 1 });
+  });
+
+  it("settles purchases naming no lot oldest first, and no more than each one holds", () => {
+    // Unmatched gold: R-7's 4 g and X-1's 3 g = 7 g. GP-2's 5 g go first, then 2 g of GP-6's 3 g: 1 g of GP-6 is left.
+    const d = with_(buy("GP-6", "2026-12-26", [{ metal: "gold", karat: 24, weightGrams: 3 }], 15_000), line("x1", { refiner: "Second Refining", lot: "X-1", settledOn: "2026-12-31", fineGrams: 3, creditCents: 20_000 }));
+    expect(d.onHand.items.filter((i) => i.metal === "gold").map((i) => [i.purchaseRef, i.fineGrams, i.allocation])).toEqual([
+      ["GP-1", 8.83, "lot"],
+      ["GP-6", 1, "oldest_first"],
+      // Nothing unmatched is left by GP-5, so nothing can have settled it.
+      ["GP-5", null, "no_lot"],
+    ]);
+  });
+
+  it("reads settlements over the last 365 days only, and a lot's fees only when every line has them", () => {
+    const old = line("o1", { refiner: "Example Refining", lot: "L-1", settledOn: "2025-12-01", fineGrams: 10, creditCents: 60_000, feeCents: 500, netCents: 59_500 });
+    const split = [line("s1", { refiner: "Second Refining", lot: "R-8", settledOn: "2026-12-31", fineGrams: 1, creditCents: 6_000, feeCents: 100 }), line("s2", { refiner: "Second Refining", lot: "R-8", settledOn: "2026-12-31", fineGrams: 1, creditCents: 6_000 })];
+    const d = with_(old, ...split);
+    expect(d.settlements.lines).toBe(4);
+    expect(d.settlements.lots.map((l) => l.lot)).not.toContain("L-1");
+    expect(d.settlements.lots.find((l) => l.lot === "R-8")).toMatchObject({ lines: 2, feeCents: null, netCents: null });
+  });
+
+  it("judges a refiner's payable only on lines with a credit, and 90% exactly is not low", () => {
+    const noCredit = line("c1", { refiner: "Example Refining", lot: "L-91", settledOn: "2026-11-25", fineGrams: 10 });
+    expect(with_(noCredit).settlements.byRefiner.find((r) => r.refiner === "Example Refining")).toMatchObject({ payableShare: 0.899, lowPayable: true, lines: 2 });
+    // 1 troy ounce at 11-24's $2,000, credited $1,800: 90.0%.
+    const even = line("e1", { refiner: "Third Refining", lot: "T-1", settledOn: "2026-11-25", fineGrams: 31.1034768, creditCents: 180_000 });
+    const third = with_(even);
+    expect(third.settlements.byRefiner.find((r) => r.refiner === "Third Refining")).toMatchObject({ payableShare: 0.9, lowPayable: false });
+    expect(third.settlements.lots.find((l) => l.lot === "T-1")).toMatchObject({ payableShare: 0.9, lowPayable: false });
+  });
+
+  it("puts no entry on the money list for a rise that rounds to nothing", () => {
+    // 0.01 g of sterling (0.00925 g fine) past the hold, silver up 5%: 0.000297 oz × $1.25 × 97% is under half a cent.
+    const bit = stored("evt_edge_s", "gold_purchase.completed", "2026-12-15T16:00:00.000Z", { purchaseId: "GP-S", items: [{ metal: "silver", weightGrams: 0.01 }], paidCents: 1, paymentMethod: "cash", sellerIdVerified: true }, "counter");
+    const silver = [stored("evt_edge_p1", "metal.price_updated", "2026-12-29T15:00:00.000Z", { metal: "silver", spotPerTroyOunceCents: 2_500 }, "metals_api"), stored("evt_edge_p2", "metal.price_updated", "2026-12-31T15:00:00.000Z", { metal: "silver", spotPerTroyOunceCents: 2_625 }, "metals_api")];
+    const d = buildGoldBuyingDesk({ organizationId: ORG, timeZone: TZ, now: NOW, records: read([bit]), metals: read(silver) });
+    expect(d.actions.find((a) => a.rule === GOLD_RULES.send)).toMatchObject({ metal: "silver", riseCents: 0 });
+    expect(goldForMoneyList(d)).toEqual({ sends: [] });
+  });
+
+  it("leaves stock and pieces questions where they were, and leads with the refiner when one is named", () => {
+    expect(asksGoldBuying("What's the buy price on the gold pieces in stock?")).toBe(false);
+    expect(asksGoldBuying("What's our buy price on scrap?")).toBe(true);
+    expect(goldFocus("Which refiner pays best?")).toBe("refiner");
+    expect(intent("Did the refiner statements sync fail?")).toBe("sync_health");
+    expect(intent("Any new leads from people buying gold?")).toBe("leads");
+  });
+});
