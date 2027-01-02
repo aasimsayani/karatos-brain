@@ -81,6 +81,8 @@ import {
   GIFT_CARD_NUDGE_DAYS_RANGE,
   REPAIR_LATE_GRACE_DAYS,
   REPAIR_LATE_GRACE_DAYS_RANGE,
+  PO_LATE_GRACE_DAYS,
+  PO_LATE_GRACE_DAYS_RANGE,
   OTB_MONTHS,
   OTB_MONTHS_RANGE,
   OTB_STOCK_TO_SALES,
@@ -377,6 +379,8 @@ export const InstanceConfigSchema = z
    */
   /** Days, 0 to 30, an open repair may run past its promised day before the repair desk calls it late. See docs/repair-desk.md. */
   REPAIR_LATE_GRACE_DAYS: z.coerce.number().int().min(REPAIR_LATE_GRACE_DAYS_RANGE.min).max(REPAIR_LATE_GRACE_DAYS_RANGE.max).default(REPAIR_LATE_GRACE_DAYS),
+  /** Days, 0 to 30, an open purchase order may run past its expected date (or the vendor's median lead time) before the vendor desk calls it late. See docs/vendor-desk.md. */
+  PO_LATE_GRACE_DAYS: z.coerce.number().int().min(PO_LATE_GRACE_DAYS_RANGE.min).max(PO_LATE_GRACE_DAYS_RANGE.max).default(PO_LATE_GRACE_DAYS),
   COVERAGE_LOOKBACK_DAYS: z.coerce.number().int().min(COVERAGE_LOOKBACK_DAYS_RANGE.min).max(COVERAGE_LOOKBACK_DAYS_RANGE.max).default(COVERAGE_LOOKBACK_DAYS),
   /** The percent of a normal day's online sales by the same time below which sales pace raises an alert, 10 to 90. */
   SALES_PACE_ALERT_PERCENT: z.coerce.number().int().min(10).max(90).default(PACE_ALERT_SHARE * 100),
@@ -687,6 +691,7 @@ export type TunableSetting =
   | "CUSTOMER_VALUE_MIN_COHORT"
   | "COVERAGE_LOOKBACK_DAYS"
   | "REPAIR_LATE_GRACE_DAYS"
+  | "PO_LATE_GRACE_DAYS"
   | RetailLimitSetting;
 
 /** STORE_GOALS for the support status: each goal's target (and a range's top under metric.high), in its unit. Settings only. */
@@ -753,6 +758,7 @@ export function instanceLimits(
     CUSTOMER_VALUE_MIN_COHORT: plain(config.CUSTOMER_VALUE_MIN_COHORT, CUSTOMER_VALUE_MIN_COHORT),
     COVERAGE_LOOKBACK_DAYS: plain(config.COVERAGE_LOOKBACK_DAYS, COVERAGE_LOOKBACK_DAYS),
     REPAIR_LATE_GRACE_DAYS: plain(config.REPAIR_LATE_GRACE_DAYS, REPAIR_LATE_GRACE_DAYS),
+    PO_LATE_GRACE_DAYS: plain(config.PO_LATE_GRACE_DAYS, PO_LATE_GRACE_DAYS),
     ...retail,
   };
 }

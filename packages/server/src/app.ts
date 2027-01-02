@@ -39,6 +39,7 @@ import type { CustomFunnelService } from "./custom-funnel.js";
 import { coverSeasonPlan, type SeasonPlanService } from "./season-plan.js";
 import { coverOpenToBuy, type OpenToBuyService } from "./open-to-buy.js";
 import { coverMemoDesk, type MemoDeskService } from "./memo-desk.js";
+import type { VendorDeskService } from "./vendor-desk.js";
 import { coverCustomerValue, type CustomerValueService } from "./customer-value.js";
 import { coverPairings, type PairingsService } from "./pairings.js";
 import { coverSiteFunnel, type SiteFunnelService } from "./site-funnel.js";
@@ -209,6 +210,16 @@ export interface BrainAppOptions {
    * key only; nothing is bought, returned or sent. Without it the route answers 503. See docs/memo-desk.md.
    */
   memo?: MemoDeskService;
+  /**
+   * The vendor desk at GET /v1/vendors: by vendor, open purchase orders at cost and the late ones (past their expected
+   * date, else the vendor's median lead time, by more than PO_LATE_GRACE_DAYS), lead time, fill rate, invoice accuracy
+   * against purchase order cost with the money over-billed, warranty statement gaps, sell-through, spend and a
+   * reliability ranking with its formula, and what to do (chase, dispute, reorder from the more reliable vendor, ask for a
+   * warranty statement); the brief's Vendors section, the money list's vendor_action entries and "which purchase orders
+   * are late?" in /v1/ask. Instance key only; nothing is ordered, disputed or sent, and no vendor is contacted. Without it
+   * the route answers 503. See docs/vendor-desk.md.
+   */
+  vendors?: VendorDeskService;
   /**
    * Customer value at GET /v1/customers/value: cohorts by the month of first purchase (cumulative revenue per customer at
    * 30 to 730 days, repeat rate, median days to the second purchase), value by acquisition channel (365-day value per
@@ -816,6 +827,8 @@ export function brainRoutes(options: BrainAppOptions): BrainRoute[] {
     ["GET", /^\/v1\/open-to-buy$/, async (_req, _params, url) => [200, await ops.openToBuy(url.searchParams.get("month"))]],
     // Instance key only: it is worked out from the store's own memo stock, sales, bookings, quotes and open to buy.
     ["GET", /^\/v1\/memo$/, async () => [200, await ops.memo()]],
+    // Instance key only: it is worked out from the store's own purchase orders, supplier invoices, receipts and sales.
+    ["GET", /^\/v1\/vendors$/, async () => [200, await ops.vendors()]],
     // Instance key only: it is worked out from the store's own customers' sales and ad spend. Counts and dollars, no names.
     ["GET", /^\/v1\/customers\/value$/, async () => [200, await ops.customerValue()]],
     // Instance key only: it is worked out from the store's own sales, catalog and stock.
@@ -981,6 +994,7 @@ export function brainOperations(options: BrainAppOptions) {
           },
         }
       : {}),
+    ...(options.vendors ? { vendorsReport: () => options.vendors!.report() } : {}),
     ...(options.memo
       ? {
           memoReport: async () => {
@@ -1083,6 +1097,7 @@ export function brainOperations(options: BrainAppOptions) {
           ...(options.season ? { season: (day: string) => options.season!.brief(day) } : {}),
           ...(options.openToBuy ? { openToBuy: (day: string) => options.openToBuy!.brief(day) } : {}),
           ...(options.memo ? { memo: () => options.memo!.brief() } : {}),
+          ...(options.vendors ? { vendors: () => options.vendors!.brief() } : {}),
           ...(options.customerValue ? { customerValue: (day: string) => options.customerValue!.brief(day) } : {}),
           ...(options.pairings ? { pairings: (day: string) => options.pairings!.brief(day) } : {}),
           ...(options.siteFunnel ? { siteFunnel: (day: string) => options.siteFunnel!.brief(day) } : {}),
@@ -1312,6 +1327,16 @@ export function brainOperations(options: BrainAppOptions) {
      * The memo desk: memo pieces, their due-back days, sell-through and what to do with each. Withheld, never 0, when
      * nothing that marks memo stock is connected; views say "not connected" when Google Analytics isn't. Read-only.
      */
+    /**
+     * The vendor desk: purchase orders, lead times, fill rates, invoice accuracy, warranty gaps, sell-through, spend and
+     * the ranking, with what to do. Withheld, never 0, when nothing that reads purchase orders or supplier invoices is
+     * connected. Read-only.
+     */
+    async vendors() {
+      if (!options.vendors) throw new HttpError(503, "the vendor desk isn't set up on this instance");
+      const [report, coverage] = await Promise.all([options.vendors.report(), feed("vendors")]);
+      return { vendors: coverReport(report, coverage, COVERAGE_ZERO_TEXT.vendors), ...(coverage ? { coverage } : {}) };
+    },
     async memo() {
       if (!options.memo) throw new HttpError(503, "the memo desk isn't set up on this instance");
       const [report, coverage, products] = await Promise.all([options.memo.report(), feed("memo"), feed("products")]);
