@@ -1,3 +1,4 @@
+import type { StoredEvent } from "@karatos/core";
 import { describe, expect, it } from "vitest";
 import {
   type WarrantyLine,
@@ -31,7 +32,7 @@ import {
   PO_LATE_GRACE_DAYS,
   VENDOR_RULES,
 } from "../src/index.js";
-import { at, ev, invoiceEvents, products, sale, saleEvents, none, NOW, orderEvents, ORG, read, TZ, vendorInput } from "./vendor-desk-fixture.js";
+import { at, ev, invoiceEvents, openToBuy, products, sale, saleEvents, none, NOW, orderEvents, ORG, read, TZ, vendorInput } from "./vendor-desk-fixture.js";
 
 const desk = (over: Parameters<typeof vendorInput>[0] = {}) => buildVendorDesk(vendorInput(over));
 const vendor = (d: ReturnType<typeof desk>, name: string) => d.vendors.find((v) => v.vendor === name)!;
@@ -376,5 +377,102 @@ describe("the vendor desk's keys and windows", () => {
   it("gives PO_LATE_GRACE_DAYS's calibration the days each late order came in past its date", () => {
     expect(vendorLatenessSample(orderEvents(), TZ, "2026-01-01T05:00:00.000Z", NOW)).toEqual([6]);
     expect(vendorLatenessSample(orderEvents(), TZ, "2026-10-22T05:00:00.000Z", NOW)).toEqual([]);
+  });
+});
+
+describe("the vendor desk's edges", () => {
+  const chain = { vendorId: "vendor:chain", vendorName: "Example Chain Co" };
+  const gem = { vendorId: "vendor:gem", vendorName: "Example Gem House" };
+  const withOrders = (...extra: StoredEvent[]) => read([...orderEvents(), ...extra]);
+
+  it("takes a grace of 0 and of 30 days, the ends of PO_LATE_GRACE_DAYS", () => {
+    expect(vendorSettings({ lateGraceDays: 0 }).lateGraceDays).toBe(0);
+    expect(vendorSettings({ lateGraceDays: 30 }).lateGraceDays).toBe(30);
+    // At 0, PO-4 (3 days before its estimated day) still isn't late.
+    expect(desk({ settings: { lateGraceDays: 0 } }).openOrders.map((o) => [o.id, o.late])).toEqual([["netsuite:purchase_order:7", true], ["PO-3", true], ["PO-4", false]]);
+  });
+
+  it("skips an order line with no units, so an invoice for it has no order cost to match", () => {
+    const d = desk({
+      orders: withOrders(
+        ev("purchase_order.created", "2026-12-01", { poId: "PO-Z", ...chain, expectedBy: "2026-12-10", totalCents: 20_000, lines: [{ sku: "C-1", quantity: 2, unitCostCents: 10_000 }, { sku: "C-2", quantity: 0, unitCostCents: 5_000 }] }),
+        ev("purchase_order.received", "2026-12-08", { poId: "PO-Z", lines: [{ sku: "C-1", quantity: 2 }] }),
+      ),
+      invoices: read([...invoiceEvents(), ev("supplier_invoice.line_imported", "2026-12-09", { lineId: "supplier:example_chain_co:invoice:INV-C2:0", supplier: "example_chain_co", documentType: "invoice", documentNumber: "INV-C2", documentDate: "2026-12-09", sku: "C-2", quantity: 1, unitCostCents: 6_000, amountCents: 6_000, diamond: "none", warrantyStatement: "none" }, "supplier_invoices")]),
+    });
+    expect(vendor(d, "Example Chain Co").invoices).toMatchObject({ lines: 2, matched: 1, unmatched: 1, overBilledCents: 0 });
+    expect(vendor(d, "Example Chain Co").fill).toMatchObject({ orderedUnits: 8, receivedUnits: 8, rate: 1 });
+  });
+
+  it("counts a receipt marked closed short, caps a line at what was ordered, and measures 365 days only", () => {
+    const d = desk({
+      orders: withOrders(
+        // Closed short, no lines.
+        ev("purchase_order.created", "2026-12-01", { poId: "PO-S", ...chain, expectedBy: "2026-12-10", totalCents: 5_000 }),
+        ev("purchase_order.received", "2026-12-05", { poId: "PO-S", closedShort: true }),
+        // 5 came for 2 ordered: the line is full, no more.
+        ev("purchase_order.created", "2026-12-02", { poId: "PO-O", ...chain, expectedBy: "2026-12-10", totalCents: 20_000, lines: [{ sku: "C-1", quantity: 2, unitCostCents: 10_000 }] }),
+        ev("purchase_order.received", "2026-12-06", { poId: "PO-O", lines: [{ sku: "C-1", quantity: 5 }] }),
+        // Ordered in 2025, late and short: outside the 365 days.
+        ev("purchase_order.created", "2025-06-01", { poId: "PO-OLD", ...chain, expectedBy: "2025-06-10", totalCents: 40_000, lines: [{ sku: "C-1", quantity: 4, unitCostCents: 10_000 }] }),
+        ev("purchase_order.received", "2025-07-01", { poId: "PO-OLD", lines: [{ sku: "C-1", quantity: 1 }] }),
+      ),
+    });
+    const c = vendor(d, "Example Chain Co");
+    // PO-5 4 of 4, PO-6 2 of 2, PO-O 2 of 2 (5 came).
+    expect(c.fill).toEqual({ judged: 3, orderedUnits: 8, receivedUnits: 8, rate: 1, received: 4, closedShort: 1 });
+    expect(c.onTime).toEqual({ judged: 4, onTime: 4, rate: 1 });
+  });
+
+  it("reads the latest version of a supplier line, and never judges a credit, which takes spend down", () => {
+    const corrected = ev("supplier_invoice.line_imported", "2026-11-13", { lineId: "supplier:Example Chain Co:invoice:INV-C1:C-1", supplier: "Example Chain Co", documentType: "invoice", documentNumber: "INV-C1", documentDate: "2026-11-12", sku: "C-1", quantity: 2, unitCostCents: 12_000, amountCents: 24_000, diamond: "none", warrantyStatement: "none" }, "supplier_invoices");
+    const credit = ev("supplier_invoice.line_imported", "2026-12-15", { lineId: "supplier:example_gem_house:invoice:CR-1:0", supplier: "example_gem_house", documentType: "invoice", documentNumber: "CR-1", documentDate: "2026-12-15", sku: "R-1", quantity: 3, unitCostCents: 1_000, amountCents: -3_000, diamond: "none", warrantyStatement: "none" }, "supplier_invoices");
+    const d = desk({ invoices: read([...invoiceEvents(), corrected, credit]) });
+    // 2 × ($120 − $100) = $40 on the corrected line.
+    expect(vendor(d, "Example Chain Co").invoices).toMatchObject({ lines: 1, over: 1, overBilledCents: 4_000 });
+    expect(vendor(d, "Example Chain Co").spend.d90.cents).toBe(24_000);
+    const g = vendor(d, "Example Gem House");
+    expect(g.invoices).toMatchObject({ lines: 4, matched: 4, under: 1 });
+    // $625 − the $30 credit.
+    expect(g.spend.d90.cents).toBe(59_500);
+  });
+
+  it("gives a piece to the vendor that supplied it last, and counts a sale read twice once", () => {
+    const moved = desk({ stock: read([ev("inventory.received", "2026-12-15", { sku: "R-1", quantity: 1, costCents: 10_000, vendorId: "pos:generic:vendor:Example Chain Co" }, "inventory_pos")]) });
+    // R-1's sales and stock are Example Chain Co's now; Example Gem House keeps R-2 (1 on hand, none sold).
+    expect(vendor(moved, "Example Gem House").sellThrough.d90).toEqual({ sold: 0, onHand: 1, rate: 0 });
+    expect(vendor(moved, "Example Chain Co").sellThrough.d90).toEqual({ sold: 2, onHand: 3, rate: 0.4 });
+    const twice = ev("sale.completed", "2026-12-20", { saleId: "pos:sale:dup", channel: "store", lines: [{ sku: "R-1", quantity: 1, unitPriceCents: 25_000, discountCents: 0 }], totalCents: 25_000 }, "inventory_pos");
+    const again = { ...twice, id: `${twice.id}-again` };
+    const d = desk({ sales: read([...saleEvents(), twice, again]) });
+    // 3 sold over 90 days, 4 on hand.
+    expect(vendor(d, "Example Gem House").sellThrough.d90).toEqual({ sold: 3, onHand: 4, rate: 0.429 });
+  });
+
+  it("ranks a tie by the shorter median lead time", () => {
+    const alpha = { vendorId: "vendor:alpha", vendorName: "Example Alpha Co" };
+    const d = desk({
+      orders: withOrders(
+        ev("purchase_order.created", "2026-11-01", { poId: "PO-A", ...alpha, expectedBy: "2026-12-01", totalCents: 100, lines: [{ sku: "A-1", quantity: 1, unitCostCents: 100 }] }),
+        ev("purchase_order.received", "2026-11-21", { poId: "PO-A", lines: [{ sku: "A-1", quantity: 1 }] }),
+      ),
+    });
+    // Both 100: Example Chain Co's median of 9 days before Example Alpha Co's 20.
+    expect(d.ranking.map((r) => [r.vendor, r.score])).toEqual([["Example Chain Co", 100], ["Example Alpha Co", 100], ["Example Gem House", 62]]);
+  });
+
+  it("places no reorder outside the budget, keeps an action's id when its money changes, and lists no chase without a value", () => {
+    const over = openToBuy() as unknown as { months: string[]; reorders: Record<string, unknown>[] };
+    const outside = desk({ openToBuy: { ...over, reorders: over.reorders.map((r) => ({ ...r, withinBudget: false })) } as never });
+    expect(outside.actions.filter((a) => a.kind === "reorder")).toEqual([]);
+    const dearer = desk({ orders: read(orderEvents().map((e) => (e.payload.poId === "PO-3" ? { ...e, payload: { ...e.payload, totalCents: 55_000 } } : e))) });
+    const chaseOf = (x: ReturnType<typeof desk>) => x.actions.find((a) => a.kind === "chase" && a.evidence[0]!.startsWith("Order PO-3"))!;
+    expect(chaseOf(dearer).valueCents).toBe(55_000);
+    expect(chaseOf(dearer).id).toBe(chaseOf(desk()).id);
+    const unpriced = desk({ orders: withOrders(ev("purchase_order.created", "2026-11-15", { poId: "PO-NV", ...gem, expectedBy: "2026-12-01" })) });
+    const chase = unpriced.actions.find((a) => a.kind === "chase" && a.evidence[0]!.startsWith("Order PO-NV"))!;
+    expect([chase.valueCents, chase.formula]).toEqual([null, null]);
+    expect(vendorsForMoneyList(unpriced)!.chases.map((a) => a.id)).not.toContain(chase.id);
+    expect(vendorsForMoneyList(unpriced)!.chases).toHaveLength(2);
   });
 });
