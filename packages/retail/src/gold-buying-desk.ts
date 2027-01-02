@@ -495,16 +495,21 @@ const citeOf = (items: readonly { eventIds: readonly string[]; system: string }[
 
 /** A purchase's melt value at its own day's spot, or null when an item's fineness or that day's spot isn't known. */
 function purchaseMelt(p: GoldPurchase, spot: Map<GoldMetal, SpotReading[]>): { cents: number; byMetal: Map<GoldMetal, number>; eventIds: string[] } | null {
+  // Fine grams by metal first, then each metal at its spot, so a purchase's melt is worked once per metal.
+  const fine = new Map<GoldMetal, number>();
+  for (const i of p.items) {
+    if (i.fineGrams === null) return null;
+    fine.set(i.metal, (fine.get(i.metal) ?? 0) + i.fineGrams);
+  }
   let cents = 0;
   const byMetal = new Map<GoldMetal, number>();
   const eventIds: string[] = [];
-  for (const i of p.items) {
-    if (i.fineGrams === null) return null;
-    const s = spotAt(spot, i.metal, p.at);
+  for (const [metal, grams] of fine) {
+    const s = spotAt(spot, metal, p.at);
     if (!s) return null;
-    const v = meltOfFine(i.fineGrams, s.cents);
+    const v = meltOfFine(grams, s.cents);
     cents += v;
-    byMetal.set(i.metal, (byMetal.get(i.metal) ?? 0) + v);
+    byMetal.set(metal, v);
     eventIds.push(s.eventId);
   }
   return { cents, byMetal, eventIds };
@@ -707,10 +712,12 @@ export function buildGoldBuyingDesk(input: GoldBuyingInput): GoldBuyingDesk {
   }
   const waiting = parcels.filter((c) => c.remaining === null || c.remaining > 1e-9);
   const ageOf = (day: string) => Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${day}T00:00:00Z`)) / DAY_MS);
+  // Each waiting item's fine grams unrounded, so the rows add up the grams themselves, not their rounded figures.
+  const rawFine = new Map<GoldOnHandItem, number | null>();
   const items: GoldOnHandItem[] = waiting.map((c) => {
     const ageDays = ageOf(c.p.day);
     const share = c.fineGrams && c.remaining !== null ? c.remaining / c.fineGrams : null;
-    return {
+    const item: GoldOnHandItem = {
       purchaseRef: c.p.purchaseRef,
       lot: c.p.lot,
       day: c.p.day,
@@ -723,17 +730,20 @@ export function buildGoldBuyingDesk(input: GoldBuyingInput): GoldBuyingDesk {
       allocation: c.allocation,
       eventIds: c.p.eventIds,
     };
+    rawFine.set(item, c.remaining);
+    return item;
   });
+  const rowFine = new Map<GoldOnHandRow, number>();
   const onHandRow = (metal: GoldMetal, of: readonly GoldOnHandItem[]): GoldOnHandRow | null => {
     const rows = of.filter((i) => i.metal === metal);
     if (!rows.length) return null;
-    const fine = rows.reduce((n, i) => n + (i.fineGrams ?? 0), 0);
+    const fine = rows.reduce((n, i) => n + (rawFine.get(i) ?? 0), 0);
     const s = today$(metal);
     const pay = payableOf(metal);
     const value = s ? meltOfFine(fine, s.spotPerTroyOunceCents) : null;
     const expected = s ? Math.round(ozOf(fine) * s.spotPerTroyOunceCents * pay.share) : null;
     const costKnown = rows.filter((i) => i.costCents !== null);
-    return {
+    const row: GoldOnHandRow = {
       metal,
       purchases: new Set(rows.map((i) => i.purchaseRef)).size,
       fineGrams: round2(fine),
@@ -751,6 +761,8 @@ export function buildGoldBuyingDesk(input: GoldBuyingInput): GoldBuyingDesk {
         ? `${gramsText(fine)} fine ÷ ${TROY_OUNCE_GRAMS} = ${ozText(fine)} × ${dollars(s.spotPerTroyOunceCents)} spot = ${dollars(value!)}; × ${pctText(pay.share)} payable (${pay.from === "refiners" ? "the store's refiners over 365 days" : "a planning rate: no settlement to judge by"}) = ${dollars(expected!)}`
         : null,
     };
+    rowFine.set(row, fine);
+    return row;
   };
   const byMetal = GOLD_METALS.flatMap((m) => {
     const r = onHandRow(m, items);
@@ -885,7 +897,7 @@ export function buildGoldBuyingDesk(input: GoldBuyingInput): GoldBuyingDesk {
     const s = spotRows.find((x) => x.metal === row.metal);
     if (!s || !s.current || s.move === null || s.move <= 0 || s.previousCents === null || row.fineGrams <= 0) continue;
     const of = past.filter((i) => i.metal === row.metal && i.fineGrams !== null && i.fineGrams > 0);
-    const rise = Math.round(ozOf(row.fineGrams) * (s.spotPerTroyOunceCents - s.previousCents) * row.payableShare);
+    const rise = Math.round(ozOf(rowFine.get(row)!) * (s.spotPerTroyOunceCents - s.previousCents) * row.payableShare);
     actions.push({
       rule: GOLD_RULES.send,
       metal: row.metal,
@@ -1074,7 +1086,7 @@ function goldBuyingText(d: Omit<GoldBuyingDesk, "text">): string {
   }
   if (d.settlements.lots.length) {
     lines.push(`Settlements, last ${d.settlements.days} days:`);
-    for (const r of d.settlements.byRefiner) lines.push(`- ${r.refiner}: ${plural(r.lots, "lot")}, ${gramsText(r.fineGrams)} fine, payable ${share(r.payableShare)}${r.lowPayable ? " (low)" : ""}, fees ${dollars(r.feeCents)}${r.feeUnknown ? ` (${r.feeUnknown} not known)` : ""}, margin ${r.formula ?? "not known"}${r.differs ? `; ${plural(r.differs, "line")} with a fine weight that differs (${gramsText(r.shortFineGrams)} short)` : ""}.`);
+    for (const r of d.settlements.byRefiner) lines.push(`- ${r.refiner}: ${plural(r.lots, "lot")}, ${gramsText(r.fineGrams)} fine, payable ${share(r.payableShare)}${r.lowPayable ? " (low)" : ""}, fees ${dollars(r.feeCents)}${r.feeUnknown ? ` (${r.feeUnknown} not known)` : ""}, margin ${money(r.marginCents)}${r.formula ? ` (${r.formula})` : ""}${r.differs ? `; ${plural(r.differs, "line")} with a fine weight that differs (${gramsText(r.shortFineGrams)} short)` : ""}.`);
     for (const l of d.settlements.lots.slice(0, GOLD_TEXT_SHOWN)) lines.push(`  Lot ${l.lot} (${l.refiner}, ${l.settledOn}): ${l.formula ?? "margin not known"}.`);
   }
   const c = d.compliance.last365;
@@ -1141,6 +1153,10 @@ const GOLD_ASK_PHRASES = [
   "silver we bought",
   "metal we bought",
   "gold purchases",
+  "gold have we bought",
+  "silver have we bought",
+  "gold did we buy",
+  "silver did we buy",
   "gold purchase",
   "silver purchases",
   "buy margin",
@@ -1217,7 +1233,7 @@ export function goldBuyingAnswerText(d: GoldBuyingDesk, question: string): strin
   const focus = goldFocus(question);
   if (focus === "refiner") {
     const head = d.settlements.byRefiner.length
-      ? d.settlements.byRefiner.map((r) => `${r.refiner}: ${plural(r.lots, "lot")}, payable ${share(r.payableShare)}${r.lowPayable ? " (under 90%: get a second quote)" : ""}, fees ${dollars(r.feeCents)}, margin ${r.formula ?? "not known"}.`)
+      ? d.settlements.byRefiner.map((r) => `${r.refiner}: ${plural(r.lots, "lot")}, payable ${share(r.payableShare)}${r.lowPayable ? " (under 90%: get a second quote)" : ""}, fees ${dollars(r.feeCents)}, margin ${money(r.marginCents)}${r.formula ? ` (${r.formula})` : ""}.`)
       : ["No refiner settlement in the last 365 days."];
     return [...head, goldBuyingLine(d)].join("\n") + tail;
   }

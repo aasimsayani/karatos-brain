@@ -196,7 +196,7 @@ export const DURABLE_FIELDS: KeepPolicy = {
   // seller's ID was verified and its refiner lot. Never the seller's id or an item's description.
   "gold_purchase.completed": ["purchaseId", { field: "items", fields: ["metal", "karat", "weightGrams"] }, "paidCents", "paymentMethod", "sellerIdVerified", "lot"],
   // The gold buying desk: a refiner settlement line's refiner, lot, day, metal, fine weight, money and fine-weight check.
-  "refining.settlement_line_imported": ["lineId", "refiner", "lot", "settledOn", "metal", "fineGrams", "fineTroyOunces", "pricePerTroyOunceCents", "creditCents", "feeCents", "netCents", "fineWeightCheck", "expectedFineGrams"],
+  "refining.settlement_line_imported": ["lineId", "refiner", "lot", "settledOn", "metal", "fineGrams", "creditCents", "feeCents", "netCents", "fineWeightCheck", "expectedFineGrams"],
   "bench_job.opened": ["jobId", "metal"],
   "bench_job.stage_recorded": ["stage", "laborMinutes", "jeweler", "qcResult", "failedStage"],
   "payout.updated": ["payoutId", "amountCents", "status"],

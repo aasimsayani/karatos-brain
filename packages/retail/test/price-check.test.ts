@@ -323,6 +323,6 @@ describe("asking for the price check", () => {
   it("keeps the metals department's questions and the others where they were", () => {
     expect(
       ["What's the gold price?", "Any metal findings?", "Is the metals sync working?", "Is the Metals-API connector syncing?", "How did the refiner settlement go?", "What gold pieces sold yesterday?", "Which gold pieces are low on stock?", "Any recommendations for metals?", "What's our margin on gold buying?", "Are we paying too much for scrap gold?", "What should we do today to make money?", "What sells with this pendant?", "Is the price check syncing?", "Any underpriced leads?"].map(intent),
-    ).toEqual(["unsupported", "open_recommendations", "sync_health", "sync_health", "payouts", "sales", "stock", "open_recommendations", "unsupported", "unsupported", "money_list", "pairings", "sync_health", "leads"]);
+    ).toEqual(["unsupported", "open_recommendations", "sync_health", "sync_health", "gold_buying", "sales", "stock", "open_recommendations", "gold_buying", "gold_buying", "money_list", "pairings", "sync_health", "leads"]);
   });
 });
