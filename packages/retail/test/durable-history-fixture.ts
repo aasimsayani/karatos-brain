@@ -534,5 +534,19 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("supplier_invoices", "memo.received", ago(60), { memoId: "MM-2", vendorId: "Example Memo Co", sku: "MEMO-EAR", costCents: 30_000, dueBack: addDays(TODAY, 40) });
   push("supplier_invoices", "memo.received", ago(150), { memoId: "MM-3", vendorId: "Example Memo Co", sku: "MEMO-BAND", costCents: 15_000, dueBack: addDays(TODAY, -60) });
   push("supplier_invoices", "memo.settled", ago(60), { memoId: "MM-3", outcome: "returned", note: "sent back by courier" });
+  // ---------------------------------------------------------------------------
+  // The gold buying desk: purchases from the public (a seller id and item descriptions that retention clears), two
+  // refiner lots (one named by its purchases, one not) and silver spot beside the gold above.
+  for (const d of [30, 20, 3]) push("metals_api", "metal.price_updated", ago(d), { metal: "silver", spotPerTroyOunceCents: 2_500 + d, quote: "close" });
+  const goldBuy = (d: number, id: string, items: Record<string, unknown>[], paidCents: number, paymentMethod: string, sellerIdVerified: boolean, lot?: string) =>
+    push("counter", "gold_purchase.completed", ago(d), { purchaseId: id, sellerId: `seller-${id}`, items, paidCents, paymentMethod, sellerIdVerified, ...(lot ? { lot } : {}) });
+  goldBuy(200, "GB-1", [{ description: "Old chain", metal: "gold", karat: 14, weightGrams: 20 }], 40_000, "cash", true, "LOT-A");
+  goldBuy(150, "GB-2", [{ description: "Class ring", metal: "gold", karat: 10, weightGrams: 12 }, { description: "Spoons", metal: "silver", weightGrams: 90 }], 30_000, "check", false);
+  goldBuy(40, "GB-3", [{ description: "Bar", metal: "gold", karat: 24, weightGrams: 50 }], 1_050_000, "cash", true, "LOT-B");
+  goldBuy(25, "GB-4", [{ description: "Earrings", metal: "gold", karat: 18, weightGrams: 6 }], 20_000, "transfer", true);
+  goldBuy(2, "GB-5", [{ description: "Scrap", metal: "gold", weightGrams: 4 }], 9_000, "cash", true);
+  push("refiner_statements", "refining.settlement_line_imported", ago(180), { lineId: "rs-1", refiner: "Example Refining", lot: "LOT-A", settledOn: localDay(NOW_MS - 180 * DAY), metal: "gold", fineGrams: 11.6, fineTroyOunces: 0.373, creditCents: 74_000, feeCents: 1_500, netCents: 72_000, fineWeightCheck: "differs", expectedFineGrams: 11.67, description: "Lot A melt" });
+  push("refiner_statements", "refining.settlement_line_imported", ago(12), { lineId: "rs-2", refiner: "Second Refining", lot: "R-77", settledOn: localDay(NOW_MS - 12 * DAY), metal: "gold", fineGrams: 5, fineTroyOunces: 0.161, creditCents: 32_000, fineWeightCheck: "matches" });
+  push("refiner_statements", "refining.settlement_line_imported", ago(12), { lineId: "rs-3", refiner: "Second Refining", lot: "R-77", settledOn: localDay(NOW_MS - 12 * DAY), metal: "silver", fineGrams: 40, fineTroyOunces: 1.286, creditCents: 3_000, feeCents: 200, fineWeightCheck: "not_checked" });
   return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || a.type.localeCompare(b.type));
 }

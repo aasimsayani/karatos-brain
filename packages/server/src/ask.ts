@@ -35,6 +35,7 @@ import {
   type PriceCheck,
   type ReturnsDesk,
   type RepairDesk,
+  type GoldBuyingDesk,
   type GiftCardDesk,
   type MoneyResults,
   type YearReview,
@@ -96,6 +97,8 @@ export interface AskSources extends BriefSources {
   returnsReport?: () => Promise<ReturnsDesk>;
   /** The repair desk as of now, for "how are repairs?" and "what repairs are late?". Absent: the answer says there is none. */
   repairsReport?: () => Promise<RepairDesk>;
+  /** The gold buying desk as of now, for "what's our margin on gold buying?". Absent: the answer says there is none. */
+  goldBuyingReport?: () => Promise<GoldBuyingDesk>;
   /** The gift card desk as of now, for "how are gift cards doing?". Absent: the answer says there is none. */
   giftCardsReport?: () => Promise<GiftCardDesk>;
   /** Money list results as of now, for "what did the money list bring in?". Absent: the answer says there are none. */
@@ -181,6 +184,10 @@ export async function readAnswer(sources: AskSources, question: string): Promise
   if (intent === "appointments") {
     const appointments = sources.appointmentReport ? await sources.appointmentReport() : undefined;
     return answerQuestion(question, route, { ...data, ...(appointments ? { appointments } : {}) });
+  }
+  if (intent === "gold_buying") {
+    const goldBuying = sources.goldBuyingReport ? await sources.goldBuyingReport() : undefined;
+    return answerQuestion(question, route, { ...data, ...(goldBuying ? { goldBuying } : {}) });
   }
   if (intent === "repairs") {
     const repairs = sources.repairsReport ? await sources.repairsReport() : undefined;

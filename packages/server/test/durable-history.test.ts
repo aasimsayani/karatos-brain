@@ -26,6 +26,8 @@ import {
   createReturnsDesk,
   createRepairDesk,
   repairDeskProbe,
+  createGoldBuyingDesk,
+  goldBuyingProbe,
   createGiftCardDesk,
   createReviewDesk,
   instanceDepartments,
@@ -106,7 +108,7 @@ function viewSpecs(): ViewSpec[] {
 const RESULT_MARK_DAYS = [75, 45, 20];
 const BRIEF_DAYS = ["2026-12-17", "2026-11-03", "2026-10-15", "2026-09-01"];
 const PACE_DAYS = ["2026-12-18", "2026-12-10", "2026-11-12", "2026-10-01"];
-const QUESTIONS = ["How are gift cards doing?", "How much gift card balance is outstanding?", "How are returns?", "How are repairs?", "What repairs are late?", "Why is this ring coming back?", "Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
+const QUESTIONS = ["How are gift cards doing?", "How much gift card balance is outstanding?", "How are returns?", "How are repairs?", "What repairs are late?", "What's our margin on gold buying?", "How did the refiner settlement go?", "Why is this ring coming back?", "Who should we email?", "How were sales last month?", "Sales in the last 90 days", "How are we pacing today?", "Which marketing brings in sales?", "Which products should we push?", "Sales on 2026-10-02", "How are our reviews?", "What's not on the website?", "How do consultations convert?", "Who's coming in on Sunday?"];
 
 /**
  * Every desk a report group may need, built over one store on the history's clock. Building is cheap; nothing is
@@ -155,6 +157,9 @@ function desks(memory: MemoryStore) {
   // The repair desk reads two years of repair tickets, their status changes and invoices (never an item's description or
   // a note) and sales, raw, besides the identity signals and the follow-up rule's recent recommendations.
   const repairDesk = createRepairDesk(sources);
+  // The gold buying desk reads two years of purchases from the public (items, amounts, payment method, ID verified and
+  // lot; never the seller or an item's description), refiner settlement lines and spot prices, raw.
+  const goldBuying = createGoldBuyingDesk(sources);
   // Open to buy reads 460 days of sales, the catalog and stock (with Cin7 Core's on-order counts by bin and batch),
   // supplier invoice lines and purchase orders, raw, with product performance's restocks, the season plan and pairings'
   // partners out for its reorders.
@@ -177,7 +182,7 @@ function desks(memory: MemoryStore) {
   // lines (the supplier, the document, its purchase order, the diamond kind and warranty statement) and receipts, a year
   // of sales, raw, with every piece of product performance, the memo desk and open to buy.
   const vendorDesk = createVendorDesk({ ...sources, products: () => readProductPerformance(sources, { piecesShown: Number.MAX_SAFE_INTEGER }), memo: () => memoDesk.report(), openToBuy: () => openToBuy.report() });
-  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, repairDesk, openToBuy, openToBuyMonthly, customerValue, customerValueMonthly, memoDesk, vendorDesk };
+  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, repairDesk, goldBuying, openToBuy, openToBuyMonthly, customerValue, customerValueMonthly, memoDesk, vendorDesk };
 }
 
 /** One report, or a few worked out together: its outputs, by key, as JSON, from a store, reading it only through `memory`. */
@@ -324,6 +329,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
     return { coverage: json(await coverage()), "store goals covered": json(await goals.report()) };
   }),
   group("returns desk", async (d) => ({ "returns desk": json(await d.returnsDesk.report()), "returns brief": json(await d.returnsDesk.brief()) })),
+  group("gold buying desk", async (d) => ({ "gold buying desk": json(await d.goldBuying.report()), "gold buying brief": json(await d.goldBuying.brief()), "gold buying money list": json(await d.goldBuying.forMoneyList()), "gold hold sample": json(await d.goldBuying.holdDays("2026-01-01T00:00:00.000Z", NOW)) })),
   group("repair desk", async (d) => ({ "repair desk": json(await d.repairDesk.report()), "repair brief": json(await d.repairDesk.brief()), "repair money list": json(await d.repairDesk.forMoneyList()) })),
   group("money list", async (d, memory) => ({
     "money list": json(
@@ -343,6 +349,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
         pairings: () => d.pairings.forMoneyList(),
         returns: () => d.returnsDesk.forMoneyList(),
         repairs: () => d.repairDesk.forMoneyList(),
+        goldBuying: () => d.goldBuying.forMoneyList(),
         giftCards: () => d.giftCards.forMoneyList(),
         siteFunnel: async () => siteFunnelForMoneyList(await d.funnelReport()),
         priceCheck: async () => priceCheckForMoneyList(await d.prices()),
@@ -402,6 +409,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
   // website funnel's steps and the returns desk's reasons), with no coverage reader, as on an instance without one.
   group("report readiness", async (d) => {
     const [prices, audiences, otb, cv, funnel, returns, repairs, memo, vendors] = await Promise.all([d.prices(), d.audiences.report(), d.openToBuy.report(null), d.customerValue.report(), d.funnelReport(), d.returnsDesk.report(), d.repairDesk.report(), d.memoDesk.report(), d.vendorDesk.report()]);
+    const gold = await d.goldBuying.report();
     const probes = {
       price_check: priceCheckProbe(prices, undefined, undefined),
       product_details: productDetailsProbe(prices, undefined),
@@ -411,15 +419,16 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       website_funnel: siteFunnelProbe(funnel, undefined),
       returns_desk: returnsProbe(returns, undefined),
       repair_desk: repairDeskProbe(repairs, undefined),
+      gold_buying_desk: goldBuyingProbe(gold, undefined),
       memo_desk: memoDeskProbe(memo, undefined),
       vendor_desk: vendorDeskProbe(vendors, undefined),
     };
     return { "report readiness": json(Object.entries(probes).map(([id, p]) => [id, p.valueCents, p.inputs.map((i) => [i.id, i.status, i.knownShare])])) };
   }),
-  ...BRIEF_DAYS.map((day) => group(`brief ${day}`, async (d) => ({ [`brief ${day}`]: json(await readDailyBrief({ ...d.sources, returns: () => d.returnsDesk.brief(), repairs: () => d.repairDesk.brief(), giftCards: () => d.giftCards.brief(), memo: () => d.memoDesk.brief(), vendors: () => d.vendorDesk.brief() }, day)) }))),
+  ...BRIEF_DAYS.map((day) => group(`brief ${day}`, async (d) => ({ [`brief ${day}`]: json(await readDailyBrief({ ...d.sources, returns: () => d.returnsDesk.brief(), repairs: () => d.repairDesk.brief(), goldBuying: () => d.goldBuying.brief(), giftCards: () => d.giftCards.brief(), memo: () => d.memoDesk.brief(), vendors: () => d.vendorDesk.brief() }, day)) }))),
   ...QUESTIONS.map((q) =>
     group(`ask ${q}`, async (d) => ({
-      [`ask ${q}`]: json(await readAnswer({ ...d.sources, reviewDeskReport: () => d.desk.report(), appointmentReport: () => d.appointments.report(), audienceReport: () => d.audiences.report(), returnsReport: () => d.returnsDesk.report(), repairsReport: () => d.repairDesk.report(), giftCardsReport: () => d.giftCards.report() }, q)),
+      [`ask ${q}`]: json(await readAnswer({ ...d.sources, reviewDeskReport: () => d.desk.report(), appointmentReport: () => d.appointments.report(), audienceReport: () => d.audiences.report(), returnsReport: () => d.returnsDesk.report(), repairsReport: () => d.repairDesk.report(), goldBuyingReport: () => d.goldBuying.report(), giftCardsReport: () => d.giftCards.report() }, q)),
     })),
   ),
   ...viewSpecs().map((spec) =>

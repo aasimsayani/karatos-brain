@@ -20,6 +20,7 @@ import { GIFT_CARD_ORDER_TYPES, GIFT_CARD_SALE_TYPES } from "./gift-cards.js";
 import { YEAR_REVIEW_EVENT_TYPES } from "./year-review.js";
 import { CV_AD_TYPES, CV_SALE_TYPES } from "./customer-value.js";
 import { REPAIR_EVENT_TYPES, REPAIR_SALE_TYPES } from "./repair-desk.js";
+import { GOLD_EVENT_TYPES, GOLD_METAL_TYPES } from "./gold-buying-desk.js";
 import { VENDOR_INVOICE_TYPES, VENDOR_ORDER_TYPES, VENDOR_SALE_TYPES, VENDOR_STOCK_TYPES } from "./vendor-desk.js";
 import { MEMO_APPOINTMENT_TYPES, MEMO_SALE_TYPES, MEMO_STOCK_TYPES, MEMO_TYPES } from "./memo-desk.js";
 
@@ -51,10 +52,12 @@ import { MEMO_APPOINTMENT_TYPES, MEMO_SALE_TYPES, MEMO_STOCK_TYPES, MEMO_TYPES }
  * entry marked done up to 240 days ago can be credited with (orders paid, deals
  * won, reviews written and answered, new bookings, listings live and stock, memo pieces bought or sent back), and the
  * memo desk two years of memo stock (receipts marked on memo with their vendor, memo and due-back dates, memo lines and
- * settlements, returns to vendors), sales and the SKUs a booking names, and the vendor desk two years of purchase orders
- * (the vendor, a business; its expected date, total and lines; each receipt's lines and whether it closed short),
- * supplier invoice and memo lines (the supplier, the document, the SKU, units and cost, the diamond kind and warranty
- * statement) and receipts naming their vendor, and a year of sales.
+ * settlements, returns to vendors), sales and the SKUs a booking names, the gold buying desk two years of purchases
+ * from the public (each item's metal, karat and weight, what was paid and how, whether the seller's ID was verified and
+ * the refiner lot; never the seller or an item's description), refiner settlement lines and spot prices, and the vendor
+ * desk two years of purchase orders (the vendor, a business; its expected date, total and lines; each receipt's lines and
+ * whether it closed short), supplier invoice and memo lines (the supplier, the document, the SKU, units and cost, the
+ * diamond kind and warranty statement) and receipts naming their vendor, and a year of sales.
  *
  * For each event type one of them reads, only the fields it reads are kept:
  * amounts, quantities, SKUs, channels, states, dates, record ids, catalog and
@@ -197,6 +200,11 @@ export const DURABLE_FIELDS: KeepPolicy = {
   // invoices (the ticket, amounts and whether paid). Never a subject, comment, note or customer detail.
   "repair.ticket_updated": ["ticketId", "number", "status", "customerId", "openedAt", "dueDate", "problemType"],
   "repair.invoice_updated": ["ticketId", "subtotalCents", "totalCents", "paid", "verifiedPaid", "techMarkedPaid"],
+  // The gold buying desk: a purchase's reference, items (metal, karat, weight), amount, payment method, whether the
+  // seller's ID was verified and its refiner lot. Never the seller's id or an item's description.
+  "gold_purchase.completed": ["purchaseId", { field: "items", fields: ["metal", "karat", "weightGrams"] }, "paidCents", "paymentMethod", "sellerIdVerified", "lot"],
+  // The gold buying desk: a refiner settlement line's refiner, lot, day, metal, fine weight, money and fine-weight check.
+  "refining.settlement_line_imported": ["lineId", "refiner", "lot", "settledOn", "metal", "fineGrams", "creditCents", "feeCents", "netCents", "fineWeightCheck", "expectedFineGrams"],
   "bench_job.opened": ["jobId", "metal"],
   "bench_job.stage_recorded": ["stage", "laborMinutes", "jeweler", "qcResult", "failedStage"],
   "payout.updated": ["payoutId", "amountCents", "status"],
@@ -292,6 +300,8 @@ export const DURABLE_REPORT_TYPES: readonly string[] = [
     ...MEMO_TYPES,
     ...MEMO_SALE_TYPES,
     ...MEMO_APPOINTMENT_TYPES,
+    ...GOLD_EVENT_TYPES,
+    ...GOLD_METAL_TYPES,
     ...VENDOR_ORDER_TYPES,
     ...VENDOR_INVOICE_TYPES,
     ...VENDOR_STOCK_TYPES,

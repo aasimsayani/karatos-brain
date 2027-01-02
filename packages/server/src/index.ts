@@ -54,6 +54,7 @@ export * from "./vendor-desk.js";
 export * from "./customer-value.js";
 export * from "./returns-desk.js";
 export * from "./repair-desk.js";
+export * from "./gold-buying-desk.js";
 export * from "./gift-cards.js";
 export * from "./agent-checkins.js";
 export * from "./coverage.js";

@@ -81,6 +81,8 @@ import {
   GIFT_CARD_NUDGE_DAYS,
   REPAIR_LATE_GRACE_DAYS,
   REPAIR_LATE_GRACE_DAYS_RANGE,
+  GOLD_HOLD_DAYS,
+  GOLD_HOLD_DAYS_RANGE,
   PO_LATE_GRACE_DAYS,
   PO_LATE_GRACE_DAYS_RANGE,
   GIFT_CARD_NUDGE_DAYS_RANGE,
@@ -158,6 +160,7 @@ export const CALIBRATED_SETTINGS = [
   "OTB_MONTHS",
   "CUSTOMER_VALUE_MIN_COHORT",
   "REPAIR_LATE_GRACE_DAYS",
+  "GOLD_HOLD_DAYS",
   "PO_LATE_GRACE_DAYS",
   "MEMO_TERM_DAYS",
 ] as const;
@@ -252,6 +255,10 @@ export interface ThresholdSettings {
   returnRateAlertPercent?: number;
   /** GIFT_CARD_NUDGE_DAYS. Absent: 30. */
   giftCardNudgeDays?: number;
+  /** GOLD_HOLD_DAYS. Absent: 10. */
+  goldHoldDays?: number;
+  /** Days each purchase made in [from, to) that names its lot was held until a refiner settled it (see gold-buying-desk.ts goldHoldSample). Absent: none. */
+  goldHeld?: (from: string, to: string) => Promise<readonly number[]>;
   /** REPAIR_LATE_GRACE_DAYS. Absent: 0. */
   repairLateGraceDays?: number;
   /** Days past its promised day each repair finished late in [from, to) came in (see repair-desk.ts repairLatenessSample). Absent: none. */
@@ -865,6 +872,8 @@ export interface ThresholdInput {
   costEvents?: readonly StoredEvent[];
   /** Days from sale to first redemption of each gift card sold in the period and matched to its redemption, for GIFT_CARD_NUDGE_DAYS. Absent: none. */
   giftCardDays?: readonly number[];
+  /** Days each purchase in the period that names its lot was held until settled, for GOLD_HOLD_DAYS. Absent: none. */
+  goldHeld?: readonly number[];
   /** Days past its promised day each repair finished late in the period came in, for REPAIR_LATE_GRACE_DAYS. Absent: none. */
   repairLateness?: readonly number[];
   /** Days past its expected date each purchase order received late in the period came in, for PO_LATE_GRACE_DAYS. Absent: none. */
@@ -1534,6 +1543,26 @@ export function suggestThresholds(input: ThresholdInput): ThresholdReport {
     }),
   );
 
+  // The gold buying desk's hold: how long the store's own metal waited before a refiner settled it. The hold is the
+  // state's to set; the suggestion only says what the store already does: nine in ten lots were held at least this long.
+  const held = [...(input.goldHeld ?? [])];
+  suggestions.push(
+    suggestion({
+      setting: "GOLD_HOLD_DAYS",
+      unit: "days",
+      current: settings.goldHoldDays ?? GOLD_HOLD_DAYS,
+      sample: held,
+      judged: held,
+      tail: "low",
+      raises: (days, hold) => days < hold,
+      suggest: (p10) => clamp(Math.floor(p10), GOLD_HOLD_DAYS_RANGE),
+      shown: (n) => Math.round(n * 10) / 10,
+      what: "purchases a refiner settled before the hold had passed",
+      basis: `Whole days from each purchase that names its refiner lot to the day a refiner settled that lot; a suggestion is the ${THRESHOLD_LOW_PERCENTILE * 100}th percentile, rounded down, from ${GOLD_HOLD_DAYS_RANGE.min} to ${GOLD_HOLD_DAYS_RANGE.max} days: what the store already holds nine in ten lots for. Your state's hold period for secondhand goods comes first; never set it shorter than that.`,
+      tooFew: "purchases with a lot a refiner settled",
+    }),
+  );
+
   // The vendor desk's grace: how late the store's late purchase orders run. A grace as long as most of them would hide the
   // orders worth chasing, so the suggestion sits under the short tail: nine in ten late orders are still flagged.
   const poLateness = [...(input.poLateness ?? [])];
@@ -1627,6 +1656,7 @@ export async function readThresholdSuggestions(
     returnEvents: returns.filter((e) => e.organizationId === organizationId),
     costEvents: costs.filter((e) => e.organizationId === organizationId),
     repairLateness: settings.repairLateness ? await settings.repairLateness(period.from, period.to) : [],
+    goldHeld: settings.goldHeld ? await settings.goldHeld(period.from, period.to) : [],
     poLateness: settings.poLateness ? await settings.poLateness(period.from, period.to) : [],
     giftCardDays: daysToFirstRedemption(giftCardSales.filter((e) => e.organizationId === organizationId), own(giftCardSignals), period.from, new Date(Date.parse(period.to) + 1).toISOString(), now, timeZone),
     moneyResultLags: settings.moneyResultLags ? await settings.moneyResultLags(period.from, period.to) : [],
