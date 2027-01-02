@@ -11,13 +11,29 @@ const MemoReceived = z.object({
   dueBack: z.iso.date(),
 });
 const MemoSettled = z.object({ memoId: z.string().min(1), outcome: z.enum(["returned", "purchased"]) });
+/** A purchase order's line, for the vendor desk's fill rate and invoice check: the piece, the units ordered and their cost. */
+const PurchaseOrderLine = z.object({
+  sku: z.string().min(1),
+  quantity: z.number().int().positive(),
+  unitCostCents: z.number().int().nonnegative().optional(),
+  category: z.string().min(1).optional(),
+});
 const PurchaseOrderCreated = z.object({
   poId: z.string().min(1),
   vendorId: z.string().min(1),
-  expectedBy: z.iso.date(),
+  /** The vendor's business name, when the system gives one apart from its id. */
+  vendorName: z.string().min(1).optional(),
+  /** When the vendor said it would arrive. Without one, the vendor desk judges it by the vendor's usual lead time. */
+  expectedBy: z.iso.date().optional(),
   totalCents: z.number().int().nonnegative(),
+  lines: z.array(PurchaseOrderLine).optional(),
 });
-const PurchaseOrderReceived = z.object({ poId: z.string().min(1) });
+/** A receipt against a purchase order: it closes the order. Its lines are the units that came; closedShort says the rest won't. */
+const PurchaseOrderReceived = z.object({
+  poId: z.string().min(1),
+  lines: z.array(z.object({ sku: z.string().min(1), quantity: z.number().int().nonnegative() })).optional(),
+  closedShort: z.boolean().optional(),
+});
 /** A line of a supplier's invoice or memo, with what its document says about where its diamonds came from. */
 const SupplierLineImported = z.object({
   lineId: z.string().min(1),
@@ -31,6 +47,8 @@ const SupplierLineImported = z.object({
   quantity: z.number().int().positive().optional(),
   unitCostCents: z.number().int().nonnegative().optional(),
   amountCents: z.number().int(),
+  /** The purchase order the line bills, when the document names it; the vendor desk otherwise matches by vendor and SKU. */
+  poId: z.string().min(1).optional(),
   due: z.iso.date().optional(),
   terms: z.string().min(1).optional(),
   diamond: z.enum(["natural", "lab_grown", "none"]),
@@ -175,6 +193,8 @@ export const buying: DepartmentModule = {
         return [...latestBySubject(signals, ["po.open"]).entries()].flatMap(([key, s]) => {
           if (received.has(key)) return [];
           const po = value<PurchaseOrder>(s);
+          // With no expected date, the vendor desk judges it by the vendor's lead time (see vendor-desk.ts).
+          if (!po.expectedBy) return [];
           const late = calendarDaysSince(po.expectedBy, now);
           if (late <= 0) return [];
           return [

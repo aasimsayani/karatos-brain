@@ -16,6 +16,7 @@ Each source has one kind of outcome, matched by customer identity, or by the rec
 | `repair_ready` | The repair picked up | The repair ticket | Collected: the repair estimate |
 | `repair_pickup` | The repair picked up: a POS status of picked up, or a finished RepairShopr ticket whose invoice is paid | The repair ticket | Collected: the job's value (its estimate, or its invoice before tax) |
 | `repair_late` | The repair finished: its ticket first ready or picked up | The repair ticket | None: the job finishing keeps the customer, and its money counts when it is picked up |
+| `vendor_action` | A chase: the order received (`purchase_order.received`, or the books' status reading received, closed or billed). A dispute: a credit line (a negative amount) from the same vendor for the same SKU | The purchase order, or the vendor and SKU | None: getting the order in or the credit back is recorded, not counted as money collected |
 | `custom_order_ready`, `deposit_due` | A payment on the custom order (or on the quote it was made from) | The custom order or quote | Collected |
 | `invoice_due` | A payment on the invoice: each drop in its balance | The invoice | Collected: the amount paid |
 | `quote_follow_up`, `quote_expiring` | The quote accepted, at its latest amount | The quote | Booked |

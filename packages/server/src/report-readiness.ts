@@ -25,6 +25,7 @@ export const REPORT_IDS = [
   "store_goals",
   "open_to_buy",
   "memo_desk",
+  "vendor_desk",
   "customer_value",
   "year_review",
   "lead_desk",
@@ -112,6 +113,7 @@ export const REPORTS: Readonly<Record<ReportId, { name: string; route: string; d
   store_goals: { name: "Store goals", route: "GET /v1/goals", doc: "docs/store-goals.md", settings: ["STORE_GOALS", "QUALITY_LEAD_MIN_CENTS"] },
   open_to_buy: { name: "Open to buy", route: "GET /v1/open-to-buy", doc: "docs/open-to-buy.md", settings: ["OTB_MONTHS", "OTB_STOCK_TO_SALES"] },
   memo_desk: { name: "Memo desk", route: "GET /v1/memo", doc: "docs/memo-desk.md", settings: ["MEMO_TERM_DAYS"] },
+  vendor_desk: { name: "Vendor desk", route: "GET /v1/vendors", doc: "docs/vendor-desk.md", settings: ["PO_LATE_GRACE_DAYS", "WARRANTY_REVIEW_DAYS"] },
   customer_value: { name: "Customer value", route: "GET /v1/customers/value", doc: "docs/customer-value.md", settings: ["CUSTOMER_VALUE_MIN_COHORT", "VIP_LAPSED_DAYS"] },
   year_review: { name: "Year review", route: "GET /v1/review", doc: "docs/year-review.md", settings: [] },
   lead_desk: { name: "Lead desk", route: "GET /v1/leads", doc: "docs/lead-desk.md", settings: ["LEAD_REPLY_TARGET_HOURS", "LEAD_QUIET_DAYS"] },
@@ -586,6 +588,45 @@ export function memoDeskProbe(report: ProbedMemoDesk, coverage: FeedCoverage | u
       }),
     ],
     valueCents: sum([report.value.marginGainedCents, report.value.cashAvoidedCents]),
+  };
+}
+
+export interface ProbedVendorDesk {
+  openOrders: readonly { dueFrom: string | null }[];
+  vendors: readonly { fill: { received: N; judged: N }; invoices: { lines: N; matched: N } }[];
+  totals: { lateValueCents: N; overBilledCents: N };
+}
+export function vendorDeskProbe(report: ProbedVendorDesk, coverage: FeedCoverage | undefined): ProbeResult {
+  const open = report.openOrders.length;
+  const dated = report.openOrders.filter((o) => o.dueFrom === "expected").length;
+  const total = (pick: (v: ProbedVendorDesk["vendors"][number]) => N) => report.vendors.reduce((n, v) => n + (pick(v) ?? 0), 0);
+  const received = total((v) => v.fill.received);
+  const lined = total((v) => v.fill.judged);
+  const lines = total((v) => v.invoices.lines);
+  const matched = total((v) => v.invoices.matched);
+  return {
+    inputs: [
+      feedInput("coverage", "the systems that read purchase orders or supplier invoices", coverage),
+      input("expected_dates", "open purchase orders with an expected date", shareOf(dated, open), REPORT_READY_SHARE, {
+        pass: `${dated} of ${open} open purchase orders have an expected date`,
+        warn: `only ${dated} of ${open} open purchase orders have an expected date; the rest are judged by the vendor's median lead time, where one is known`,
+        none: "no purchase order is open now",
+        step: "give each purchase order its expected date (expectedBy, or Cin7 Core's and NetSuite's Required By)",
+      }),
+      input("order_lines", "received purchase orders with their lines", shareOf(lined, received), REPORT_READY_SHARE, {
+        pass: `${lined} of ${received} purchase orders received in 365 days give their lines and the units that came`,
+        warn: `only ${lined} of ${received} purchase orders received in 365 days give their lines and the units that came, so the rest aren't in the fill rate`,
+        none: "no purchase order was received in the last 365 days",
+        step: "send each purchase order's lines (SKU, units and unit cost) and each receipt's lines",
+      }),
+      input("invoice_match", "invoice lines matched to a purchase order's cost", shareOf(matched, lines), REPORT_READY_SHARE, {
+        pass: `${matched} of ${lines} invoice lines in 365 days match a purchase order line's cost`,
+        warn: `only ${matched} of ${lines} invoice lines in 365 days match a purchase order line's cost, so the rest aren't checked for over-billing`,
+        none: "no supplier invoice line with a SKU, units and cost came in over the last 365 days",
+        step: "put each purchase order's unit cost on its lines, and the purchase order (poId) or the same SKU on the invoice",
+      }),
+    ],
+    valueCents: sum([report.totals.lateValueCents, report.totals.overBilledCents]),
   };
 }
 

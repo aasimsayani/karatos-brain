@@ -40,7 +40,7 @@ export interface SourceGroup {
   integrations: readonly string[];
 }
 
-export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards" | "metal_prices" | "product_details" | "on_order" | "memo";
+export type SourceGroupId = "store" | "website" | "stock" | "pos" | "forms" | "phone" | "booking" | "messages" | "analytics" | "ads" | "email" | "books" | "crm" | "repairs" | "custom_records" | "reviews" | "sends" | "gift_cards" | "metal_prices" | "product_details" | "on_order" | "memo" | "vendors";
 
 /**
  * Every kind of system a figure can be fed by. The first connector of each is the one named when the label is a
@@ -88,9 +88,11 @@ export const SOURCE_GROUPS: Readonly<Record<SourceGroupId, SourceGroup>> = {
   // The memo desk: the systems whose connectors mark a piece as on memo (a point-of-sale or inventory export with a memo
   // column) or carry memo lines (supplier memo exports).
   memo: { id: "memo", label: "a point-of-sale or inventory export that marks memo pieces, or supplier memo exports", integrations: ["inventory_pos", "sftp_exports", "supplier_invoices"] },
+  // The vendor desk: the systems whose connectors read purchase orders (Cin7 Core, NetSuite) or supplier invoice lines.
+  vendors: { id: "vendors", label: "a stock system that reads purchase orders (Cin7 Core or NetSuite), or supplier invoice exports", integrations: ["cin7", "netsuite", "supplier_invoices"] },
 };
 
-export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details" | "open_to_buy" | "stock" | "on_order" | "customer_value" | "ad_spend" | "repairs" | "memo";
+export type FeedId = "sales" | "leads" | "money_list" | "marketing" | "custom_deals" | "reviews" | "products" | "catalog" | "appointments" | "audiences" | "campaign_sends" | "returns" | "gift_cards" | "funnel" | "prices" | "metal_prices" | "product_details" | "open_to_buy" | "stock" | "on_order" | "customer_value" | "ad_spend" | "repairs" | "memo" | "vendors";
 
 /** A set of figures and the kinds of system that feed them, with the event types they are counted from. */
 export interface Feed {
@@ -119,8 +121,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   money_list: {
     id: "money_list",
     label: "Money list",
-    groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics", "reviews", "gift_cards", "ads", "memo"],
-    eventTypes: [...SALE_TYPES, ...LEAD_TYPES, ...CUSTOM_TYPES, "accounting.invoice_updated", "crm.deal_updated", "repair.received", "repair.ticket_updated", "order.updated", "checkout.abandoned", "review.updated", "memo.received"],
+    groups: ["store", "pos", "forms", "phone", "booking", "messages", "books", "crm", "repairs", "custom_records", "analytics", "reviews", "gift_cards", "ads", "memo", "vendors"],
+    eventTypes: [...SALE_TYPES, ...LEAD_TYPES, ...CUSTOM_TYPES, "accounting.invoice_updated", "crm.deal_updated", "repair.received", "repair.ticket_updated", "order.updated", "checkout.abandoned", "review.updated", "memo.received", "purchase_order.created", "supplier_invoice.line_imported"],
   },
   marketing: {
     id: "marketing",
@@ -168,6 +170,8 @@ export const FEEDS: Readonly<Record<FeedId, Feed>> = {
   repairs: { id: "repairs", label: "Repair desk", groups: ["repairs"], eventTypes: ["repair.received", "repair.ticket_updated"] },
   // The memo desk: pieces received on memo and memo lines, from the systems that mark them (or POST /v1/events).
   memo: { id: "memo", label: "Memo stock", groups: ["memo"], eventTypes: ["inventory.received", "memo.received"] },
+  // The vendor desk: purchase orders and supplier invoice lines, from the systems that read them (or POST /v1/events).
+  vendors: { id: "vendors", label: "Vendor desk", groups: ["vendors"], eventTypes: ["purchase_order.created", "accounting.purchase_order_updated", "supplier_invoice.line_imported"] },
 };
 
 export const FEED_IDS = Object.keys(FEEDS) as FeedId[];
@@ -569,6 +573,8 @@ export const MONEY_SOURCE_GROUPS: Readonly<Record<string, readonly SourceGroupId
   repair_late: ["repairs"],
   // The memo desk: pieces on memo, from the systems that mark them.
   memo_action: ["memo"],
+  // The vendor desk: purchase orders and supplier invoice lines.
+  vendor_action: ["vendors"],
 };
 
 /**

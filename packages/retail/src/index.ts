@@ -49,6 +49,7 @@ export * from "./store-goals.js";
 export * from "./price-check.js";
 export * from "./open-to-buy.js";
 export * from "./memo-desk.js";
+export * from "./vendor-desk.js";
 export * from "./year-review.js";
 export * from "./customer-value.js";
 export * from "./returns-desk.js";
@@ -143,6 +144,8 @@ export {
   STRUCTURING_WATCH_RULE,
   structuringWatchReasoner,
   WARRANTY_REVIEW_DAYS,
+  warrantyGaps,
+  type WarrantyLine,
 } from "./departments/compliance.js";
 export {
   LAPSED_VIP_RULE,
