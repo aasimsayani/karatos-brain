@@ -43,6 +43,7 @@ Each report's first input is its feed's coverage: not shown (nothing connected, 
 | Store goals | `STORE_GOALS` set; goals with their systems connected |
 | Open to buy | a year of history, stock on hand, stock at a known cost, on order read |
 | Memo desk | memo pieces with their own due-back day, memo pieces at a known cost, product views read, open to buy read |
+| Vendor desk | open purchase orders with their own expected date (without one, lateness is estimated from lead time); orders received in 365 days that give their lines (for fill rate); invoice lines matched to an order's cost. Its value is the late orders at cost plus the money over-billed |
 | Customer value | ad spend; orders linked to a customer (`orders` over `orders` plus `salesWithoutCustomer`) |
 | Year review | sections with their systems connected (not `not_connected` or `not_synced`) |
 | Lead desk, custom funnel, review desk, appointment desk | kinds of system connected, where the feed reads more than one |
