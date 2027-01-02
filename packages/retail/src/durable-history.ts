@@ -135,10 +135,10 @@ export const DURABLE_FIELDS: KeepPolicy = {
   // the order closed short.
   "purchase_order.created": ["poId", "vendorId", "vendorName", "expectedBy", "totalCents", { field: "lines", fields: ["sku", "quantity", "unitCostCents", "category"] }],
   "purchase_order.received": ["poId", "closedShort", { field: "lines", fields: ["sku", "quantity"] }],
-  "accounting.purchase_order_updated": ["purchaseOrderId", "status", "requiredBy", "totalCents", "vendorId", "orderDate"],
+  "accounting.purchase_order_updated": ["purchaseOrderId", "status", "requiredBy", "totalCents", "vendorId", "vendorName", "orderDate"],
   // The price check: a piece's karat and weight, for its metal value. The memo desk: whether it came in on memo, from
   // which vendor (a business, never a person), and its memo and due-back days.
-  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal", "karat", "weightGrams", "onMemo", "vendorId", "vendorName", "memoVendor", "memoDate", "memoDueAt"],
+  "inventory.received": ["sku", "title", "quantity", "retailPriceCents", "costCents", "category", "metal", "karat", "weightGrams", "onMemo", "vendorId", "memoVendor", "memoDate", "memoDueAt"],
   // The memo desk: memo lines and how each was settled. Ids, SKUs, cost and dates only.
   "memo.received": ["memoId", "vendorId", "sku", "costCents", "dueBack"],
   "memo.settled": ["memoId", "outcome"],

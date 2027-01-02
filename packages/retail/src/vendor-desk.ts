@@ -337,6 +337,8 @@ interface Po {
   from: "buying" | "books";
   orderedAt: number;
   orderedDay: string;
+  /** False for a books record with no order date: its order day is when it was first read, so its lead time isn't known. */
+  orderDayKnown: boolean;
   expectedBy: string | null;
   valueCents: number | null;
   lines: PoLine[] | null;
@@ -392,6 +394,7 @@ function readOrders(events: readonly StoredEvent[], now: number, timeZone: strin
         from: "buying",
         orderedAt: at,
         orderedDay: localDay(at, timeZone),
+        orderDayKnown: true,
         expectedBy: null,
         valueCents: null,
         lines: null,
@@ -448,6 +451,7 @@ function readOrders(events: readonly StoredEvent[], now: number, timeZone: strin
         from: "books",
         orderedAt: Date.parse(`${orderedDay}T12:00:00Z`),
         orderedDay,
+        orderDayKnown: isDayText(p.orderDate),
         expectedBy: null,
         valueCents: null,
         lines: null,
@@ -459,6 +463,11 @@ function readOrders(events: readonly StoredEvent[], now: number, timeZone: strin
         eventIds: [],
       };
       unnamedIds.delete(key);
+      if (isDayText(p.orderDate) && !po.orderDayKnown) {
+        po.orderDayKnown = true;
+        po.orderedDay = p.orderDate;
+        po.orderedAt = Date.parse(`${p.orderDate}T12:00:00Z`);
+      }
       po.expectedBy = isDayText(p.requiredBy) ? p.requiredBy : po.expectedBy;
       po.valueCents = nonNegInt(p.totalCents) ?? po.valueCents;
       const status = str(p.status)?.toLowerCase() ?? null;
@@ -592,7 +601,7 @@ export function buildVendorDesk(input: VendorDeskInput): VendorDesk {
     const at = Date.parse(e.occurredAt);
     if (payloadGone(e) || Number.isNaN(at) || at > now || e.type !== "inventory.received" || e.payload.onMemo === true) continue;
     const sku = str(e.payload.sku);
-    const name = str(e.payload.vendorName) ?? str(e.payload.vendorId);
+    const name = str(e.payload.vendorId);
     if (!sku || !stockSkuKey(sku)) continue;
     const category = str(e.payload.category);
     if (category && !categoryOf.has(stockSkuKey(sku))) categoryOf.set(stockSkuKey(sku), category);
@@ -641,7 +650,7 @@ export function buildVendorDesk(input: VendorDeskInput): VendorDesk {
     const keys = new Set(allOrders.filter((po) => po.vendorKey === vendorKey && po.from === "buying").map((po) => po.key));
     const events = input.orders.events.filter((e) => (e.type === "purchase_order.created" || e.type === "purchase_order.received") && keys.has(`${e.source}\u0000${str(durableEvent(e).payload.poId) ?? ""}`));
     const buying = purchaseOrderLeadDays(events, new Date(measureFrom).toISOString(), new Date(now + 1).toISOString());
-    const books = allOrders.filter((po) => po.vendorKey === vendorKey && po.from === "books" && po.receivedDay !== null && po.orderedDay >= measureFromDay).map((po) => Math.max(0, daysBetween(po.orderedDay, po.receivedDay!)));
+    const books = allOrders.filter((po) => po.vendorKey === vendorKey && po.from === "books" && po.orderDayKnown && po.receivedDay !== null && po.orderedDay >= measureFromDay).map((po) => Math.max(0, daysBetween(po.orderedDay, po.receivedDay!)));
     return [...buying, ...books].sort((a, b) => a - b);
   };
 

@@ -1,0 +1,352 @@
+import { describe, expect, it } from "vitest";
+import {
+  answerQuestion,
+  asksVendorLate,
+  asksVendors,
+  briefVendorDesk,
+  buildDailyBrief,
+  buildMoneyList,
+  buildSalesPace,
+  buildVendorDesk,
+  diamondWarrantyReasoner,
+  FEED_IDS,
+  instanceCoverage,
+  MONEY_RESULT_RULES,
+  readMoneyOutcomes,
+  reliabilityOf,
+  resultNeeds,
+  routeQuestion,
+  vendorFacts,
+  vendorKeyOf,
+  vendorLatenessSample,
+  vendorRecordId,
+  vendorRecordSides,
+  vendorSettings,
+  vendorsForMoneyList,
+  vendorText,
+  vendorWindows,
+  warrantyGaps,
+  PO_LATE_GRACE_DAYS,
+  VENDOR_RULES,
+} from "../src/index.js";
+import { at, ev, invoiceEvents, none, NOW, orderEvents, ORG, read, TZ, vendorInput } from "./vendor-desk-fixture.js";
+
+const desk = (over: Parameters<typeof vendorInput>[0] = {}) => buildVendorDesk(vendorInput(over));
+const vendor = (d: ReturnType<typeof desk>, name: string) => d.vendors.find((v) => v.vendor === name)!;
+const clock = { now: new Date(NOW), timeZone: TZ };
+const emptyPace = () =>
+  buildSalesPace({ organizationId: ORG, timeZone: TZ, generatedAt: NOW, date: "2026-12-31", asOf: NOW, recent: none, lastYear: none, history: none, firstSale: null, orders: none, checkouts: none, stock: none, intent: none, recoverableShown: Number.MAX_SAFE_INTEGER });
+
+describe("the vendor desk, worked by hand", () => {
+  it("lists open purchase orders at cost and the late ones, by their date or the vendor's lead time", () => {
+    const d = desk();
+    expect(d.status).toBe("ok");
+    expect(d.today).toBe("2027-01-01");
+    expect(d.settings).toMatchObject({ lateGraceDays: 3, warrantyReviewDays: 90, measureDays: 365 });
+    expect(d.totals).toEqual({ vendors: 3, openOrders: 3, openValueCents: 105_000, openValueUnknown: 0, lateOrders: 2, lateValueCents: 75_000, overBilledLines: 1, overBilledCents: 3_000, warrantyGaps: 1, spend365Cents: 142_500 });
+    expect(d.openOrders.map((o) => [o.id, o.vendor, o.orderedDay, o.dueDay, o.dueFrom, o.daysLate, o.late, o.valueCents])).toEqual([
+      ["netsuite:purchase_order:7", "netsuite:vendor:5", "2026-11-20", "2026-12-01", "expected", 31, true, 25_000],
+      ["PO-3", "Example Gem House", "2026-12-01", "2026-12-20", "expected", 12, true, 50_000],
+      ["PO-4", "Example Gem House", "2026-12-20", "2027-01-04", "lead_time", -3, false, 30_000],
+    ]);
+    expect(d.openOrders[1]!.formula).toBe("order PO-3's total at cost = $500.00");
+    expect(vendor(d, "Example Gem House").orders).toEqual({ open: 2, openValueCents: 80_000, openValueUnknown: 0, late: 1, lateValueCents: 50_000, lateUnknown: 0 });
+    expect(d.notes).toContain("1 purchase order names no vendor, so it isn't counted.");
+  });
+
+  it("measures lead time, on time and fill rate over 365 days", () => {
+    const d = desk();
+    const g = vendor(d, "Example Gem House");
+    expect(g.leadTime).toEqual({ received: 2, medianDays: 15, p90Days: 20 });
+    expect(g.onTime).toEqual({ judged: 2, onTime: 1, rate: 0.5 });
+    expect(g.fill).toEqual({ judged: 2, orderedUnits: 10, receivedUnits: 9, rate: 0.9, received: 2, closedShort: 1 });
+    const c = vendor(d, "Example Chain Co");
+    expect(c.leadTime).toEqual({ received: 2, medianDays: 9, p90Days: 10 });
+    expect(c.onTime.rate).toBe(1);
+    expect(c.fill.rate).toBe(1);
+    // NetSuite's order never came in: nothing measured, not 0.
+    const ns = vendor(d, "netsuite:vendor:5");
+    expect(ns.leadTime).toEqual({ received: 0, medianDays: null, p90Days: null });
+    expect([ns.onTime.rate, ns.fill.rate, ns.invoices.accuracy]).toEqual([null, null, null]);
+  });
+
+  it("checks each invoice line's cost against its purchase order's, with the money over-billed and its formula", () => {
+    const d = desk();
+    expect(d.invoiceChecks.map((c) => [c.documentNumber, c.sku, c.poId, c.invoiceUnitCents, c.poUnitCents, c.differenceCents, c.overBilledCents])).toEqual([
+      ["INV-1", "R-1", "PO-1", 10_000, 10_000, 0, 0],
+      ["INV-2", "R-1", "PO-2", 11_000, 10_000, 1_000, 3_000],
+      ["INV-C1", "C-1", "PO-6", 10_000, 10_000, 0, 0],
+      ["INV-3", "R-1", "PO-2", 10_000, 10_000, 0, 0],
+      ["INV-4", "R-1", "PO-2", 9_500, 10_000, -500, 0],
+    ]);
+    expect(d.invoiceChecks[1]!.formula).toBe("3 × ($110.00 invoiced − $100.00 on order PO-2) = $30.00");
+    expect(d.invoiceChecks[4]!.formula).toBe("1 × ($95.00 invoiced − $100.00 on order PO-2) = -$5.00, not over-billed");
+    expect(vendor(d, "Example Gem House").invoices).toEqual({ lines: 4, matched: 4, atCost: 2, over: 1, under: 1, unmatched: 0, accuracy: 0.5, overBilledCents: 3_000 });
+  });
+
+  it("matches a line naming its purchase order to that order, and says a line with no order's cost is unmatched", () => {
+    const named = [...invoiceEvents(), ev("supplier_invoice.line_imported", "2026-12-11", { lineId: "l-named", supplier: "Example Gem House", documentType: "invoice", documentNumber: "INV-5", documentDate: "2026-12-11", sku: "R-1", quantity: 1, amountCents: 12_000, poId: "PO-1", diamond: "none", warrantyStatement: "none" }, "supplier_invoices")];
+    const stray = ev("supplier_invoice.line_imported", "2026-12-11", { lineId: "l-stray", supplier: "Example Gem House", documentType: "invoice", documentNumber: "INV-6", documentDate: "2026-12-11", sku: "Z-9", quantity: 1, unitCostCents: 5_000, amountCents: 5_000, diamond: "none", warrantyStatement: "none" }, "supplier_invoices");
+    const d = desk({ invoices: read([...named, stray]) });
+    // Its unit cost from its amount ÷ its units: $120 against PO-1's $100.
+    expect(d.invoiceChecks.find((c) => c.lineId === "l-named")).toMatchObject({ poId: "PO-1", invoiceUnitCents: 12_000, overBilledCents: 2_000 });
+    expect(vendor(d, "Example Gem House").invoices).toMatchObject({ lines: 6, matched: 5, unmatched: 1 });
+  });
+
+  it("gives the warranty gaps as the compliance check's own documents", () => {
+    const d = desk();
+    expect(d.warrantyGaps).toEqual([{ vendor: "example_gem_house", documentType: "invoice", documentNumber: "INV-2", documentDate: "2026-10-22", lines: 1, rule: "compliance.diamond-warranty", eventIds: [expect.any(String)] }]);
+    // The same documents the compliance rule raises.
+    const lines = invoiceEvents().map((e) => e.payload as never);
+    expect(warrantyGaps(lines, 90, NOW).map((doc) => (doc[0] as { documentNumber: string }).documentNumber)).toEqual(["INV-2"]);
+    expect(diamondWarrantyReasoner(90).name).toBe("compliance.diamond-warranty");
+    // Outside WARRANTY_REVIEW_DAYS it isn't one.
+    expect(desk({ settings: { warrantyReviewDays: 60 } }).warrantyGaps).toEqual([]);
+  });
+
+  it("gives sell-through from product performance's stock, a memo vendor's memo sell-through, and spend with its formula", () => {
+    const d = desk();
+    const g = vendor(d, "Example Gem House");
+    expect(g.sellThrough).toEqual({ d90: { sold: 2, onHand: 4, rate: 0.333 }, d365: { sold: 3, onHand: 4, rate: 0.429 } });
+    expect(g.memoSellThrough!.d90.rate).toBe(0.2);
+    expect(g.spend.d90).toEqual({ cents: 62_500, from: "invoices", formula: "3 invoice lines dated after 2026-10-03, credits taken off = $625.00" });
+    expect(g.spend.d365.cents).toBe(122_500);
+    expect(vendor(d, "Example Chain Co").spend.d365).toMatchObject({ cents: 20_000, from: "invoices" });
+    // Never received, no invoice: not known, never $0.
+    expect(vendor(d, "netsuite:vendor:5").spend.d365).toEqual({ cents: null, from: null, formula: "not known: no invoice line or received order with a total is on record" });
+    // Chain Co's pieces aren't in product performance: stock on hand, so sell-through, not known.
+    expect(vendor(d, "Example Chain Co").sellThrough.d90).toEqual({ sold: 0, onHand: null, rate: null });
+    expect(vendor(d, "Example Chain Co").memoSellThrough).toBeNull();
+  });
+
+  it("takes spend from received orders where a vendor has no invoice line, and knows nothing without product performance or history", () => {
+    const d = desk({ invoices: none, products: null, firstSale: null });
+    expect(vendor(d, "Example Chain Co").spend.d90).toEqual({ cents: 20_000, from: "purchase_orders", formula: "1 order received after 2026-10-03, at their totals (no invoice line on record) = $200.00" });
+    expect(vendor(d, "Example Gem House").sellThrough.d90).toEqual({ sold: null, onHand: null, rate: null });
+    expect(vendor(d, "Example Gem House").invoices.accuracy).toBeNull();
+    expect(d.missing).toEqual(expect.arrayContaining([expect.stringMatching(/^Stock on hand isn't read/), expect.stringMatching(/^No supplier invoice line/)]));
+  });
+
+  it("ranks vendors by reliability, with its formula", () => {
+    const d = desk();
+    expect(d.ranking).toEqual([
+      { rank: 1, vendor: "Example Chain Co", score: 100, formula: "(0.4 × 100% on time + 0.3 × 100% fill rate + 0.3 × 100% invoice accuracy) ÷ 1 = 100" },
+      { rank: 2, vendor: "Example Gem House", score: 62, formula: "(0.4 × 50% on time + 0.3 × 90% fill rate + 0.3 × 50% invoice accuracy) ÷ 1 = 62" },
+    ]);
+    expect(vendor(d, "netsuite:vendor:5").reliability).toMatchObject({ score: null, rank: null, formula: "not ranked: no on-time, fill or invoice figure is on record" });
+    // With some parts only, the weights of those it has.
+    expect(reliabilityOf({ onTime: 0.5, fill: null, accuracy: 1 })).toEqual({ parts: { onTime: 0.5, fill: null, accuracy: 1 }, score: 71.4, rank: null, formula: "(0.4 × 50% on time + 0.3 × 100% invoice accuracy) ÷ 0.7 = 71.4" });
+  });
+
+  it("names each action with its rule, evidence and money, and reorders from the more reliable vendor", () => {
+    const d = desk();
+    expect(d.actions.map((a) => [a.kind, a.rule, a.vendor, a.valueCents])).toEqual([
+      ["chase", VENDOR_RULES.chase, "netsuite:vendor:5", 25_000],
+      ["chase", VENDOR_RULES.chase, "Example Gem House", 50_000],
+      ["dispute", VENDOR_RULES.dispute, "example_gem_house", 3_000],
+      ["reorder", VENDOR_RULES.reorder, "Example Chain Co", 30_000],
+      ["warranty", VENDOR_RULES.warranty, "example_gem_house", null],
+    ]);
+    const [, chase, dispute, reorder, warranty] = d.actions;
+    expect(chase!.evidence).toEqual(["Order PO-3 from Example Gem House, ordered 2026-12-01, expected 2026-12-20", "12 days past it, over the 3 days of PO_LATE_GRACE_DAYS", "not received"]);
+    expect(chase!.recordId).toBe(vendorRecordId("example_gem_house", "PO-3"));
+    expect(dispute!.formula).toBe("3 × ($110.00 invoiced − $100.00 on order PO-2) = $30.00");
+    expect(dispute!.nextStep).toBe("Ask example_gem_house for a credit of $30.00 on invoice INV-2.");
+    expect(reorder!.evidence).toEqual([
+      "Open to buy says to reorder 1 ring piece (R-1) inside this month's budget",
+      "Example Chain Co: reliability 100, median lead time 9 days",
+      "Example Gem House: reliability 62, median lead time 15 days",
+    ]);
+    expect(reorder!.formula).toBe("3 × $100.00 = $300.00 at cost, open to buy's reorder");
+    expect(warranty!.evidence[1]).toBe("no System of Warranties statement was found on it (compliance.diamond-warranty)");
+    expect(d.actions.map((a) => a.id)).toEqual(desk().actions.map((a) => a.id));
+    for (const a of d.actions) expect(a.id).toMatch(/^vda_/);
+    // A reorder needs two ranked vendors for its category.
+    expect(desk({ openToBuy: null }).actions.filter((a) => a.kind === "reorder")).toEqual([]);
+  });
+
+  it("judges an order with no date and no lead time as not known, never on time", () => {
+    const lone = [ev("purchase_order.created", "2026-12-01", { poId: "PO-L", vendorId: "vendor:lone", totalCents: 9_000 }), ev("purchase_order.created", "2026-12-02", { poId: "PO-N", vendorId: "vendor:lone" })];
+    const d = desk({ orders: read(lone), invoices: none });
+    expect(d.openOrders.map((o) => [o.id, o.dueDay, o.dueFrom, o.daysLate, o.late, o.valueCents])).toEqual([
+      ["PO-L", null, null, null, null, 9_000],
+      ["PO-N", null, null, null, null, null],
+    ]);
+    expect(d.openOrders[1]!.formula).toBe("value not known: the order gives no total");
+    expect(vendor(d, "vendor:lone").orders).toMatchObject({ lateUnknown: 2, openValueUnknown: 1, openValueCents: 9_000 });
+    expect(d.notes).toContain("2 open orders have no expected date and no lead time on record, so whether they are late is not known.");
+  });
+
+  it("takes PO_LATE_GRACE_DAYS: with 12 days PO-3 isn't late and PO-2 came on time", () => {
+    const d = desk({ settings: { lateGraceDays: 12 } });
+    expect(d.openOrders.filter((o) => o.late).map((o) => o.id)).toEqual(["netsuite:purchase_order:7"]);
+    expect(vendor(d, "Example Gem House").onTime.rate).toBe(1);
+    expect(PO_LATE_GRACE_DAYS).toBe(3);
+    expect(vendorSettings()).toEqual({ lateGraceDays: 3, warrantyReviewDays: 90 });
+    for (const bad of [-1, 31, 2.5]) expect(() => vendorSettings({ lateGraceDays: bad }), String(bad)).toThrow(/lateGraceDays/);
+    expect(() => vendorSettings({ warrantyReviewDays: 0 })).toThrow(/warrantyReviewDays/);
+    expect(() => desk({ now: "soon" })).toThrow(/now/);
+  });
+
+  it("reads Cin7 Core's and NetSuite's states: received closes an order, a draft or void isn't one, closed short counts", () => {
+    const books = (id: string, status: string, day = "2026-11-21") => ev("accounting.purchase_order_updated", day, { purchaseOrderId: id, vendorId: "cin7:supplier:1", status, orderDate: "2026-11-01", requiredBy: "2026-11-10", totalCents: 1_000 }, "cin7");
+    const d = desk({ orders: read([books("a", "draft"), books("b", "voided"), books("c", "open"), books("c", "closed_short", "2026-11-25"), books("d", "received", "2026-11-05")]), invoices: none });
+    const c = vendor(d, "cin7:supplier:1");
+    expect(d.openOrders).toEqual([]);
+    expect(c.leadTime).toEqual({ received: 2, medianDays: 14, p90Days: 24 });
+    expect(c.onTime).toEqual({ judged: 2, onTime: 1, rate: 0.5 });
+    expect(c.fill).toMatchObject({ judged: 0, rate: null, received: 2, closedShort: 1 });
+    // A books record with no order date: its lead time isn't known.
+    const undated = desk({ orders: read([ev("accounting.purchase_order_updated", "2026-11-21", { purchaseOrderId: "u", vendorName: "Example Findings", status: "closed" }, "quickbooks")]), invoices: none });
+    expect(vendor(undated, "Example Findings").leadTime.received).toBe(0);
+  });
+
+  it("says no data with nothing in, partial at a cap, and keeps memo vendors with the rest", () => {
+    const empty = desk({ orders: none, invoices: none, memo: null, openToBuy: null });
+    expect(empty.status).toBe("no_data");
+    expect(empty.text).toBe("No purchase order or supplier invoice has come in yet.");
+    expect(vendorFacts(empty)).toEqual([]);
+    expect(briefVendorDesk(empty)).toBeNull();
+    expect(vendorsForMoneyList(empty)).toBeNull();
+    expect(desk({ sales: read([], true) }).status).toBe("partial");
+    expect(desk({ memo: null }).vendors.find((v) => v.vendor === "Example Gem House")!.memoSellThrough).toBeNull();
+  });
+
+  it("says it all in words, with not known where a figure isn't on record", () => {
+    const d = desk();
+    const text = vendorText(d);
+    expect(text.split("\n")[0]).toBe("3 vendors: 3 open orders at $1,050.00 at cost, 2 late ($750.00); 1 invoice line over-billed by $30.00; 1 document without a warranty statement; spend over 365 days $1,425.00.");
+    expect(text).toContain("1. Example Chain Co: lead time median 9 days, 90th percentile 10 (2 orders); on time 100%; fill 100%; invoices at order cost 100%; sell-through over 90 days not known;");
+    expect(text).toContain("netsuite:vendor:5: lead time not known; on time not known; fill not known;");
+    expect(text).toContain("spend over 365 days not known; reliability not ranked.");
+    expect(text).toContain("To do:");
+    expect(text).not.toMatch(/@|555-01/);
+  });
+});
+
+describe("the vendor desk in the brief, ask and the money list", () => {
+  it("gives the brief a Vendors section with late orders, disputes and warranty gaps, withheld when nothing feeds it", () => {
+    const section = briefVendorDesk(desk())!;
+    expect(section).toMatchObject({ lateOrders: 2, lateValueCents: 75_000, overBilledLines: 1, overBilledCents: 3_000, warrantyGaps: 1 });
+    expect(section.text.split("\n")[0]).toBe("2 orders late ($750.00 at cost); 1 invoice line over-billed by $30.00; 1 document without a warranty statement.");
+    expect(section.text).not.toContain("reorder");
+    const base = { organizationId: ORG, date: "2026-12-31", timeZone: TZ, generatedAt: NOW, day: none, lastWeek: none, lastSaleBefore: null, recommendations: [], feedback: [] };
+    const brief = buildDailyBrief({ ...base, vendors: section });
+    expect(brief.vendors).toEqual(section);
+    expect(brief.text).toContain("\nVendors\n2 orders late");
+    const feeds = (shown: boolean) => ({ generatedAt: NOW, text: "", feeds: Object.fromEntries(FEED_IDS.map((id) => [id, { feed: id, shown: id === "vendors" ? shown : true, text: `${id}: not connected: Cin7 Core, NetSuite, supplier invoices` }])) }) as never;
+    const withheld = buildDailyBrief({ ...base, vendors: section, coverage: feeds(false) });
+    expect(withheld.vendors).toBeNull();
+    expect(withheld.text).toContain("\nVendors\nvendors: not connected");
+    // Nothing late, nothing to dispute and no gap: no section.
+    expect(briefVendorDesk(desk({ orders: read(orderEvents().filter((e) => !["PO-3"].includes(String(e.payload.poId)) && e.source !== "netsuite")), invoices: read(invoiceEvents().filter((e) => e.payload.documentNumber === "INV-1")) }))).toBeNull();
+  });
+
+  it("routes vendor questions here, and leaves memo, open to buy, supplier invoice and warranty questions where they were", () => {
+    for (const q of ["Which purchase orders are late?", "Which vendor is most reliable?", "How are our suppliers doing?", "What's our lead time from vendors?", "Which PO is overdue?", "Who overbilled us?"]) expect(routeQuestion(q, clock), q).toEqual({ kind: "intent", intent: "vendors" });
+    const elsewhere: [string, string | null][] = [
+      ["What memo is due back?", "memo"],
+      ["Which memo vendor should we send back to?", "memo"],
+      ["How much should we buy for February?", "open_to_buy"],
+      ["Which vendor should we reorder from for open to buy?", "open_to_buy"],
+      ["Is the supplier invoices connector syncing?", "sync_health"],
+      ["Are any vendors syncing?", "sync_health"],
+    ];
+    for (const [q, intent] of elsewhere) expect((routeQuestion(q, clock) as { intent?: string }).intent ?? null, q).toBe(intent);
+    // Supplier invoice and warranty questions keep their own routes: asksVendors says no.
+    for (const q of ["Which supplier invoices are missing a warranty statement?", "Show the vendor invoice for PO-3", "Which warranties are due?"]) expect(asksVendors(q), q).toBe(false);
+    expect(asksVendorLate("which POs are late?")).toBe(true);
+    expect(asksVendorLate("which vendor is best?")).toBe(false);
+  });
+
+  it("answers from the desk with its facts, and the late orders when asked", () => {
+    const d = desk();
+    const late = answerQuestion("Which purchase orders are late?", { kind: "intent", intent: "vendors" }, { organizationId: ORG, timeZone: TZ, now: NOW, vendors: d } as never);
+    expect(late).toMatchObject({ intent: "vendors", status: "answered" });
+    expect(late.text.split("\n")).toEqual([
+      "2 purchase orders late, $750.00 at cost:",
+      "- Order netsuite:purchase_order:7 from netsuite:vendor:5, $250.00 at cost, ordered 2026-11-20: 31 days past 2026-12-01.",
+      "- Order PO-3 from Example Gem House, $500.00 at cost, ordered 2026-12-01: 12 days past 2026-12-20.",
+    ]);
+    expect(late.facts).toContainEqual(expect.objectContaining({ label: "money over-billed", value: 3_000, unit: "cents" }));
+    expect(late.facts).toContainEqual(expect.objectContaining({ label: "spend over 365 days", value: 142_500 }));
+    const how = answerQuestion("How are our vendors?", { kind: "intent", intent: "vendors" }, { organizationId: ORG, timeZone: TZ, now: NOW, vendors: d } as never);
+    expect(how.text).toBe(d.text);
+    const none = answerQuestion("How are our vendors?", { kind: "intent", intent: "vendors" }, { organizationId: ORG, timeZone: TZ, now: NOW } as never);
+    expect(none).toMatchObject({ status: "no_data", text: "The vendor desk isn't set up on this instance." });
+    const empty = buildVendorDesk(vendorInput({ orders: read([]), invoices: read([]) }));
+    expect(answerQuestion("How are our vendors?", { kind: "intent", intent: "vendors" }, { organizationId: ORG, timeZone: TZ, now: NOW, vendors: empty } as never)).toMatchObject({ status: "no_data" });
+    const graced = buildVendorDesk(vendorInput({ settings: { lateGraceDays: 30 } }));
+    expect(answerQuestion("Which POs are late?", { kind: "intent", intent: "vendors" }, { organizationId: ORG, timeZone: TZ, now: NOW, vendors: graced } as never).text.split("\n")[0]).toBe("1 purchase order late, $250.00 at cost:");
+    const nothingLate = buildVendorDesk(vendorInput({ orders: read(orderEvents().filter((e) => e.source !== "netsuite" && e.payload.poId !== "PO-3")) }));
+    expect(answerQuestion("Which POs are late?", { kind: "intent", intent: "vendors" }, { organizationId: ORG, timeZone: TZ, now: NOW, vendors: nothingLate } as never).text).toMatch(/^No purchase order is late\. 2 vendors/);
+  });
+
+  it("feeds the money list late orders to chase and over-billed lines to dispute, each valued with its formula", () => {
+    const feed = vendorsForMoneyList(desk())!;
+    expect(feed.chases.map((a) => a.recordId)).toEqual([vendorRecordId("example_gem_house", "PO-3"), vendorRecordId("netsuite_vendor_5", "netsuite:purchase_order:7")]);
+    expect(feed.disputes.map((a) => a.valueCents)).toEqual([3_000]);
+    const list = buildMoneyList({ organizationId: ORG, timeZone: TZ, now: NOW, pace: emptyPace(), sales: [], products: none, deals: none, signals: [], leads: null, vendors: feed, limit: 100 });
+    const mine = list.items.flatMap((i) => i.opportunities).filter((o) => o.source === "vendor_action");
+    expect(mine.map((o) => [o.record.kind, o.valueCents])).toEqual([
+      // Those overdue first, then the dispute, which has no due day.
+      ["purchase_order", 5_000],
+      ["purchase_order", 2_500],
+      ["supplier_invoice_line", 2_400],
+    ]);
+    expect(mine[0]!.nextStep).toBe("Ask Example Gem House when order PO-3 will arrive. KaratOS contacts no vendor itself.");
+    expect(mine[2]!.baseLabel).toBe("the money over-billed (3 × ($110.00 invoiced − $100.00 on order PO-2) = $30.00)");
+    expect(list.sources.find((s) => s.source === "vendor_action")).toMatchObject({ available: true, opportunities: 3 });
+  });
+
+  it("follows each entry to its outcome: the order received, or a credit from the vendor for the piece", () => {
+    expect(MONEY_RESULT_RULES.vendor_action).toEqual({ outcomes: ["vendor_resolved"], match: "vendor" });
+    const rec = (recordKind: string, recordId: string) => ({ source: "vendor_action" as const, recordKind, recordId, customerRef: null });
+    expect(resultNeeds(rec("purchase_order", vendorRecordId("example_gem_house", "PO-3")), (r) => r)).toEqual(["po:PO-3"]);
+    expect(resultNeeds(rec("supplier_invoice_line", vendorRecordId("example_gem_house", "R-1", "l1")), (r) => r)).toEqual(["credit:example_gem_house|R1"]);
+    expect(resultNeeds(rec("supplier_invoice_line", "broken"), (r) => r)).toBeNull();
+    expect(resultNeeds(rec("reorder_category", vendorRecordId("ring", "2027-01")), (r) => r)).toBeNull();
+    const outcomes = readMoneyOutcomes({
+      events: [
+        ev("purchase_order.received", "2027-01-02", { poId: "PO-3" }),
+        ev("accounting.purchase_order_updated", "2027-01-02", { purchaseOrderId: "netsuite:purchase_order:7", status: "fully_billed" }, "netsuite"),
+        ev("accounting.purchase_order_updated", "2027-01-02", { purchaseOrderId: "netsuite:purchase_order:8", status: "open" }, "netsuite"),
+        ev("supplier_invoice.line_imported", "2027-01-02", { supplier: "Example Gem House", sku: "r-1", amountCents: -3_000 }, "supplier_invoices"),
+        ev("supplier_invoice.line_imported", "2027-01-02", { supplier: "Example Gem House", sku: "R-1", amountCents: 3_000 }, "supplier_invoices"),
+      ],
+      sales: [],
+      signals: [],
+    }).filter((o) => o.kind === "vendor_resolved");
+    expect(outcomes.map((o) => o.keys[0]).sort()).toEqual(["credit:example_gem_house|R1", "po:PO-3", "po:netsuite:purchase_order:7"]);
+    expect(outcomes.every((o) => o.cents === 0)).toBe(true);
+    expect(at("2027-01-02")).toBe("2027-01-02T17:00:00.000Z");
+  });
+
+  it("is covered by the vendors feed, and on the money list's", () => {
+    const facts = { now: NOW, enabled: ["supplier_invoices"], scheduled: ["supplier_invoices"], skipped: [], webhooks: [], runs: [{ id: "supplier_invoices", outcome: "succeeded" as const, finishedAt: NOW }], imported: {} };
+    expect(instanceCoverage(facts as never).feeds.vendors.state).not.toBe("not_connected");
+    expect(instanceCoverage({ ...facts, enabled: [], scheduled: [], runs: [] } as never).feeds.vendors.state).toBe("not_connected");
+  });
+});
+
+describe("the vendor desk's keys and windows", () => {
+  it("keys a vendor by its name, a scan, and writes record ids that read back", () => {
+    expect(vendorKeyOf("Example Gem House")).toBe("example_gem_house");
+    expect(vendorKeyOf("  example--gem   house! ")).toBe("example_gem_house");
+    expect(vendorKeyOf("***")).toBe("");
+    const id = vendorRecordId("a|b", "c%d");
+    expect(vendorRecordSides(id, 2)).toEqual(["a|b", "c%d"]);
+    expect(vendorRecordSides(id, 3)).toBeNull();
+    expect(vendorRecordSides("a||b", 3)).toBeNull();
+    expect(vendorRecordSides("%E0%A4%A|b", 2)).toBeNull();
+    const w = vendorWindows(new Date(NOW));
+    expect(w.history.from).toBe("2025-01-01T15:00:00.000Z");
+    expect(w.sales.from).toBe("2026-01-01T15:00:00.000Z");
+    expect(w.history.to).toBe("2027-01-01T15:00:00.001Z");
+  });
+
+  it("gives PO_LATE_GRACE_DAYS's calibration the days each late order came in past its date", () => {
+    expect(vendorLatenessSample(orderEvents(), TZ, "2026-01-01T05:00:00.000Z", NOW)).toEqual([6]);
+    expect(vendorLatenessSample(orderEvents(), TZ, "2026-10-22T05:00:00.000Z", NOW)).toEqual([]);
+  });
+});

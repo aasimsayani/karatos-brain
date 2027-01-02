@@ -165,6 +165,19 @@ export function storeHistory(now: string = NOW): FixtureEvent[] {
   push("karatos", "purchase_order.created", ago(40), { poId: "PO-C", vendorId: "vendor:acme", expectedBy: "2027-02-15", totalCents: 30_000 });
   push("quickbooks", "accounting.purchase_order_updated", ago(80), { purchaseOrderId: "QB-1", status: "open", requiredBy: "2027-02-10", totalCents: 40_000, vendorName: "Example Findings", memo: "rush" });
   push("quickbooks", "accounting.purchase_order_updated", ago(75), { purchaseOrderId: "QB-2", status: "closed", requiredBy: "2026-12-30", totalCents: 25_000, vendorName: "Example Findings" });
+  // The vendor desk: Example Vendor One's orders with their lines, one received short (and closed short) and billed
+  // above its cost on an invoice naming it, with a natural diamond and no warranty statement; one received earlier at
+  // another cost; one open with no expected date, late by the vendor's lead time. NetSuite's order from another vendor,
+  // dated by its order date, received late.
+  const v1 = { vendorId: "vendor:v1", vendorName: "Example Vendor One" };
+  push("karatos", "purchase_order.created", ago(95), { poId: "PO-V0", ...v1, expectedBy: localDay(NOW_MS - 85 * DAY), totalCents: 21_000, lines: [{ sku: "VD-1", quantity: 2, unitCostCents: 10_500, category: "ring" }] });
+  push("karatos", "purchase_order.received", ago(88), { poId: "PO-V0", closedShort: true });
+  push("karatos", "purchase_order.created", ago(100), { poId: "PO-V1", ...v1, expectedBy: localDay(NOW_MS - 90 * DAY), totalCents: 60_000, lines: [{ sku: "VD-1", quantity: 4, unitCostCents: 10_000, category: "ring" }, { sku: "VD-2", quantity: 2, unitCostCents: 10_000, category: "necklace" }] });
+  push("karatos", "purchase_order.received", ago(84), { poId: "PO-V1", lines: [{ sku: "VD-1", quantity: 4 }, { sku: "VD-2", quantity: 1 }], note: "short a chain" });
+  push("karatos", "purchase_order.created", ago(50), { poId: "PO-V2", ...v1, totalCents: 20_000, lines: [{ sku: "VD-1", quantity: 2, unitCostCents: 10_000, category: "ring" }] });
+  push("supplier_invoices", "supplier_invoice.line_imported", ago(83), { lineId: "supplier:example-vendor-one:invoice:EV-1:0", supplier: "example-vendor-one", documentType: "invoice", documentNumber: "EV-1", documentDate: localDay(NOW_MS - 83 * DAY), sku: "VD-1", quantity: 4, unitCostCents: 11_000, amountCents: 44_000, poId: "PO-V1", description: "Diamond ring", diamond: "natural", warrantyStatement: "none", kimberleyProcess: false, currency: "USD" });
+  push("supplier_invoices", "supplier_invoice.line_imported", ago(83), { lineId: "supplier:example-vendor-one:invoice:EV-2:0", supplier: "example-vendor-one", documentType: "invoice", documentNumber: "EV-2", documentDate: localDay(NOW_MS - 83 * DAY), sku: "VD-2", quantity: 1, unitCostCents: 10_000, amountCents: 10_000, diamond: "natural", warrantyStatement: "current", kimberleyProcess: true, currency: "USD" });
+  push("netsuite", "accounting.purchase_order_updated", ago(30), { purchaseOrderId: "netsuite:purchase_order:9", status: "fully_billed", orderDate: localDay(NOW_MS - 45 * DAY), requiredBy: localDay(NOW_MS - 38 * DAY), totalCents: 15_000, vendorId: "netsuite:vendor:77" });
 
   // ---------------------------------------------------------------------------
   // Orders waiting on payment, on each system sales pace reads, and one cancelled.

@@ -15,6 +15,8 @@ import {
   createSeasonPlan,
   createOpenToBuy,
   createMemoDesk,
+  createVendorDesk,
+  vendorDeskProbe,
   createCustomerValue,
   createCoverageReader,
   createSiteFunnel,
@@ -171,7 +173,11 @@ function desks(memory: MemoryStore) {
   // lines and settlements, returns to vendors) and sales, and 400 days of bookings naming a piece, raw, with every piece
   // of product performance and open to buy's plan.
   const memoDesk = createMemoDesk({ ...sources, products: () => readProductPerformance(sources, { piecesShown: Number.MAX_SAFE_INTEGER }), openToBuy: () => openToBuy.report() });
-  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, repairDesk, openToBuy, openToBuyMonthly, customerValue, customerValueMonthly, memoDesk };
+  // The vendor desk reads two years of purchase orders (with their vendor, lines and receipts), supplier invoice and memo
+  // lines (the supplier, the document, its purchase order, the diamond kind and warranty statement) and receipts, a year
+  // of sales, raw, with every piece of product performance, the memo desk and open to buy.
+  const vendorDesk = createVendorDesk({ ...sources, products: () => readProductPerformance(sources, { piecesShown: Number.MAX_SAFE_INTEGER }), memo: () => memoDesk.report(), openToBuy: () => openToBuy.report() });
+  return { now, sources, funnel, desk, appointments, giftCards, audiences, season, pairings, siteFunnel, funnelReport, priceCheck, prices, returnsDesk, repairDesk, openToBuy, openToBuyMonthly, customerValue, customerValueMonthly, memoDesk, vendorDesk };
 }
 
 /** One report, or a few worked out together: its outputs, by key, as JSON, from a store, reading it only through `memory`. */
@@ -283,6 +289,15 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
   })),
   // The memo desk: each piece on memo, its due-back day, sell-through, what to do and its value; the brief's section,
   // the money list's entries, MEMO_TERM_DAYS's calibration and "what memo is due back?".
+  // The vendor desk: each vendor's orders, lead time, fill rate, invoice accuracy, warranty gaps, sell-through, spend
+  // and ranking, with what to do; the brief's section, the money list's entries, the calibration sample and ask.
+  group("vendor desk", async (d) => ({
+    "vendor desk": json(await d.vendorDesk.report()),
+    "vendor desk brief": json(await d.vendorDesk.brief()),
+    "vendor desk money list": json(await d.vendorDesk.forMoneyList()),
+    "vendor desk calibration": json(await d.vendorDesk.lateness("2025-12-18T05:00:00.000Z", NOW)),
+    "ask Which purchase orders are late?": json(await readAnswer({ ...d.sources, vendorsReport: () => d.vendorDesk.report() }, "Which purchase orders are late?")),
+  })),
   group("memo desk", async (d) => ({
     "memo desk": json(await d.memoDesk.report()),
     "memo desk brief": json(await d.memoDesk.brief()),
@@ -334,6 +349,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
         openToBuy: () => d.openToBuy.forMoneyList(),
         customerValue: () => d.customerValue.forMoneyList(),
         memo: () => d.memoDesk.forMoneyList(),
+        vendors: () => d.vendorDesk.forMoneyList(),
       }).list(500),
     ),
   })),
@@ -385,7 +401,7 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
   // found and not known, audiences' consent on record, open to buy's costs and on order, customer value's linking, the
   // website funnel's steps and the returns desk's reasons), with no coverage reader, as on an instance without one.
   group("report readiness", async (d) => {
-    const [prices, audiences, otb, cv, funnel, returns, repairs, memo] = await Promise.all([d.prices(), d.audiences.report(), d.openToBuy.report(null), d.customerValue.report(), d.funnelReport(), d.returnsDesk.report(), d.repairDesk.report(), d.memoDesk.report()]);
+    const [prices, audiences, otb, cv, funnel, returns, repairs, memo, vendors] = await Promise.all([d.prices(), d.audiences.report(), d.openToBuy.report(null), d.customerValue.report(), d.funnelReport(), d.returnsDesk.report(), d.repairDesk.report(), d.memoDesk.report(), d.vendorDesk.report()]);
     const probes = {
       price_check: priceCheckProbe(prices, undefined, undefined),
       product_details: productDetailsProbe(prices, undefined),
@@ -396,10 +412,11 @@ const REPORT_GROUPS: readonly ReportGroup[] = [
       returns_desk: returnsProbe(returns, undefined),
       repair_desk: repairDeskProbe(repairs, undefined),
       memo_desk: memoDeskProbe(memo, undefined),
+      vendor_desk: vendorDeskProbe(vendors, undefined),
     };
     return { "report readiness": json(Object.entries(probes).map(([id, p]) => [id, p.valueCents, p.inputs.map((i) => [i.id, i.status, i.knownShare])])) };
   }),
-  ...BRIEF_DAYS.map((day) => group(`brief ${day}`, async (d) => ({ [`brief ${day}`]: json(await readDailyBrief({ ...d.sources, returns: () => d.returnsDesk.brief(), repairs: () => d.repairDesk.brief(), giftCards: () => d.giftCards.brief(), memo: () => d.memoDesk.brief() }, day)) }))),
+  ...BRIEF_DAYS.map((day) => group(`brief ${day}`, async (d) => ({ [`brief ${day}`]: json(await readDailyBrief({ ...d.sources, returns: () => d.returnsDesk.brief(), repairs: () => d.repairDesk.brief(), giftCards: () => d.giftCards.brief(), memo: () => d.memoDesk.brief(), vendors: () => d.vendorDesk.brief() }, day)) }))),
   ...QUESTIONS.map((q) =>
     group(`ask ${q}`, async (d) => ({
       [`ask ${q}`]: json(await readAnswer({ ...d.sources, reviewDeskReport: () => d.desk.report(), appointmentReport: () => d.appointments.report(), audienceReport: () => d.audiences.report(), returnsReport: () => d.returnsDesk.report(), repairsReport: () => d.repairDesk.report(), giftCardsReport: () => d.giftCards.report() }, q)),
@@ -586,8 +603,8 @@ describe("durable history: reports give the same answer after retention clears p
       // orders open and received or closed, aged stock and its reorders.
       const otb = JSON.parse(before["open to buy"]!) as { status: string; onOrderSystems: string[]; headerOrders: { id: string; month: string | null }[]; categories: { category: string; onOrderUnits: number | null; months: { lastYearCents: number | null }[] }[]; aged: unknown[] };
       expect(otb.status).toBe("ok");
-      expect(otb.onOrderSystems).toEqual(["cin7", "karatos", "quickbooks"]);
-      expect(otb.headerOrders.map((h) => [h.id, h.month])).toEqual([["PO-A", "2027-01"], ["QB-1", "2027-02"], ["PO-C", "2027-02"]]);
+      expect(otb.onOrderSystems).toEqual(["cin7", "karatos", "netsuite", "quickbooks"]);
+      expect(otb.headerOrders.map((h) => [h.id, h.month])).toEqual([["PO-V2", "2026-12"], ["PO-A", "2027-01"], ["QB-1", "2027-02"], ["PO-C", "2027-02"]]);
       expect(otb.categories.find((c) => c.category === "necklace")!.onOrderUnits).toBe(9);
       expect(otb.categories.some((c) => (c.months[0]!.lastYearCents ?? 0) > 0)).toBe(true);
       expect(otb.aged.length).toBeGreaterThan(0);

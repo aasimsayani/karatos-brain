@@ -305,8 +305,8 @@ function intentOf(text: string): AskIntent | null {
   // "Which purchase orders are late?" and "which vendor is most reliable?" are about the vendor desk, after the memo desk
   // (a memo vendor's question stays there) and audiences, and before open to buy's words (a question open to buy takes,
   // such as "what should we reorder?", stays there), stock and sales, unless the question asks whether something is
-  // syncing or names leads. A supplier invoice or warranty question keeps where it went before (asksVendors says no).
-  if (asksVendors(text) && !asksOpenToBuy(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "vendors";
+  // syncing or names leads ("lead time" is a vendor's, not a lead). A supplier invoice or warranty question keeps where it went before (asksVendors says no).
+  if (asksVendors(text) && !asksOpenToBuy(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text.split("lead time").join(""))) return "vendors";
   if (asksOpenToBuy(text) && !INTENT_WORDS[0]![1].test(text) && !INTENT_WORDS[2]![1].test(text)) return "open_to_buy";
   // "Are we ready for Valentine's?" and "what should we stock for Mother's Day?" are about the season plan, before the
   // words that name stock, ads, sales or to-dos, unless the question asks whether something is syncing or names leads.
