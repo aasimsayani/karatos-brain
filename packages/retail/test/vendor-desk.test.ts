@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  type WarrantyLine,
+  stockVendorName,
   answerQuestion,
   asksVendorLate,
   asksVendors,
@@ -29,7 +31,7 @@ import {
   PO_LATE_GRACE_DAYS,
   VENDOR_RULES,
 } from "../src/index.js";
-import { at, ev, invoiceEvents, none, NOW, orderEvents, ORG, read, TZ, vendorInput } from "./vendor-desk-fixture.js";
+import { at, ev, invoiceEvents, products, sale, saleEvents, none, NOW, orderEvents, ORG, read, TZ, vendorInput } from "./vendor-desk-fixture.js";
 
 const desk = (over: Parameters<typeof vendorInput>[0] = {}) => buildVendorDesk(vendorInput(over));
 const vendor = (d: ReturnType<typeof desk>, name: string) => d.vendors.find((v) => v.vendor === name)!;
@@ -97,8 +99,8 @@ describe("the vendor desk, worked by hand", () => {
     const d = desk();
     expect(d.warrantyGaps).toEqual([{ vendor: "example_gem_house", documentType: "invoice", documentNumber: "INV-2", documentDate: "2026-10-22", lines: 1, rule: "compliance.diamond-warranty", eventIds: [expect.any(String)] }]);
     // The same documents the compliance rule raises.
-    const lines = invoiceEvents().map((e) => e.payload as never);
-    expect(warrantyGaps(lines, 90, NOW).map((doc) => (doc[0] as { documentNumber: string }).documentNumber)).toEqual(["INV-2"]);
+    const lines = invoiceEvents().map((e) => e.payload as unknown as WarrantyLine);
+    expect(warrantyGaps(lines, 90, NOW).map((doc) => doc[0]!.documentNumber)).toEqual(["INV-2"]);
     expect(diamondWarrantyReasoner(90).name).toBe("compliance.diamond-warranty");
     // Outside WARRANTY_REVIEW_DAYS it isn't one.
     expect(desk({ settings: { warrantyReviewDays: 60 } }).warrantyGaps).toEqual([]);
@@ -117,6 +119,32 @@ describe("the vendor desk, worked by hand", () => {
     // Chain Co's pieces aren't in product performance: stock on hand, so sell-through, not known.
     expect(vendor(d, "Example Chain Co").sellThrough.d90).toEqual({ sold: 0, onHand: null, rate: null });
     expect(vendor(d, "Example Chain Co").memoSellThrough).toBeNull();
+  });
+
+  it("reads the stock system's receipts for who supplied a piece, with the point of sale's vendor reference as its name", () => {
+    const stock = [
+      // The POS export's Vendor column: pos:<profile>:vendor:<name>. The same vendor as the orders' Example Chain Co.
+      ev("inventory.received", "2026-12-01", { sku: "C-9", quantity: 1, costCents: 5_000, vendorId: "pos:generic:vendor:Example Chain Co", category: "necklace" }, "inventory_pos"),
+      // On memo: the memo desk's, not a supply.
+      ev("inventory.received", "2026-12-02", { sku: "C-8", quantity: 1, costCents: 5_000, vendorId: "pos:generic:vendor:Example Memo Co", onMemo: true }, "inventory_pos"),
+      // A plain name is read as it is; no vendor at all supplies nothing.
+      ev("inventory.received", "2026-12-03", { sku: "F-1", quantity: 1, costCents: 1_000, vendorId: "Example Findings" }, "inventory_pos"),
+      ev("inventory.received", "2026-12-04", { sku: "F-2", quantity: 1, costCents: 1_000 }, "inventory_pos"),
+      // Not yet happened.
+      ev("inventory.received", "2027-01-05", { sku: "F-3", quantity: 1, costCents: 1_000, vendorId: "Example Later" }, "inventory_pos"),
+    ];
+    const pieces = [...(products() as unknown as { pieces: unknown[] }).pieces, { id: "C-9", skus: ["C-9"], category: "necklace", onHand: 1 }];
+    const d = desk({ stock: read(stock), sales: read([...saleEvents(), sale("2026-12-20", "C-9")]), products: { pieces } as never });
+    expect(d.vendors.map((v) => v.vendor)).toEqual(["Example Chain Co", "Example Findings", "Example Gem House", "netsuite:vendor:5"]);
+    const chain = vendor(d, "Example Chain Co");
+    // C-9: 1 sold, 1 on hand; C-1 isn't in product performance.
+    expect(chain.sellThrough.d90).toEqual({ sold: 1, onHand: 1, rate: 0.5 });
+    expect(chain.categories).toEqual(["necklace", "ring"]);
+    expect(chain.systems).toEqual(["karatos", "supplier_invoices"]);
+    expect(vendor(d, "Example Findings")).toMatchObject({ orders: { open: 0 }, reliability: { score: null, rank: null }, sellThrough: { d90: { sold: 0, onHand: null, rate: null } } });
+    expect(stockVendorName("pos:generic:vendor:Example Chain Co")).toBe("Example Chain Co");
+    expect(stockVendorName("pos:generic:vendor: ")).toBe("pos:generic:vendor: ");
+    expect(stockVendorName("Example Findings")).toBe("Example Findings");
   });
 
   it("takes spend from received orders where a vendor has no invoice line, and knows nothing without product performance or history", () => {

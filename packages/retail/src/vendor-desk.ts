@@ -305,6 +305,17 @@ export function vendorKeyOf(name: string): string {
   return out;
 }
 
+/**
+ * The vendor a stock receipt names. The point of sale's export writes its Vendor column as a reference,
+ * `pos:<profile>:vendor:<name>`, so the name is what follows `:vendor:`; anything else is read as it is.
+ */
+export function stockVendorName(vendorId: string): string {
+  const mark = ":vendor:";
+  const at = vendorId.indexOf(mark);
+  const name = at < 0 ? vendorId : vendorId.slice(at + mark.length);
+  return name.trim() || vendorId;
+}
+
 /** The money list's record id: its parts, each written so none can be mistaken for another. */
 export const vendorRecordId = (...parts: readonly string[]) => parts.map((p) => encodeURIComponent(p)).join("|");
 
@@ -601,7 +612,8 @@ export function buildVendorDesk(input: VendorDeskInput): VendorDesk {
     const at = Date.parse(e.occurredAt);
     if (payloadGone(e) || Number.isNaN(at) || at > now || e.type !== "inventory.received" || e.payload.onMemo === true) continue;
     const sku = str(e.payload.sku);
-    const name = str(e.payload.vendorId);
+    const vendorId = str(e.payload.vendorId);
+    const name = vendorId ? stockVendorName(vendorId) : null;
     if (!sku || !stockSkuKey(sku)) continue;
     const category = str(e.payload.category);
     if (category && !categoryOf.has(stockSkuKey(sku))) categoryOf.set(stockSkuKey(sku), category);
