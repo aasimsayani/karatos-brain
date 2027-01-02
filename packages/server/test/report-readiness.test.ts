@@ -508,7 +508,7 @@ describe("GET /v1/readiness/reports", () => {
     // Reports always available are probed where coverage is read; those not set up aren't.
     expect(["catalog_gaps", "product_performance", "marketing_return", "sales_pace"].map((id) => by[id]!.status === "not_applicable")).toEqual([false, false, false, false]);
     expect(by.money_list!.status).toBe("not_applicable");
-    expect(reports.summary.not_applicable).toBe(25 - 7);
+    expect(reports.summary.not_applicable).toBe(26 - 7);
     // The readiness report carries the same section and the reports' checks.
     const { readiness } = (await (await call("/v1/readiness")).json()) as { readiness: ReadinessReport };
     expect(readiness.reports!.reports.map((r) => r.id)).toEqual(reports.reports.map((r) => r.id));
